@@ -760,6 +760,7 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
 @property(nonatomic) NSUInteger frameIndex;
 @property(nonatomic) BOOL framePending;
 @property(nonatomic) BOOL applicationActive;
+@property(nonatomic) BOOL observingVideoReady;
 @property(nonatomic) double gifClock;
 @property(nonatomic) double lastTimestamp;
 - (void)tick:(CADisplayLink *)link;
@@ -774,6 +775,7 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
 - (void)tick:(CADisplayLink *)link { [self.view tick:link]; }
 @end
 
+static char ICVideoReadyContext;
 @implementation ICMediaView
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) [self configureMediaView];
@@ -784,7 +786,7 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
     return self;
 }
 - (void)configureMediaView {
-    _speed = 1; _active = YES;
+    _speed = 1; _active = YES; _contentVisible = YES;
     _rotatesImages = NO; _rotationDuration = 8;
     _applicationActive = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     self.clipsToBounds = YES;
@@ -809,6 +811,8 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
     [_decodeQueue cancelAllOperations];
     [_displayLink invalidate];
     [_imageView.layer removeAnimationForKey:ICImageRotationAnimationKey];
+    if (_observingVideoReady)
+        [_videoLayer removeObserver:self forKeyPath:@"readyForDisplay" context:&ICVideoReadyContext];
     [_player pause]; [_looper disableLooping]; [_player removeAllItems];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
@@ -837,6 +841,39 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
     _fitMode = fitMode == 1 ? 1 : 0;
     self.imageView.contentMode = _fitMode ? UIViewContentModeScaleAspectFill : UIViewContentModeScaleAspectFit;
     self.videoLayer.videoGravity = _fitMode ? AVLayerVideoGravityResizeAspectFill : AVLayerVideoGravityResizeAspect;
+}
+- (BOOL)readyToPresent {
+    return self.videoLayer ? self.videoLayer.readyForDisplay : self.imageView.image != nil;
+}
+- (void)setContentVisible:(BOOL)contentVisible {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ self.contentVisible = contentVisible; }); return;
+    }
+    _contentVisible = contentVisible;
+    /* Suppress output only, not the UIView/decoder. Video must still buffer a
+     * first frame while original system content remains the visible output. */
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    self.imageView.layer.opacity = contentVisible ? 1 : 0;
+    self.videoLayer.opacity = contentVisible ? 1 : 0;
+    [CATransaction commit];
+}
+- (void)notifyContentReadyChanged {
+    void (^handler)(void) = self.contentReadyChanged;
+    if (handler) handler();
+}
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                      change:(NSDictionary<NSKeyValueChangeKey,id> *)change context:(void *)context {
+    if (context != &ICVideoReadyContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context]; return;
+    }
+    NSUInteger generation = self.generation;
+    __weak typeof(self) weakSelf = self;
+    void (^commit)(void) = ^{
+        ICMediaView *view = weakSelf;
+        if (view && generation == view.generation && object == view.videoLayer)
+            [view notifyContentReadyChanged];
+    };
+    if (NSThread.isMainThread) commit(); else dispatch_async(dispatch_get_main_queue(), commit);
 }
 - (void)setHidden:(BOOL)hidden {
     if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ self.hidden = hidden; }); return; }
@@ -916,6 +953,10 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
     self.ticket = [ICMediaTicket new];
     ICMediaTicket *ticket = self.ticket;
     NSUInteger generation = ++self.generation;
+    if (self.observingVideoReady) {
+        [self.videoLayer removeObserver:self forKeyPath:@"readyForDisplay" context:&ICVideoReadyContext];
+        self.observingVideoReady = NO;
+    }
     [self.player pause]; [self.looper disableLooping]; [self.player removeAllItems];
     [self.videoLayer removeFromSuperlayer];
     self.player = nil; self.looper = nil; self.videoLayer = nil;
@@ -978,12 +1019,20 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
                     view.player = player;
                     view.looper = [AVPlayerLooper playerLooperWithPlayer:player templateItem:item];
                     view.videoLayer = [AVPlayerLayer playerLayerWithPlayer:player];
+                    view.videoLayer.opacity = view.contentVisible ? 1 : 0;
                     view.videoLayer.frame = view.bounds;
                     view.videoLayer.videoGravity = view.fitMode ? AVLayerVideoGravityResizeAspectFill : AVLayerVideoGravityResizeAspect;
                     [view.layer addSublayer:view.videoLayer];
                     view.imageView.hidden = YES;
+                    [view.videoLayer addObserver:view forKeyPath:@"readyForDisplay"
+                        options:NSKeyValueObservingOptionNew context:&ICVideoReadyContext];
+                    view.observingVideoReady = YES;
                 }
                 [view updatePlayback];
+                /* Content is still suppressed for native presentations. The
+                 * synchronous coordinator validates/hides/reveals in one CA
+                 * transaction; an async QueueRefresh here would allow dual output. */
+                [view notifyContentReadyChanged];
             });
         }
     }];

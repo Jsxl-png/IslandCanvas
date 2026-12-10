@@ -2,12 +2,13 @@
 
 使用独立编写的 Objective-C 运行时和设置面板，让紧凑音乐岛右侧展示自选图片、GIF 或静音循环视频；素材库支持相册／文件导入、封面、预览、选用、重命名、删除。
 
-**本分支：0.1.0 beta 4 开发测试版。加入测得的 provided 容器入口、2×22 / 22×22 窄波形兼容路径、可选图片/GIF旋转及逐门槛诊断；尚无本版本真机运行验证。**
+**本分支：0.1.0 beta 5 开发测试版。针对 beta 4“素材已显示但原波形间歇露出”的反馈，修复布局恢复与异步重新隐藏之间的时序缺口；新增实际隐藏数量与布局重验诊断。本版尚无真机防闪现验证。**
 
+- [Beta 5 布局稳定性修复与验证边界](docs/BETA5-STABILITY.md)
 - [Beta 4 样本分析、实现范围与测试边界](docs/BETA4-ANALYSIS.md)
-- [已发布的 beta 3](https://github.com/Jsxl-png/IslandCanvas/releases/tag/v0.1.0-beta.3)
+- [已发布的 beta 4](https://github.com/Jsxl-png/IslandCanvas/releases/tag/v0.1.0-beta.4)
 - [历史 beta 1 构建与哈希校验记录](docs/BUILD-REPORT.md)
-- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta4-player-compat)
+- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta5-waveform-stability)
 
 构建成功不等于全机型兼容，仍需按设备测试清单验收。
 

@@ -185,6 +185,7 @@
         @"playback-unverified":@"尚未确认正在播放的音频（或播放状态已过期）",
         @"native-ready":@"原生右侧附件已匹配，替换素材已就绪",
         @"native-loading":@"原生附件已匹配，素材仍在加载或解码失败",
+        @"native-layout-unstable":@"系统布局持续变化，已恢复原生显示，等待下一次心跳重试",
         @"compatibility-mode":@"当前仅兼容模式，不替换原生波形",
         @"hook-unavailable":@"未找到可用的 SAUIElementView 加载入口",
         @"no-compact-host":@"未发现可见的紧凑音乐岛宿主",
@@ -192,7 +193,7 @@
         @"music-identity-unverified":@"宿主缺少足够的音乐身份或结构证据",
         @"no-native-match":@"原生几何匹配未通过", @"exception":@"运行时遇到异常，已保留系统界面"
     };
-    NSString *message = @"没有运行状态文件。此页面来自 beta 4，但还不能确认 SpringBoard 已加载 beta 4。请按越狱工具正常方式注销后重试。";
+    NSString *message = @"没有运行状态文件。此页面来自 beta 5，但还不能确认 SpringBoard 已加载 beta 5。请按越狱工具正常方式注销后重试。";
     if (status) {
         id stamp = status[@"timestamp"];
         NSDate *date = [stamp isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[stamp doubleValue]] : nil;
@@ -202,6 +203,13 @@
             status[@"hostCount"] ?: @0, status[@"compactCount"] ?: @0,
             status[@"attachmentCount"] ?: @0, status[@"musicCount"] ?: @0,
             status[@"enabled"] ?: @0, status[@"assetSelected"] ?: @0, status[@"playbackAllowed"] ?: @0];
+    }
+    NSDictionary *visibility = [status[@"nativeVisibility"] isKindOfClass:NSDictionary.class] ? status[@"nativeVisibility"] : nil;
+    if (visibility) {
+        message = [message stringByAppendingFormat:@"\n原层已隐藏/持有：%@ / %@\n布局恢复/同步重新隐藏/拒绝：%@ / %@ / %@\n最近离开就绪状态：%@",
+            visibility[@"hiddenCount"] ?: @0, visibility[@"ownedCount"] ?: @0,
+            visibility[@"layoutRestoreCount"] ?: @0, visibility[@"layoutReapplyCount"] ?: @0,
+            visibility[@"layoutRejectCount"] ?: @0, visibility[@"lastNativeExitReason"] ?: @"none"];
     }
     if (self.presentedViewController) return;
     NSArray *samples = [status[@"gateSamples"] isKindOfClass:NSArray.class] ? status[@"gateSamples"] : @[];
@@ -219,7 +227,7 @@
         if (details.length > 2200) break;
     }
     if (details.length) message = [message stringByAppendingString:details];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"IslandCanvas beta 4 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"IslandCanvas beta 5 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
     if (status) [alert addAction:[UIAlertAction actionWithTitle:@"复制完整诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         NSData *json = [NSJSONSerialization dataWithJSONObject:status options:NSJSONWritingPrettyPrinted error:NULL];
         NSString *text = json.length <= 32768 ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;

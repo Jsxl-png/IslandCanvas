@@ -113,6 +113,7 @@ static void ICRestoreSnapshots(NSArray<ICLayerSnapshot *> *records) {
 @interface ICPresentation : NSObject
 @property(nonatomic, strong) ICMediaView *media;
 @property(nonatomic, copy) NSDictionary *loadedAsset;
+@property(nonatomic) BOOL nativeOutput;
 - (void)showIn:(UIView *)parent frame:(CGRect)frame;
 - (void)clear;
 @end
@@ -129,6 +130,15 @@ static void ICRestoreSnapshots(NSArray<ICLayerSnapshot *> *records) {
         self.media.isAccessibilityElement = NO;
         self.media.clipsToBounds = YES;
         self.media.backgroundColor = UIColor.clearColor;
+        if (self.nativeOutput) {
+            self.media.contentVisible = NO;
+            __weak ICPresentation *weakOwner = self;
+            __weak ICMediaView *weakMedia = self.media;
+            self.media.contentReadyChanged = ^{
+                ICPresentation *owner = weakOwner;
+                if (owner && owner.media == weakMedia && owner.loadedAsset) ICRefresh();
+            };
+        }
     }
     ICMediaView *view = self.media;
     if (view.superview != parent) {
@@ -157,6 +167,7 @@ static void ICRestoreSnapshots(NSArray<ICLayerSnapshot *> *records) {
     if (parent.subviews.lastObject != view) [parent bringSubviewToFront:view];
 }
 - (void)clear {
+    if (self.nativeOutput) self.media.contentVisible = NO;
     if (self.media.isActive) self.media.active = NO;
     if (!self.media.hidden) self.media.hidden = YES;
     [self.media removeFromSuperview];
@@ -175,6 +186,7 @@ static void ICRestoreSnapshots(NSArray<ICLayerSnapshot *> *records) {
 @implementation ICHostState
 - (instancetype)init {
     if ((self = [super init])) {
+        self.nativeOutput = YES;
         _records = [NSMutableArray array];
         _diagnostic = [NSMutableDictionary dictionary];
     }
@@ -190,6 +202,21 @@ static void ICRestoreSnapshots(NSArray<ICLayerSnapshot *> *records) {
 
 static char ICHostStateKey;
 static __weak ICHostState *ICChosenHost;
+/* Main-queue layout batch owns a strong temporary reference across nested
+ * element/provided hooks. It is always released by the outermost finally. */
+static ICHostState *ICLayoutSuspendedHost;
+static BOOL ICLayoutBatchActive, ICLayoutDeferredRefresh, ICLayoutNeedsRevalidate, ICLayoutBatchFailed;
+static NSUInteger ICLayoutEpoch;
+static CFTimeInterval ICNativeRetryAfter; /* Unstable UIKit updates retry at heartbeat rate, not queue speed. */
+static NSUInteger ICLayoutRestoreCount, ICLayoutReapplyCount, ICLayoutRejectCount;
+static BOOL ICBeginNativeUpdate(void) {
+    if (ICLayoutBatchActive) return NO;
+    [CATransaction begin];
+    ICLayoutBatchActive = YES;
+    ICLayoutDeferredRefresh = ICLayoutNeedsRevalidate = ICLayoutBatchFailed = NO;
+    return YES;
+}
+static void ICFinishNativeUpdate(BOOL settle);
 static ICLayerSnapshot *ICRecordFor(ICHostState *state, CALayer *layer) {
     for (ICLayerSnapshot *r in state.records) if (r.layer == layer) return r;
     return nil;
@@ -782,25 +809,27 @@ static CGRect ICNativeFrame(UIView *host, NSArray<ICAttachment *> *attachments) 
 static BOOL ICPresentationReady(ICPresentation *presentation) {
     ICMediaView *view = presentation.media;
     if (!view || !view.window || view.hidden || !view.isActive) return NO;
-    NSMutableArray<CALayer *> *stack = [NSMutableArray arrayWithObject:view.layer];
-    NSUInteger budget = 96;
-    while (stack.count && budget--) {
-        CALayer *layer = stack.lastObject;
-        [stack removeLastObject];
-        if (layer.hidden || layer.opacity <= .02) continue;
-        if ([layer isKindOfClass:AVPlayerLayer.class]) {
-            if (((AVPlayerLayer *)layer).readyForDisplay) return YES;
-        } else if (layer.contents) return YES;
-        if ([layer.delegate isKindOfClass:UIImageView.class] &&
-            ((UIImageView *)layer.delegate).image) return YES;
-        [stack addObjectsFromArray:layer.sublayers.copy ?: @[]];
-    }
-    return NO;
+    /* Read the owned decoder's readiness independently from output suppression.
+     * Scanning visible sublayers would reject a deliberately suppressed first
+     * frame forever (or require revealing it before the original was hidden). */
+    return view.readyToPresent;
 }
-static void ICApplyNative(ICHostState *state, NSArray<ICAttachment *> *attachments, CGRect frame) {
+static BOOL ICNativeHidden(ICHostState *state) {
+    if (!state.media.contentVisible || !state.records.count || !ICPresentationReady(state)) return NO;
+    for (ICLayerSnapshot *record in state.records) if (!record.layer.hidden) return NO;
+    return YES;
+}
+static void ICApplyNative(ICHostState *state, NSArray<ICAttachment *> *attachments, CGRect frame,
+                          NSUInteger epoch) {
+    if (epoch != ICLayoutEpoch || ICLayoutBatchFailed) { ICLayoutNeedsRevalidate = YES; return; }
     [state showIn:state.container frame:frame];
+    /* showIn may synchronously trigger a real system layout. Its final native
+     * hidden decisions invalidate the candidate/visibility snapshot we read. */
+    if (epoch != ICLayoutEpoch) { ICLayoutNeedsRevalidate = YES; return; }
     if (!ICPresentationReady(state)) {
-        /* Async loading/failed decoding must never leave a blank native island. */
+        /* Async loading/failed decoding must never leave a blank native island
+         * or let the late first frame draw alongside the restored waveform. */
+        state.media.contentVisible = NO;
         ICRestoreSnapshots(state.records.copy);
         [state.records removeAllObjects];
         return;
@@ -817,6 +846,7 @@ static void ICApplyNative(ICHostState *state, NSArray<ICAttachment *> *attachmen
     [CATransaction setDisableActions:YES];
     @try {
         for (ICAttachment *a in attachments) {
+            if (epoch != ICLayoutEpoch) { ICLayoutNeedsRevalidate = YES; break; }
             if (!ICRecordFor(state, a.layer)) {
                 ICLayerSnapshot *record = [ICLayerSnapshot new];
                 record.layer = a.layer;
@@ -824,8 +854,51 @@ static void ICApplyNative(ICHostState *state, NSArray<ICAttachment *> *attachmen
                 [state.records addObject:record];
             }
             if (!a.layer.hidden) a.layer.hidden = YES;
+            if (epoch != ICLayoutEpoch) { ICLayoutNeedsRevalidate = YES; break; }
         }
     } @finally { [CATransaction commit]; }
+    BOOL hidden = epoch == ICLayoutEpoch && state.records.count && !ICLayoutBatchFailed;
+    for (ICLayerSnapshot *record in state.records) if (!record.layer.hidden) hidden = NO;
+    state.media.contentVisible = hidden;
+}
+
+
+/* Revalidate only the existing native owner in the layout transaction. Do not
+ * rescan every observed host, activate fallback windows, reuse stale targets,
+ * or bypass any playback/identity/geometry/readiness gate. Full discovery is
+ * still coalesced asynchronously by ICObserveHost. */
+static void ICRevalidateNativeAfterLayout(ICHostState *state) {
+    if (!state || state != ICChosenHost || ICRefreshing) return;
+    ICRefreshing = YES;
+    @try {
+        NSUInteger scanEpoch = ICLayoutEpoch;
+        UIView *element = state.host;
+        BOOL allowed = !ICLocked && [ICSettings[@"enabled"] boolValue] && ICAsset &&
+            [ICSettings[@"opacity"] doubleValue] > 0 && ICPlaybackAllowed() &&
+            [ICSettings[@"mode"] integerValue] != 2;
+        UIView *container = allowed && element && ICIsObservedHost(element) ?
+            ICCompactContainer(element) : nil;
+        NSArray<ICAttachment *> *attachments = container && container == state.container ?
+            ICFindAttachments(state) : @[];
+        if (attachments.count && ICHostSaysMusic(state, attachments)) {
+            CGRect frame = ICNativeFrame(container, attachments);
+            if (ICFiniteRect(frame)) {
+                ICApplyNative(state, attachments, frame, scanEpoch);
+                if (ICNativeHidden(state)) ++ICLayoutReapplyCount;
+                else ++ICLayoutRejectCount;
+                /* A still-loading same asset stays attached. Keep its original
+                 * layer visible; do not cancel/restart decoding every layout. */
+                return;
+            }
+        }
+        ++ICLayoutRejectCount;
+        [state restore];
+        if (ICChosenHost == state) ICChosenHost = nil;
+    } @catch (__unused NSException *exception) {
+        ++ICLayoutRejectCount;
+        @try { [state restore]; } @catch (__unused NSException *ignored) { }
+        if (ICChosenHost == state) ICChosenHost = nil;
+    } @finally { ICRefreshing = NO; }
 }
 
 #pragma mark - Non-key, pass-through floating fallback
@@ -1005,36 +1078,103 @@ typedef struct ICLayoutCall {
     struct ICLayoutCall *previous;
 } ICLayoutCall;
 static __thread ICLayoutCall *ICLayoutStack;
+/* Both full refresh and layout share this outer transaction. A real layout
+ * during showIn invalidates the scan epoch; at most two bounded settling passes
+ * run before commit. Persistent reentry fails open, never loops on UIKit. */
+static void ICAbandonNativeUpdate(void) {
+    ICHostState *chosen = ICChosenHost, *suspended = ICLayoutSuspendedHost;
+    /* Drop ownership before clear/removeFromSuperview can itself invoke layout.
+     * An already queued discovery may run once during cooldown, but it cannot
+     * attach media and start another unbounded reentry/retry chain. */
+    ICChosenHost = nil;
+    ICNativeRetryAfter = CACurrentMediaTime() + 1;
+    @try { [chosen restore]; } @catch (__unused NSException *ignored) { }
+    if (suspended != chosen)
+        @try { [suspended restore]; } @catch (__unused NSException *ignored) { }
+    ICQueueRefresh();
+}
+static void ICFinishNativeUpdate(BOOL settle) {
+    @try {
+        for (NSUInteger pass = 0; settle && !ICLayoutBatchFailed && pass < 2; ++pass) {
+            if (ICLayoutDeferredRefresh) {
+                ICLayoutDeferredRefresh = NO;
+                ICRefresh();
+            }
+            if (ICLayoutNeedsRevalidate && !ICLayoutBatchFailed) {
+                ICLayoutNeedsRevalidate = NO;
+                ICRevalidateNativeAfterLayout(ICChosenHost);
+            }
+            if (!ICLayoutDeferredRefresh && !ICLayoutNeedsRevalidate) break;
+        }
+        if (!settle || ICLayoutBatchFailed || ICLayoutDeferredRefresh || ICLayoutNeedsRevalidate) {
+            ++ICLayoutRejectCount;
+            ICAbandonNativeUpdate();
+        }
+    } @catch (__unused NSException *exception) {
+        ICAbandonNativeUpdate();
+    } @finally {
+        ICLayoutSuspendedHost = nil;
+        ICLayoutDeferredRefresh = ICLayoutNeedsRevalidate = ICLayoutBatchFailed = NO;
+        ICLayoutBatchActive = NO;
+        [CATransaction commit];
+    }
+}
 static void ICPerformLayout(id object, SEL selector, IMP original, IMP hook) {
-    /* Reject receiver+hook recursion, not receiver alone: if both exact host
-     * classes occur in a superclass chain, each original must still execute. */
+    /* This TLS stack spans only original implementations, not plugin reapply.
+     * A fresh legitimate layout caused by showIn must execute and dirty epoch. */
     const void *identity = (__bridge const void *)object;
     for (ICLayoutCall *call = ICLayoutStack; call; call = call->previous)
         if (call->object == identity && call->hook == hook) return;
+    BOOL main = NSThread.isMainThread;
+    BOOL ownsBatch = main && ICBeginNativeUpdate();
+    BOOL originalReturned = NO;
     ICLayoutCall call = { identity, hook, ICLayoutStack };
     ICLayoutStack = &call;
     @try {
-        if (NSThread.isMainThread && ICChosenHost.records.count &&
-            ([(UIView *)object isDescendantOfView:ICChosenHost.container] ||
-             [ICChosenHost.container isDescendantOfView:(UIView *)object])) {
-            /* Let the system recompute its own visibility on every layout. */
-            ICRestoreSnapshots(ICChosenHost.records.copy);
-            [ICChosenHost.records removeAllObjects];
+        if (main) {
+            /* Any observed original can rebuild a previously scanned target,
+             * including a new owner not chosen yet. Never hide a stale scan. */
+            ++ICLayoutEpoch;
+            ICHostState *state = ICChosenHost;
+            UIView *container = state.container;
+            if (container && ([(UIView *)object isDescendantOfView:container] ||
+                [container isDescendantOfView:(UIView *)object])) {
+                ICLayoutNeedsRevalidate = YES;
+                ICLayoutSuspendedHost = state;
+                /* Nested originals see zero records after the first restore;
+                 * no refresh may repopulate them until the original chain ends. */
+                if (state.records.count) {
+                    ++ICLayoutRestoreCount;
+                    ICRestoreSnapshots(state.records.copy);
+                    [state.records removeAllObjects];
+                }
+            }
         }
         if (original && original != hook)
             ((void (*)(id, SEL))original)(object, selector);
-    } @finally { ICLayoutStack = call.previous; }
-    /* Preserve the original call/exception behavior; isolate only our work. */
-    if (!NSThread.isMainThread) {
+        originalReturned = YES;
+    } @finally {
+        ICLayoutStack = call.previous;
+        if (main && !originalReturned) ICLayoutBatchFailed = YES;
+        /* Never swallow/replace an exception from the original implementation. */
+        if (ownsBatch) {
+            @try { if (originalReturned) ICObserveHost(object); }
+            @catch (__unused NSException *exception) { }
+            ICFinishNativeUpdate(originalReturned);
+        }
+    }
+    if (main) {
+        if (!ownsBatch) {
+            @try { ICObserveHost(object); }
+            @catch (__unused NSException *exception) { }
+        }
+    } else {
         __weak UIView *host = [object isKindOfClass:UIView.class] ? object : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             @try { if (host) ICObserveHost(host); }
             @catch (__unused NSException *exception) { }
         });
-        return;
     }
-    @try { ICObserveHost(object); }
-    @catch (__unused NSException *exception) { }
 }
 static void ICLayoutSubviews(id object, SEL selector) {
     ICPerformLayout(object, selector, ICOriginalLayout, (IMP)ICLayoutSubviews);
@@ -1086,6 +1226,18 @@ static void ICWriteRuntimeStatus(NSString *reason, NSUInteger compactCount,
                                  NSUInteger attachmentCount, NSUInteger musicCount) {
     static CFTimeInterval lastWrite;
     static NSDictionary *lastState;
+    static NSString *previousReason, *lastNativeExitReason;
+    static NSUInteger nativeExitCount;
+    if ([previousReason isEqualToString:@"native-ready"] && ![reason isEqualToString:@"native-ready"]) {
+        ++nativeExitCount;
+        lastNativeExitReason = reason;
+    }
+    previousReason = [reason copy];
+    NSUInteger ownedCount = ICChosenHost.records.count, hiddenCount = 0;
+    for (ICLayerSnapshot *record in ICChosenHost.records)
+        if (record.layer.hidden) ++hiddenCount;
+    NSDictionary *visibility = @{ @"ownedCount":@(ownedCount), @"hiddenCount":@(hiddenCount),
+        @"lastNativeExitReason":lastNativeExitReason ?: @"none" };
     NSMutableArray *samples = [NSMutableArray array];
     for (ICHostState *host in ICHosts.allObjects) {
         if (!host.diagnostic.count) continue;
@@ -1096,8 +1248,8 @@ static void ICWriteRuntimeStatus(NSString *reason, NSUInteger compactCount,
         if (samples.count >= 6) break;
     }
     NSDictionary *state = @{
-        @"version":@"0.1.0-beta.4", @"reason":reason,
-        @"gateSamples":samples, @"diagnosticSchema":@2,
+        @"version":@"0.1.0-beta.5", @"reason":reason,
+        @"gateSamples":samples, @"diagnosticSchema":@3, @"nativeVisibility":visibility,
         @"enabled":@([ICSettings[@"enabled"] boolValue]),
         @"assetSelected":@(ICAsset != nil), @"locked":@(ICLocked),
         @"mode":ICSettings[@"mode"] ?: @0,
@@ -1115,6 +1267,12 @@ static void ICWriteRuntimeStatus(NSString *reason, NSUInteger compactCount,
     ICDiagnosticQueued = YES;
     NSMutableDictionary *record = [state mutableCopy];
     record[@"timestamp"] = @([NSDate date].timeIntervalSince1970);
+    NSMutableDictionary *sampledVisibility = [visibility mutableCopy];
+    sampledVisibility[@"layoutRestoreCount"] = @(ICLayoutRestoreCount);
+    sampledVisibility[@"layoutReapplyCount"] = @(ICLayoutReapplyCount);
+    sampledVisibility[@"layoutRejectCount"] = @(ICLayoutRejectCount);
+    sampledVisibility[@"nativeExitCount"] = @(nativeExitCount);
+    record[@"nativeVisibility"] = [sampledVisibility copy];
     /* No track names, artwork, app identities or user media paths are logged.
      * Keep one bounded atomic status file; disk work never runs in layout. */
     dispatch_async(ICStoreQueue, ^{
@@ -1131,9 +1289,14 @@ static void ICWriteRuntimeStatus(NSString *reason, NSUInteger compactCount,
 
 static void ICRefresh(void) {
     if (!NSThread.isMainThread) { ICQueueRefresh(); return; }
-    if (ICRefreshing) return;
+    /* Notifications can synchronously reenter from original system layout or
+     * plugin showIn. Never refill snapshots halfway through either operation. */
+    if (ICLayoutStack || ICRefreshing) { ICLayoutDeferredRefresh = YES; return; }
+    BOOL ownsBatch = ICBeginNativeUpdate();
     ICRefreshing = YES;
     @try {
+        NSUInteger scanEpoch = ICLayoutEpoch;
+        BOOL nativeCoolingDown = CACurrentMediaTime() < ICNativeRetryAfter;
         NSArray<ICHostState *> *states = ICHosts.allObjects;
         BOOL enabled = !ICLocked && [ICSettings[@"enabled"] boolValue] && ICAsset &&
             [ICSettings[@"opacity"] doubleValue] > 0 && ICPlaybackAllowed();
@@ -1144,7 +1307,7 @@ static void ICRefresh(void) {
         NSUInteger compactCount = 0, attachmentCount = 0, musicCount = 0;
         CGFloat bestScore = -1;
         for (ICHostState *state in states) [state.diagnostic removeAllObjects];
-        if (enabled && mode != 2) {
+        if (enabled && mode != 2 && !nativeCoolingDown) {
             for (ICHostState *state in states) {
                 UIView *element = state.host;
                 if (!element || !ICIsObservedHost(element)) continue;
@@ -1187,8 +1350,8 @@ static void ICRefresh(void) {
         ICChosenHost = selected;
         if (selected) {
             ICHideFloating();
-            ICApplyNative(selected, selectedAttachments, selectedFrame);
-        } else if (enabled && mode != 1) {
+            ICApplyNative(selected, selectedAttachments, selectedFrame, scanEpoch);
+        } else if (enabled && mode != 1 && (!nativeCoolingDown || mode == 2)) {
             ICShowFloating(); /* mode 0 unavailable native, or mode 2 forced. */
         } else ICHideFloating();
         NSString *reason;
@@ -1198,8 +1361,9 @@ static void ICRefresh(void) {
         else if ([ICSettings[@"opacity"] doubleValue] <= 0) reason = @"transparent";
         else if (!ICMRGetInfo) reason = @"media-remote-unavailable";
         else if (!ICPlaybackAllowed()) reason = @"playback-unverified";
-        else if (selected) reason = ICPresentationReady(selected) ? @"native-ready" : @"native-loading";
+        else if (selected) reason = ICNativeHidden(selected) ? @"native-ready" : @"native-loading";
         else if (mode == 2) reason = @"compatibility-mode";
+        else if (nativeCoolingDown) reason = @"native-layout-unstable";
         else if (!ICOriginalLayout && !ICOriginalProvidedLayout) reason = @"hook-unavailable";
         else if (!compactCount) reason = @"no-compact-host";
         else if (!attachmentCount) reason = @"no-unique-right-attachment";
@@ -1214,7 +1378,10 @@ static void ICRefresh(void) {
         @try { ICHideFloating(); } @catch (__unused NSException *ignored) { }
         ICChosenHost = nil;
         ICWriteRuntimeStatus(@"exception", 0, 0, 0);
-    } @finally { ICRefreshing = NO; }
+    } @finally {
+        ICRefreshing = NO;
+        if (ownsBatch) ICFinishNativeUpdate(YES);
+    }
 }
 static void ICQueueRefresh(void) {
     if (!NSThread.isMainThread) {

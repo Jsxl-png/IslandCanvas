@@ -54,6 +54,12 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
 @property(nonatomic) double rotationDuration; /* Seconds/turn at speed 1; clamped 2 ... 30; default 8. */
 @property(nonatomic, getter=isActive) BOOL active;
 @property(nonatomic) NSInteger fitMode; /* 0 aspectFit, 1 aspectFill. */
+/* Native handoff can decode/buffer offscreen without stopping playback.
+ * Preview/floating callers keep contentVisible=YES (the default).
+ * readyToPresent excludes visibility suppression; callback runs on main. */
+@property(nonatomic) BOOL contentVisible;
+@property(nonatomic, readonly) BOOL readyToPresent;
+@property(nonatomic, copy, nullable) void (^contentReadyChanged)(void);
 - (void)loadAsset:(nullable NSDictionary *)asset; /* nil cancels and clears. */
 @end
 

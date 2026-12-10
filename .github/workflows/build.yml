@@ -19,6 +19,8 @@ jobs:
           python3 scripts/test-source-contracts.py
           python3 scripts/test-animation-contracts.py
           python3 scripts/test-measured-signature.py
+          python3 scripts/test-layout-contracts.py
+          python3 scripts/test-native-update-model.py
   build:
     needs: source-contracts
     name: Build ${{ matrix.scheme }} package

@@ -61,7 +61,7 @@ class NativeSourceContracts(unittest.TestCase):
 
     def test_per_hook_per_receiver_recursion_not_global_suppression(self):
         self.assertIn('call->object == identity && call->hook == hook', TWEAK)
-        self.assertIn('@finally { ICLayoutStack = call.previous; }', TWEAK)
+        self.assertRegex(TWEAK, r'@finally\s*\{\s*ICLayoutStack = call\.previous;')
         self.assertIn('ICOriginalProvidedLayout, (IMP)ICProvidedLayoutSubviews', TWEAK)
 
     def test_direct_parent_signature_and_not_view_backing_layer(self):
