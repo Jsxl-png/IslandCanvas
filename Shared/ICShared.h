@@ -1,0 +1,58 @@
+/*
+ * MIT License
+ * Copyright (c) 2026 IslandCanvas contributors
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+#import <UIKit/UIKit.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+FOUNDATION_EXPORT NSString * const ICSettingsNotification;
+FOUNDATION_EXPORT NSString * const ICSettingsPath;
+
+FOUNDATION_EXPORT NSString *ICRootDirectory(void);
+FOUNDATION_EXPORT NSDictionary *ICReadSettings(void);
+/* Partial updates are merged with current settings and normalized. */
+FOUNDATION_EXPORT BOOL ICWriteSettings(NSDictionary *settings, NSError * _Nullable * _Nullable error);
+FOUNDATION_EXPORT NSArray<NSDictionary *> *ICReadLibrary(void);
+FOUNDATION_EXPORT NSDictionary * _Nullable ICSelectedAsset(void);
+/* Only a canonical UUID and the library's own manifest determine these paths. */
+FOUNDATION_EXPORT NSString * _Nullable ICAssetPath(NSDictionary *asset);
+FOUNDATION_EXPORT UIImage * _Nullable ICAssetThumbnail(NSDictionary *asset);
+/* Synchronous: call on a background queue. Only this entry point reads an
+ * external file URL; the original URL is never saved. Input must be a regular,
+ * non-symlink file, at most 100 MiB. No library item is overwritten on failure. */
+FOUNDATION_EXPORT NSDictionary * _Nullable ICImportAsset(NSURL *fileURL,
+    NSString * _Nullable displayName, NSError * _Nullable * _Nullable error);
+FOUNDATION_EXPORT BOOL ICRenameAsset(NSString *assetID, NSString *name,
+    NSError * _Nullable * _Nullable error);
+FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
+    NSError * _Nullable * _Nullable error);
+
+/* UIKit properties are main-thread API. Setters and loadAsset: also marshal
+ * calls made off-main to the main queue. Loading/decoding occurs off-main.
+ * active defaults to YES; use it when an ancestor hides/obscures this view.
+ * Playback also pauses for hidden/detached views and inactive applications. */
+@interface ICMediaView : UIView
+@property(nonatomic) double speed; /* Clamped to .25 ... 4; default 1. */
+@property(nonatomic, getter=isActive) BOOL active;
+@property(nonatomic) NSInteger fitMode; /* 0 aspectFit, 1 aspectFill. */
+- (void)loadAsset:(nullable NSDictionary *)asset; /* nil cancels and clears. */
+@end
+
+NS_ASSUME_NONNULL_END

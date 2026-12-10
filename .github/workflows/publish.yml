@@ -1,0 +1,54 @@
+name: Publish verified IslandCanvas beta
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Build IslandCanvas run ID
+        required: true
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPOSITORY: ${{ github.repository }}
+      RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - name: Verify exact build
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$REPOSITORY/actions/runs/$RUN_ID" > /tmp/build.json
+          test "$(jq -r .conclusion /tmp/build.json)" = success
+          test "$(jq -r .path /tmp/build.json)" = .github/workflows/build.yml
+          printf 'BUILD_SHA=%s\n' "$(jq -r .head_sha /tmp/build.json)" >> "$GITHUB_ENV"
+      - name: Download verified packages
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          pattern: IslandCanvas-*
+          path: dist
+      - name: Prepare named assets and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir release
+          for scheme in rootless roothide; do
+            mapfile -t packages < <(find "dist/IslandCanvas-$scheme" -type f -name '*.deb')
+            test "${#packages[@]}" -eq 1
+            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.1-$scheme.deb"
+            dpkg-deb --info "${packages[0]}"
+          done
+          (cd release && sha256sum *.deb > SHA256SUMS.txt)
+      - name: Publish device-untested prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create v0.1.0-beta.1 release/* --repo "$REPOSITORY" \
+            --target "$BUILD_SHA" --prerelease \
+            --title 'IslandCanvas 0.1.0 beta 1 — Rootless / RootHide' \
+            --notes "Experimental music-island visualizer and image/GIF/video library. Built from $BUILD_SHA in run $RUN_ID, including static CPU slice, signature and package-layout checks. iOS/iPadOS 15.0–17.0 is a design target, not all-device certification. Native Dynamic Island access is attempted only where available; other devices use a floating compatibility pill. No device installation/runtime validation has been performed. Install only the package matching your bootstrap, never both. Default switch is off."

@@ -1,41 +1,59 @@
-# IslandCanvas
+# IslandCanvas · 音乐岛 DIY 素材
 
-一个面向越狱设备的灵动岛音乐可视化插件：可选择图片、GIF 或静音循环视频，自定义大小、速度、透明度、位置，并在素材库中预览、重命名和删除。
+使用独立编写的 Objective-C 运行时和设置面板，让紧凑音乐岛右侧展示自选图片、GIF 或静音循环视频；素材库支持相册／文件导入、封面、预览、选用、重命名、删除。
 
-**状态：工程预览，尚未发布可安装版本。** 本地已通过 iOS ARM64/ARM64e Objective-C 编译检查；完整链接、Theos 软件包构建和真机测试仍待 GitHub Actions / 测试设备验证。不能将“目标 iOS 15–17”误解为已在所有机型验证。
+**当前阶段：0.1.0 beta 1 工程测试版，尚未在真机安装或运行验证。** 请以 GitHub Actions、Release 和下述检查记录区分“源码编译”“链接打包”“真机可用”，不能由构建成功推断全机型兼容。
 
-## 兼容性说明
+## 支持范围与显示模式
 
-- 目标 iOS/iPadOS 15.0–17.0，rootless 和 RootHide 软件包由 CI 分别构建。
-- 在 iOS 16–17 且具备原生灵动岛的设备上，尝试只替换经确认的紧凑音乐岛右侧小附件。
-- iOS 15、iPad 或没有原生灵动岛的设备不能改造系统原生灵动岛；自动模式设计为改用不抢焦点、触控穿透的浮动兼容显示。
-- 私有视图类名、门户图层与各系统小版本可能不同。插件使用保守识别，无法确认时优先不隐藏系统图层。请先在备用设备上测试；“全机型”不是未经逐台测试的保证。
+- 最低编译目标 iOS 15.0；设计适配范围 **iOS／iPadOS 15.0–17.0**。
+- 仅 **Rootless／RootHide** 两种包；每种包均构建 **arm64 + arm64e**。必须选择与越狱环境匹配的一种，不能同时安装。
+- 有原生灵动岛的 iOS 16–17.0 设备：保守识别紧凑音乐岛右侧附件，只有唯一、明确的候选及准备好的素材才隐藏原内容；识别失败不强行替换。
+- iOS 15、iPad 和没有原生灵动岛的 iPhone：自动模式使用自绘、触摸穿透的迷你音乐浮窗，**不是为这些设备添加系统原生灵动岛**。
+- 模式：自动／仅原生／仅兼容。系统私有类或跨进程图层改变时，原生模式可能不匹配；自动模式可回退到兼容浮窗。
+- 未对任何系统／设备组合作实测通过承诺。具体验收矩阵见 [设备测试清单](docs/DEVICE-TESTS.md)。
 
 ## 功能
 
-- 设置面板：启用开关、自动/原生/兼容模式、0.25×–4×速度、尺寸、X/Y偏移、透明度、裁切方式。
-- 素材库：通过系统照片选择器或“文件”导入图片/GIF/视频；GIF 尽量保留原始动画；视频静音循环。
-- 素材卡片封面、动态预览、选择、重命名、确认后删除。
-- 素材保存在设备本地 `/var/mobile/Library/IslandCanvas`；导入单文件上限 100 MiB；不会请求完整照片图库授权。
+- 设置总开关默认关闭；选择素材后手动启用。
+- 播放速度 0.25×–4×、大小、位置偏移、透明度、等比适应／裁切铺满。
+- Photos／Files 导入；单文件上限 100 MiB；保留可取得的原始 GIF；视频静音循环。
+- 素材目录 `/var/mobile/Library/IslandCanvas`；原子写入和 Darwin 通知实现动态重载。
+- 不主动启用音频会话，不改变音乐输出路线；兼容浮窗不获取 key-window 或触摸。
+- 媒体解码资源有界；隐藏、停用、离开窗口等生命周期会暂停播放。
 
-## 本地构建
+## 编译与打包
 
-需要安装 Theos、包含 Preferences 私有桩的 iPhoneOS SDK：
+需要完整 Xcode／iPhoneOS16.5 SDK 和 Theos：Rootless 使用官方 Theos，RootHide 使用 RootHide 的 Theos 分支。不要只改包架构或安装前缀来伪造另一种环境。
 
 ```sh
-export THEOS="$HOME/theos"
-make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
-make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+export THEOS=/path/to/theos
+sh build-packages.sh rootless
+# 在使用 RootHide Theos 的独立目录构建：
+THEOS=/path/to/roothide-theos sh build-packages.sh roothide
+python3 scripts/check-package.py rootless packages/*iphoneos-arm64.deb
 ```
 
-GitHub Actions 在 macOS 上分别链接并生成 arm64/arm64e Debian 包；tag `v*` 会自动创建 GitHub Release 并附上构建的软件包。安装前请核对 Release 状态、SHA 和设备架构。
+GitHub Actions 为两种环境独立安装工具链、编译链接并打包，静态核对每份包的安装路径、PreferenceLoader 入口、资源、两种 CPU slice、iOS 15.0 最低目标及 LC_CODE_SIGNATURE。签名存在性检查不等于在设备上完成签名加载验证。
 
-## 研究参考与许可
+源码归档含逐文件大小和 SHA-256 清单：
 
-本项目独立实现，采用 MIT 许可证；没有复制或捆绑许可不明的现成替换插件源码。公开资料参考：
+```sh
+python3 scripts/source-archive.py ../IslandCanvas-source.zip
+```
 
-- [DriftIsland](https://github.com/abgg332/driftisland-pub)：相关小岛右侧附件/帧图实现思路；本项目未复制其代码。
-- [NextUp3](https://github.com/Yves000/NextUp3)：可参考 16/17 代际宿主差异，但不是右侧 GIF 替换器。
-- [ShimaStyle](https://github.com/j4tech236/ShimaStyle)：图片/视频承载思路，不是原生音乐波形替换器。
+## 安装与验证
 
-[MIT License](LICENSE) · [界面预览](preview.html)
+安装匹配环境的 `.deb`，按越狱工具的正常方式重启 SpringBoard，再打开 **设置 → IslandCanvas → 素材库**。先导入并选用小型 PNG，再开启总开关。首次测试推荐自动模式。完整排查和安全模式卸载步骤见 [设备测试清单](docs/DEVICE-TESTS.md)。
+
+[界面预览](preview.html) 是设计示意，**不是真机截图**。
+
+## 原创与参考
+
+本工程独立实现并采用 MIT 许可。调研过 DriftIsland 的右侧附件思路，但未发现明确覆盖其主插件的许可，因此不复制或重新分发其代码，也不把子项目许可证套用到整个仓库。
+
+- 问题研究：<https://github.com/abgg332/driftisland-pub>
+- 跨版本宿主参考（并非波形替换）：<https://github.com/Yves000/NextUp3>
+- 整岛背景参考：<https://github.com/j4tech236/ShimaStyle>
+
+这些参考项目不是构建依赖，本项目与 Apple 或上述项目无隶属关系。见 [MIT License](LICENSE)。

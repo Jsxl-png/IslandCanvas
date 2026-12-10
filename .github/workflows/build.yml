@@ -1,0 +1,79 @@
+name: Build IslandCanvas
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Build ${{ matrix.scheme }} package
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [rootless, roothide]
+    env:
+      THEOS: ${{ runner.temp }}/theos-${{ matrix.scheme }}
+      PACKAGE_SCHEME: ${{ matrix.scheme }}
+      NONINTERACTIVE: '1'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Install Theos and iOS SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install ldid xz dpkg </dev/null
+          case "$PACKAGE_SCHEME" in
+            rootless) theos_repository="https://github.com/theos/theos.git" ;;
+            roothide) theos_repository="https://github.com/roothide/theos.git" ;;
+            *) exit 2 ;;
+          esac
+          git clone --recursive --depth 1 "$theos_repository" "$THEOS"
+          bash "$THEOS/bin/install-sdk" iPhoneOS16.5 </dev/null
+          test -f "$THEOS/makefiles/common.mk"
+          command -v ldid
+          test -f "$THEOS/sdks/iPhoneOS16.5.sdk/SDKSettings.plist"
+      - name: Build package
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh ./build-packages.sh "$PACKAGE_SCHEME"
+          mkdir -p artifacts
+          python3 scripts/check-package.py "$PACKAGE_SCHEME" packages/*.deb
+          for file in packages/*.deb; do
+            test -f "$file"
+            dpkg-deb --info "$file"
+            dpkg-deb --contents "$file"
+            cp "$file" "artifacts/IslandCanvas-${PACKAGE_SCHEME}-$(basename "$file")"
+          done
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IslandCanvas-${{ matrix.scheme }}
+          path: artifacts/*.deb
+          if-no-files-found: error
+          retention-days: 14
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: IslandCanvas-*
+          path: release-assets
+          merge-multiple: true
+      - name: Publish packages on GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          generate_release_notes: true
+          files: release-assets/*.deb

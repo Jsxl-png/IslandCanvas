@@ -1,0 +1,10 @@
+# Build output and host-specific data
+.theos/
+packages/
+artifacts/
+build/
+*.o
+*.deb
+*.zip
+.DS_Store
+__pycache__/
