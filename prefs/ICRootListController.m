@@ -6,6 +6,7 @@
 #import <Preferences/PSTableCell.h>
 #import <UIKit/UIKit.h>
 #import <math.h>
+#import <objc/runtime.h>
 
 @interface ICSliderCell : PSTableCell
 @property(nonatomic, strong) UILabel *caption;
@@ -103,7 +104,16 @@
     }
     CGFloat sliderHeight = MAX(100, [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody] scaledValueForValue:100]);
     for (PSSpecifier *specifier in _specifiers) {
-        if ([[specifier propertyForKey:@"cellClass"] isEqualToString:@"ICSliderCell"]) [specifier setProperty:@(sliderHeight) forKey:@"height"];
+        /* PreferenceLoader resolves cellClass to an Objective-C Class on iOS 16.
+         * The old code sent -isEqualToString: directly to that Class, which
+         * raises an unrecognized-selector exception while PSListController's
+         * viewDidLoad is loading the pane. Accept both the resolved Class and
+         * the raw plist string without messaging a non-string object. */
+        id cellClass = [specifier propertyForKey:@"cellClass"];
+        BOOL isSlider = cellClass == ICSliderCell.class;
+        if (!isSlider && !object_isClass(cellClass) && [cellClass isKindOfClass:NSString.class])
+            isSlider = [cellClass isEqualToString:NSStringFromClass(ICSliderCell.class)];
+        if (isSlider) [specifier setProperty:@(sliderHeight) forKey:@"height"];
     }
     return _specifiers;
 }
