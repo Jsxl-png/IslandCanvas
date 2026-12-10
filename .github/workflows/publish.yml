@@ -41,7 +41,7 @@ jobs:
           for scheme in rootless roothide; do
             mapfile -t packages < <(find "dist/IslandCanvas-$scheme" -type f -name '*.deb')
             test "${#packages[@]}" -eq 1
-            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.5-$scheme.deb"
+            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.6-$scheme.deb"
             dpkg-deb --info "${packages[0]}"
           done
           (cd release && sha256sum *.deb > SHA256SUMS.txt)
@@ -49,7 +49,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh release create v0.1.0-beta.5 release/* --repo "$REPOSITORY" \
+          gh release create v0.1.0-beta.6 release/* --repo "$REPOSITORY" \
             --target "$BUILD_SHA" --prerelease \
-            --title 'IslandCanvas 0.1.0 beta 5 — Same-transaction native waveform visibility' \
-            --notes "Revalidates and re-hides only the selected native waveform before the outermost layout transaction commits, avoiding beta 4's asynchronous restore-to-reapply gap. Adds synchronous first-frame handoff, scan-epoch invalidation, bounded reentry settling and one-second cooldown after instability. Original system layout chains still execute; no global layer setter hook, wider matching or black cover. Includes bounded hidden-count/layout-reapply/last-native-exit diagnostics. Built from $BUILD_SHA in run $RUN_ID. Rootless and RootHide only; iOS/iPadOS 15.0–17.0 remains a target, not device certification. This version has no device installation/runtime validation. Install only the package matching your bootstrap."
+            --title '鹏的灵动岛跳舞 0.1.0 beta 6 — Pgg · Playback continuity experiment' \
+            --notes "Renamed to 鹏的灵动岛跳舞 by Pgg; Preferences and package-store metadata use the same original icon. Attempts to reduce beta 5 waveform flashes by revalidating ordinary Info and explicit-positive Playing events without immediately unloading the existing output. Existing-output continuity is capped at 0.75 seconds from the first unverified event and the original seven-second sample age; repeated events do not extend it. This intentionally permits a short unknown-media window, including an audio-to-video change in the same player: it does NOT guarantee zero video overlap. Negative/unknown Playing, application changes, lock and interruption revoke immediately. A ten-second detached, paused native decoder cache only retains resources; it does not grant display eligibility. Adds revision/epoch/pending-probe isolation, owner-destruction cleanup and bounded post-settle diagnostics. Built from $BUILD_SHA in run $RUN_ID. Rootless and RootHide only; iOS/iPadOS 15.0–17.0 is a target, not device certification. Device-untested beta 6: neither flicker-free output nor six-player compatibility is certified. Install only the package matching your bootstrap."

@@ -65,7 +65,9 @@ def check(scheme, deb):
         dylib = library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.dylib'
         bundle = library / 'PreferenceBundles/IslandCanvasPrefs.bundle'
         prefs = bundle / 'IslandCanvasPrefs'
-        for file in (dylib, prefs, bundle / 'Root.plist', bundle / 'Info.plist',
+        entry_icon = library / 'PreferenceLoader/Preferences/IslandCanvas.png'
+        bundle_icon = bundle / 'IslandCanvas.png'
+        for file in (dylib, prefs, bundle / 'Root.plist', bundle / 'Info.plist', bundle_icon, entry_icon,
                      library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist',
                      library / 'PreferenceLoader/Preferences/IslandCanvas.plist'):
             assert file.is_file() and file.stat().st_size > 0, str(file)
@@ -75,6 +77,13 @@ def check(scheme, deb):
         plistlib.loads((bundle / 'Root.plist').read_bytes())
         loader = plistlib.loads((library / 'PreferenceLoader/Preferences/IslandCanvas.plist').read_bytes())
         assert loader['entry']['bundle'] == 'IslandCanvasPrefs'
+        assert loader['entry']['icon'] == info['CFBundleIconFile'] == 'IslandCanvas.png'
+        assert loader['entry']['label'] == info['CFBundleDisplayName'] == '鹏的灵动岛跳舞'
+        original_icon = pathlib.Path(__file__).resolve().parents[1] / 'branding/icon.png'
+        assert bundle_icon.read_bytes() == entry_icon.read_bytes() == original_icon.read_bytes(), 'Icon mismatch'
+        assert bundle_icon.read_bytes()[:8] == b'\x89PNG\r\n\x1a\n', 'Not a PNG'
+        fields = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Name', 'Author', 'Maintainer'], text=True)
+        assert 'Name: 鹏的灵动岛跳舞' in fields and 'Author: Pgg' in fields and 'Maintainer: Pgg' in fields, fields
         binaries = {str(p.relative_to(prefix)): inspect_macho(p) for p in (dylib, prefs)}
         print(json.dumps(dict(package=deb.name, scheme=scheme, architecture=arch,
                               static_checks='passed; no device test', binaries=binaries), indent=2))

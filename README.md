@@ -1,14 +1,19 @@
-# IslandCanvas · 音乐岛 DIY 素材
+# 鹏的灵动岛跳舞 · Pgg
 
-使用独立编写的 Objective-C 运行时和设置面板，让紧凑音乐岛右侧展示自选图片、GIF 或静音循环视频；素材库支持相册／文件导入、封面、预览、选用、重命名、删除。
+![原创品牌图标](branding/icon.png)
 
-**本分支：0.1.0 beta 5 开发测试版。针对 beta 4“素材已显示但原波形间歇露出”的反馈，修复布局恢复与异步重新隐藏之间的时序缺口；新增实际隐藏数量与布局重验诊断。本版尚无真机防闪现验证。**
+使用独立编写的 Objective-C 运行时和设置面板，让紧凑音乐岛右侧展示自选图片、GIF 或静音循环视频；素材库支持相册／文件导入、封面、预览、选用、重命名、删除。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
 
-- [Beta 5 布局稳定性修复与验证边界](docs/BETA5-STABILITY.md)
+**本分支：0.1.0 beta 6 播放连续性实验版。beta 5 已有真机反馈：切歌和正常听歌时原波形仍会闪现。beta 6 针对普通通知导致的撤销／重复加载路径调整，但尚未进行 beta 6 真机防闪现验证，也没有六播放器全兼容认证。**
+
+普通 Info 和携带明确正播放状态的通知，只有在已有有效音频样本时，才允许原有同一输出在重验期间延续：最多首次未验证事件后 **0.75 秒**，且不超过旧样本的七秒有效期；后续通知不会续期。这个取舍存在短暂未知媒体窗口，**不保证同播放器音频切视频时零误覆盖**。负／未知播放状态、播放器变化、锁屏、中断仍立即撤销。十秒暂停且脱离界面的原生 decoder 缓存只保留资源，不延长显示资格。
+
+- [Beta 6 连续性、缓存、品牌与验证边界](docs/BETA6-CONTINUITY.md)
+- [Beta 5 布局稳定性修复与验证边界（历史）](docs/BETA5-STABILITY.md)
 - [Beta 4 样本分析、实现范围与测试边界](docs/BETA4-ANALYSIS.md)
-- [已发布的 beta 4](https://github.com/Jsxl-png/IslandCanvas/releases/tag/v0.1.0-beta.4)
+- [已发布的 beta 5](https://github.com/Jsxl-png/IslandCanvas/releases/tag/v0.1.0-beta.5)
 - [历史 beta 1 构建与哈希校验记录](docs/BUILD-REPORT.md)
-- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta5-waveform-stability)
+- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta6-playback-continuity)
 
 构建成功不等于全机型兼容，仍需按设备测试清单验收。
 
@@ -52,7 +57,7 @@ python3 scripts/source-archive.py ../IslandCanvas-source.zip
 
 ## 安装与验证
 
-安装匹配环境的 `.deb`，按越狱工具的正常方式重启 SpringBoard，再打开 **设置 → IslandCanvas → 素材库**。先导入并选用小型 PNG，再开启总开关。首次测试推荐自动模式。完整排查和安全模式卸载步骤见 [设备测试清单](docs/DEVICE-TESTS.md)。
+安装匹配环境的 `.deb`，按越狱工具的正常方式重启 SpringBoard，再打开 **设置 → 鹏的灵动岛跳舞 → 素材库**。先导入并选用小型 PNG，再开启总开关。首次测试推荐自动模式。完整排查和安全模式卸载步骤见 [设备测试清单](docs/DEVICE-TESTS.md)。
 
 [界面预览](preview.html) 是设计示意，**不是真机截图**。
 

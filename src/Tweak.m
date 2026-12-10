@@ -76,6 +76,23 @@ static void ICRefresh(void);
 static void ICQueueRefresh(void);
 static void ICPollPlayback(BOOL force);
 static void ICInstallHook(void);
+@class ICPresentation, ICHostState;
+static ICHostState *ICWarmNativeState; /* At most one detached, paused decoder. */
+static CFTimeInterval ICWarmNativeDeadline;
+static NSUInteger ICWarmNativeToken;
+static __weak UIView *ICWarmHost, *ICWarmContainer;
+static __weak UIWindow *ICWarmWindow;
+static NSUInteger ICNativeLoadCount, ICNativeReuseCount, ICNativeCacheEvictCount;
+static BOOL ICCacheNativeDecoder(ICHostState *state);
+static void ICActivateNativeCache(ICPresentation *presentation);
+static void ICPurgeNativeCache(void);
+static void ICExpireNativeCache(void);
+static void ICWriteCurrentRuntimeStatus(void);
+static void ICCaptureContinuity(void);
+static BOOL ICContinuityAllows(ICPresentation *presentation, UIView *parent);
+static void ICClearContinuity(void);
+static NSUInteger ICStatusCompactCount, ICStatusAttachmentCount, ICStatusMusicCount;
+static BOOL ICStatusException;
 
 static CGFloat ICClamp(CGFloat n, CGFloat lo, CGFloat hi) {
     return fmax(lo, fmin(fmax(lo, hi), n));
@@ -115,10 +132,12 @@ static void ICRestoreSnapshots(NSArray<ICLayerSnapshot *> *records) {
 @property(nonatomic, copy) NSDictionary *loadedAsset;
 @property(nonatomic) BOOL nativeOutput;
 - (void)showIn:(UIView *)parent frame:(CGRect)frame;
+- (void)suspend;
 - (void)clear;
 @end
 @implementation ICPresentation
 - (void)showIn:(UIView *)parent frame:(CGRect)frame {
+    if (self.nativeOutput) ICActivateNativeCache(self);
     if (self.loadedAsset && ![self.loadedAsset isEqualToDictionary:ICAsset]) {
         [self clear];
         self.media = nil; /* No stale ready-for-display frame from the previous item. */
@@ -136,7 +155,8 @@ static void ICRestoreSnapshots(NSArray<ICLayerSnapshot *> *records) {
             __weak ICMediaView *weakMedia = self.media;
             self.media.contentReadyChanged = ^{
                 ICPresentation *owner = weakOwner;
-                if (owner && owner.media == weakMedia && owner.loadedAsset) ICRefresh();
+                if (owner && owner.media == weakMedia && owner.loadedAsset &&
+                    weakMedia.isActive && weakMedia.window && !weakMedia.hidden) ICRefresh();
             };
         }
     }
@@ -160,19 +180,24 @@ static void ICRestoreSnapshots(NSArray<ICLayerSnapshot *> *records) {
     if (view.fitMode != fit) view.fitMode = fit;
     if (![self.loadedAsset isEqualToDictionary:ICAsset]) {
         self.loadedAsset = ICAsset;
+        if (self.nativeOutput) ++ICNativeLoadCount;
         [view loadAsset:ICAsset];
     }
     if (view.hidden) view.hidden = NO;
     if (!view.isActive) view.active = YES;
     if (parent.subviews.lastObject != view) [parent bringSubviewToFront:view];
 }
-- (void)clear {
+- (void)suspend {
     if (self.nativeOutput) self.media.contentVisible = NO;
     if (self.media.isActive) self.media.active = NO;
     if (!self.media.hidden) self.media.hidden = YES;
     [self.media removeFromSuperview];
-    if (self.loadedAsset) [self.media loadAsset:nil];
-    self.loadedAsset = nil;
+}
+- (void)clear {
+    [self suspend];
+    BOOL loaded = self.loadedAsset != nil;
+    self.loadedAsset = nil; /* A late ready callback cannot revive this owner. */
+    if (loaded) [self.media loadAsset:nil];
 }
 @end
 
@@ -181,6 +206,7 @@ static void ICRestoreSnapshots(NSArray<ICLayerSnapshot *> *records) {
 @property(nonatomic, weak) UIView *container; /* Validated compact ancestor; never retained. */
 @property(nonatomic, strong) NSMutableArray<ICLayerSnapshot *> *records;
 @property(nonatomic, strong) NSMutableDictionary *diagnostic;
+@property(nonatomic, copy) NSString *applyReason;
 - (void)restore;
 @end
 @implementation ICHostState
@@ -193,12 +219,101 @@ static void ICRestoreSnapshots(NSArray<ICLayerSnapshot *> *records) {
     return self;
 }
 - (void)restore {
+    /* Suppress replacement output before exposing the original system layers. */
+    [self suspend];
     ICRestoreSnapshots(self.records.copy);
     [self.records removeAllObjects];
-    [self clear];
+    if (!ICCacheNativeDecoder(self)) [self clear];
 }
-- (void)dealloc { ICRestoreSnapshots(_records.copy); }
+- (void)dealloc {
+    /* The observed leaf may die while its compact ancestor still owns media as
+     * a subview. Capture no self: terminate that decoder before restoring its
+     * original layers, including when association teardown is off-main. Never
+     * enter the warm cache from a dying owner. */
+    ICMediaView *media = self.media;
+    NSArray<ICLayerSnapshot *> *records = _records.copy;
+    dispatch_block_t cleanup = ^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        @try {
+            media.contentReadyChanged = nil;
+            media.contentVisible = NO;
+            media.active = NO;
+            media.hidden = YES;
+            [media removeFromSuperview];
+            [media loadAsset:nil];
+        } @finally {
+            ICRestoreSnapshots(records);
+            [CATransaction commit];
+        }
+    };
+    if (NSThread.isMainThread) cleanup();
+    else dispatch_async(dispatch_get_main_queue(), cleanup);
+}
 @end
+
+static void ICPurgeNativeCache(void) {
+    ICHostState *cached = ICWarmNativeState;
+    ICWarmNativeState = nil;
+    ICWarmNativeDeadline = 0;
+    ++ICWarmNativeToken;
+    ICWarmHost = ICWarmContainer = nil; ICWarmWindow = nil;
+    if (cached) { ++ICNativeCacheEvictCount; [cached clear]; }
+}
+static BOOL ICCacheNativeDecoder(ICHostState *state) {
+    BOOL eligible = !ICLocked && [ICSettings[@"enabled"] boolValue] &&
+        [ICSettings[@"opacity"] doubleValue] > 0 && [ICSettings[@"mode"] integerValue] != 2 &&
+        state.loadedAsset && [state.loadedAsset isEqualToDictionary:ICAsset] &&
+        state.host && state.container && state.container.window &&
+        state.host.window == state.container.window;
+    if (!eligible) {
+        if (ICWarmNativeState == state) {
+            ICWarmNativeState = nil; ICWarmNativeDeadline = 0; ++ICWarmNativeToken;
+            ICWarmHost = ICWarmContainer = nil; ICWarmWindow = nil;
+        }
+        return NO;
+    }
+    CFTimeInterval now = CACurrentMediaTime();
+    if (ICWarmNativeState == state) {
+        if (now < ICWarmNativeDeadline && state.host == ICWarmHost &&
+            state.container == ICWarmContainer && state.container.window == ICWarmWindow) return YES;
+        ICWarmNativeState = nil; ICWarmNativeDeadline = 0; ++ICWarmNativeToken;
+        ICWarmHost = ICWarmContainer = nil; ICWarmWindow = nil;
+        ++ICNativeCacheEvictCount;
+        return NO; /* Repeated restores must never extend the ten-second TTL. */
+    }
+    ICPurgeNativeCache();
+    ICWarmNativeState = state; /* host/container are weak; media is already detached. */
+    ICWarmHost = state.host; ICWarmContainer = state.container; ICWarmWindow = state.container.window;
+    ICWarmNativeDeadline = now + 10;
+    NSUInteger token = ++ICWarmNativeToken;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)),
+        dispatch_get_main_queue(), ^{
+            if (token == ICWarmNativeToken) ICExpireNativeCache();
+        });
+    return YES;
+}
+static void ICActivateNativeCache(ICPresentation *presentation) {
+    ICHostState *cached = ICWarmNativeState;
+    if (!cached) return;
+    BOOL reuse = cached == presentation && CACurrentMediaTime() < ICWarmNativeDeadline &&
+        cached.host && cached.host == ICWarmHost && cached.container &&
+        cached.container == ICWarmContainer && cached.container.window == ICWarmWindow &&
+        [cached.loadedAsset isEqualToDictionary:ICAsset];
+    ICWarmNativeState = nil; ICWarmNativeDeadline = 0; ++ICWarmNativeToken;
+    ICWarmHost = ICWarmContainer = nil; ICWarmWindow = nil;
+    if (reuse) ++ICNativeReuseCount;
+    else { ++ICNativeCacheEvictCount; [cached clear]; }
+}
+static void ICExpireNativeCache(void) {
+    if (ICWarmNativeState && (ICLocked || ![ICSettings[@"enabled"] boolValue] ||
+        [ICSettings[@"opacity"] doubleValue] <= 0 || [ICSettings[@"mode"] integerValue] == 2 ||
+        ![ICWarmNativeState.loadedAsset isEqualToDictionary:ICAsset] ||
+        !ICWarmHost || !ICWarmContainer || !ICWarmWindow ||
+        ICWarmNativeState.host != ICWarmHost || ICWarmNativeState.container != ICWarmContainer ||
+        ICWarmContainer.window != ICWarmWindow ||
+        CACurrentMediaTime() >= ICWarmNativeDeadline)) ICPurgeNativeCache();
+}
 
 static char ICHostStateKey;
 static __weak ICHostState *ICChosenHost;
@@ -250,16 +365,37 @@ static NSDictionary *ICNowPlaying;
 static BOOL ICPlayingKnown, ICPlaying;
 static CFTimeInterval ICSampleTime, ICLastQuery;
 static NSUInteger ICProbeFailures;
+static NSUInteger ICPlaybackEpoch, ICMetadataRevision, ICMetadataDeadlineToken;
+static CFTimeInterval ICMetadataDeadline; /* A soft event never extends this window. */
+static __weak ICPresentation *ICContinuityPresentation;
+static __weak UIView *ICContinuityParent;
+static __weak UIWindow *ICContinuityWindow;
+static NSDictionary *ICContinuityAsset;
+static NSInteger ICContinuityMode;
+static NSString *ICLastPlaybackEvent = @"none", *ICLastPlaybackInvalidation = @"startup";
+static NSUInteger ICInfoEventCount, ICPlayingEventCount, ICApplicationEventCount;
+static NSUInteger ICInvalidationCount, ICProbeStartedCount, ICProbeCompletedCount;
+static NSUInteger ICProbeTimeoutCount, ICProbeSupersededCount, ICMetadataExpiredCount;
 
 @interface ICPlaybackProbe : NSObject
 @property(nonatomic, copy) NSDictionary *info;
-@property(nonatomic) BOOL infoDone, playingDone, playing;
+@property(nonatomic) BOOL infoDone, playingDone, playing, revoked;
+@property(nonatomic) NSUInteger epoch, metadataRevision;
+@property(nonatomic) CFTimeInterval startedAt;
 @end
 @implementation ICPlaybackProbe @end
 static ICPlaybackProbe *ICProbe;
+static BOOL ICProbeNeedsFollowup;
 
-static void ICInvalidatePlayback(void) {
-    ICProbe = nil; /* Identity checks discard every late callback. */
+static void ICInvalidatePlayback(NSString *reason) {
+    ++ICPlaybackEpoch;
+    ++ICInvalidationCount;
+    ICLastPlaybackInvalidation = reason ?: @"unknown";
+    ICMetadataDeadline = 0;
+    ICClearContinuity();
+    ++ICMetadataDeadlineToken;
+    ICProbe = nil; /* Identity/epoch checks discard every late callback. */
+    ICProbeNeedsFollowup = NO;
     ICNowPlaying = nil;
     ICPlayingKnown = NO;
     ICPlaying = NO;
@@ -291,7 +427,8 @@ static void ICUpdateLockState(void) {
     BOOL locked = ICReadLocked();
     if (locked != ICLocked) {
         ICLocked = locked;
-        ICInvalidatePlayback();
+        ICInvalidatePlayback(locked ? @"lock" : @"unlock");
+        ICExpireNativeCache();
         if (!locked) { ICLastQuery = 0; ICPollPlayback(YES); }
     }
 }
@@ -314,7 +451,9 @@ static BOOL ICPlaybackAllowed(void) {
     if (!ICMRGetInfo || ICLocked) return NO;
     /* A negative/empty/expired MR result must never fall through to generic
      * audio: that would turn a known video, pause, alarm or failed probe on. */
-    if (!ICNowPlaying.count || CACurrentMediaTime() - ICSampleTime > 7) return NO;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!ICNowPlaying.count || now - ICSampleTime > 7) return NO;
+    if (ICMetadataDeadline > 0 && now >= ICMetadataDeadline) return NO;
     id type = ICMRValue(ICNowPlaying, "kMRMediaRemoteNowPlayingInfoMediaType",
         @"kMRMediaRemoteNowPlayingInfoMediaType");
     if ([type isKindOfClass:NSNumber.class] && [type integerValue] == 2) return NO;
@@ -340,26 +479,75 @@ static BOOL ICPlaybackAllowed(void) {
     }
     return ICPlayingKnown && (ICPlaying || keepPaused);
 }
+static BOOL ICInfoIsNegative(NSDictionary *info) {
+    if (!info.count) return YES;
+    id type = ICMRValue(info, "kMRMediaRemoteNowPlayingInfoMediaType",
+        @"kMRMediaRemoteNowPlayingInfoMediaType");
+    if (([type isKindOfClass:NSNumber.class] && [type integerValue] == 2) ||
+        ([type isKindOfClass:NSString.class] && [[type lowercaseString] containsString:@"video"])) return YES;
+    BOOL title = ICText(ICMRValue(info, "kMRMediaRemoteNowPlayingInfoTitle", @"kMRMediaRemoteNowPlayingInfoTitle"));
+    BOOL audio = [type isKindOfClass:NSNumber.class] && [type integerValue] == 1;
+    BOOL artist = ICText(ICMRValue(info, "kMRMediaRemoteNowPlayingInfoArtist", @"kMRMediaRemoteNowPlayingInfoArtist"));
+    BOOL album = ICText(ICMRValue(info, "kMRMediaRemoteNowPlayingInfoAlbum", @"kMRMediaRemoteNowPlayingInfoAlbum"));
+    if (!title || !(audio || artist || album)) return YES;
+    id rate = ICMRValue(info, "kMRMediaRemoteNowPlayingInfoPlaybackRate", @"kMRMediaRemoteNowPlayingInfoPlaybackRate");
+    if ([rate isKindOfClass:NSNumber.class]) {
+        double value = [rate doubleValue];
+        return !isfinite(value) || value < 0 || (value == 0 && ![ICSettings[@"showWhenPaused"] boolValue]);
+    }
+    return NO; /* Missing rate needs the playing half; it is not positive evidence. */
+}
+static void ICRejectNegativeProbe(ICPlaybackProbe *probe) {
+    if (ICProbe != probe || probe.epoch != ICPlaybackEpoch ||
+        probe.metadataRevision != ICMetadataRevision || probe.revoked) return;
+    BOOL negativeInfo = probe.infoDone && ICInfoIsNegative(probe.info);
+    BOOL negativePlaying = probe.playingDone && ICMRGetPlaying && !probe.playing &&
+        ![ICSettings[@"showWhenPaused"] boolValue];
+    if (!negativeInfo && !negativePlaying) return;
+    probe.revoked = YES;
+    ++ICInvalidationCount;
+    ICLastPlaybackInvalidation = negativeInfo ? @"negative-info" : @"negative-playing";
+    ICNowPlaying = nil; ICSampleTime = 0; ICPlayingKnown = NO;
+    ICMetadataDeadline = 0; ++ICMetadataDeadlineToken;
+    ICClearContinuity();
+    ICRefresh(); /* Never wait for the other callback to honor negative evidence. */
+}
 static void ICCompleteProbe(ICPlaybackProbe *probe, BOOL timeout) {
-    if (ICProbe != probe) return;
+    if (ICProbe != probe || probe.epoch != ICPlaybackEpoch) return;
     if (!timeout && !(probe.infoDone && probe.playingDone)) return;
+    BOOL followup = ICProbeNeedsFollowup;
+    ICProbeNeedsFollowup = NO;
     ICProbe = nil;
     if (timeout) {
         ++ICProbeFailures;
-        ICNowPlaying = nil;
-        ICSampleTime = 0;
-        ICPlayingKnown = NO;
+        ++ICProbeTimeoutCount;
+        ICInvalidatePlayback(@"probe-timeout");
+    } else if (probe.metadataRevision != ICMetadataRevision) {
+        /* Do not renew freshness with info sampled before a later metadata
+         * event. Finish this request, then coalesce one rate-limited retry. */
+        ++ICProbeSupersededCount;
+        ICPollPlayback(YES);
+        return;
     } else {
+        ++ICProbeCompletedCount;
         ICProbeFailures = 0;
         ICNowPlaying = probe.info;
         ICPlayingKnown = ICMRGetPlaying != NULL;
         ICPlaying = probe.playing;
-        ICSampleTime = CACurrentMediaTime();
+        ICSampleTime = probe.startedAt;
+        ICMetadataDeadline = 0;
+        ICClearContinuity();
+        ++ICMetadataDeadlineToken;
     }
     ICQueueRefresh();
+    if (followup) ICPollPlayback(YES);
 }
 static void ICPollPlayback(BOOL force) {
-    if (!ICMRGetInfo || ICProbe || ICLocked || ![ICSettings[@"enabled"] boolValue]) return;
+    if (!ICMRGetInfo || ICLocked || ![ICSettings[@"enabled"] boolValue]) return;
+    if (ICProbe) {
+        if (force) ICProbeNeedsFollowup = YES;
+        return; /* The current request owns its callbacks until completion. */
+    }
     CFTimeInterval now = CACurrentMediaTime();
     double interval = ICProbeFailures ? fmin(30, 3.0 * ICProbeFailures) : 1.5;
     if (!force && now - ICLastQuery < interval) return;
@@ -377,8 +565,13 @@ static void ICPollPlayback(BOOL force) {
         return;
     }
     ICLastQuery = now;
+    ICProbeNeedsFollowup = NO;
     ICPlaybackProbe *probe = [ICPlaybackProbe new];
     probe.playingDone = ICMRGetPlaying == NULL;
+    probe.epoch = ICPlaybackEpoch;
+    probe.metadataRevision = ICMetadataRevision;
+    probe.startedAt = now;
+    ++ICProbeStartedCount;
     ICProbe = probe;
     ICMRGetInfo(dispatch_get_main_queue(), ^(CFDictionaryRef info) {
         id object = (__bridge id)info;
@@ -387,6 +580,7 @@ static void ICPollPlayback(BOOL force) {
             if (ICProbe != probe) return;
             probe.info = copy;
             probe.infoDone = YES;
+            ICRejectNegativeProbe(probe);
             ICCompleteProbe(probe, NO);
         });
     });
@@ -395,11 +589,41 @@ static void ICPollPlayback(BOOL force) {
             if (ICProbe != probe) return;
             probe.playing = playing;
             probe.playingDone = YES;
+            ICRejectNegativeProbe(probe);
             ICCompleteProbe(probe, NO);
         });
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC),
         dispatch_get_main_queue(), ^{ ICCompleteProbe(probe, YES); });
+}
+static void ICCheckMetadataDeadline(NSUInteger token) {
+    if (token != ICMetadataDeadlineToken || ICMetadataDeadline == 0) return;
+    CFTimeInterval remaining = ICMetadataDeadline - CACurrentMediaTime();
+    if (remaining > 0) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{ ICCheckMetadataDeadline(token); });
+        return;
+    }
+    ++ICMetadataExpiredCount;
+    ICLastPlaybackInvalidation = @"metadata-validation-expired";
+    ICRefresh();
+}
+static void ICMetadataChanged(void) {
+    ++ICMetadataRevision;
+    /* Ordinary progress/artwork/title updates are not a pause. Preserve only
+     * the previous complete, still-fresh sample, for at most 750 ms while
+     * checking the new one. This does NOT refresh its original seven-second
+     * age, and repeated events cannot prolong the validation deadline. */
+    if (ICPlaybackAllowed() && ICMetadataDeadline == 0) {
+        ICCaptureContinuity();
+        ICMetadataDeadline = fmin(CACurrentMediaTime() + .75, ICSampleTime + 7);
+        NSUInteger token = ++ICMetadataDeadlineToken;
+        ICCheckMetadataDeadline(token);
+    }
+    /* Do not cancel the in-flight probe: its revision check will discard any
+     * mixed snapshot and issue one bounded-rate follow-up query if necessary. */
+    ICPollPlayback(YES);
+    ICQueueRefresh();
 }
 static void ICLoadMediaRemote(void) {
     ICMRHandle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote",
@@ -418,15 +642,38 @@ static void ICLoadMediaRemote(void) {
     };
     for (NSUInteger i = 0; i < sizeof(symbols) / sizeof(symbols[0]); ++i) {
         NSString *name = ICMRKey(symbols[i], [NSString stringWithUTF8String:symbols[i]]);
+        NSUInteger kind = i;
         id token = [NSNotificationCenter.defaultCenter addObserverForName:name object:nil
-            queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
-                /* An event invalidates an in-flight snapshot too. Its late
-                 * callbacks compare probe identity and cannot restore stale
-                 * eligibility after a pause, application switch or track swap. */
-                ICInvalidatePlayback();
+            queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
                 ICProbeFailures = 0;
+                if (kind == 0) {
+                    ++ICInfoEventCount;
+                    ICLastPlaybackEvent = @"info";
+                    ICMetadataChanged();
+                    return;
+                }
+                if (kind == 1) {
+                    ++ICPlayingEventCount;
+                    id value = note.userInfo[ICMRKey(
+                        "kMRMediaRemoteNowPlayingApplicationIsPlayingUserInfoKey",
+                        @"kMRMediaRemoteNowPlayingApplicationIsPlayingUserInfoKey")];
+                    /* Only an explicit positive event with an already valid
+                     * audio sample can use continuity. Negative/unknown playing
+                     * notifications always revoke output in this same turn. */
+                    if ([value isKindOfClass:NSNumber.class] && isfinite([value doubleValue]) &&
+                        [value doubleValue] > 0 && ICPlaybackAllowed()) {
+                        ICLastPlaybackEvent = @"playing-positive";
+                        ICMetadataChanged();
+                        return;
+                    }
+                    ICLastPlaybackEvent = @"playing-negative-or-unknown";
+                } else {
+                    ++ICApplicationEventCount;
+                    ICLastPlaybackEvent = @"application";
+                }
+                ICInvalidatePlayback(ICLastPlaybackEvent);
                 ICPollPlayback(YES);
-                ICRefresh(); /* Restore immediately on pause/application switch. */
+                ICRefresh(); /* Pause/application switch: restore immediately. */
             }];
         [ICObservers addObject:token];
     }
@@ -821,12 +1068,26 @@ static BOOL ICNativeHidden(ICHostState *state) {
 }
 static void ICApplyNative(ICHostState *state, NSArray<ICAttachment *> *attachments, CGRect frame,
                           NSUInteger epoch) {
-    if (epoch != ICLayoutEpoch || ICLayoutBatchFailed) { ICLayoutNeedsRevalidate = YES; return; }
+    if (epoch != ICLayoutEpoch || ICLayoutBatchFailed) {
+        state.applyReason = @"scan-stale";
+        ICLayoutNeedsRevalidate = YES; return;
+    }
+    if (!ICContinuityAllows(state, state.container)) {
+        state.applyReason = @"metadata-awaiting-verification";
+        state.media.contentVisible = NO;
+        ICRestoreSnapshots(state.records.copy);
+        [state.records removeAllObjects];
+        return;
+    }
     [state showIn:state.container frame:frame];
     /* showIn may synchronously trigger a real system layout. Its final native
      * hidden decisions invalidate the candidate/visibility snapshot we read. */
-    if (epoch != ICLayoutEpoch) { ICLayoutNeedsRevalidate = YES; return; }
+    if (epoch != ICLayoutEpoch) {
+        state.applyReason = @"layout-mutated";
+        ICLayoutNeedsRevalidate = YES; return;
+    }
     if (!ICPresentationReady(state)) {
+        state.applyReason = @"media-not-ready";
         /* Async loading/failed decoding must never leave a blank native island
          * or let the late first frame draw alongside the restored waveform. */
         state.media.contentVisible = NO;
@@ -860,6 +1121,7 @@ static void ICApplyNative(ICHostState *state, NSArray<ICAttachment *> *attachmen
     BOOL hidden = epoch == ICLayoutEpoch && state.records.count && !ICLayoutBatchFailed;
     for (ICLayerSnapshot *record in state.records) if (!record.layer.hidden) hidden = NO;
     state.media.contentVisible = hidden;
+    state.applyReason = hidden ? @"ready" : @"hidden-commit-invalidated";
 }
 
 
@@ -875,6 +1137,7 @@ static void ICRevalidateNativeAfterLayout(ICHostState *state) {
         UIView *element = state.host;
         BOOL allowed = !ICLocked && [ICSettings[@"enabled"] boolValue] && ICAsset &&
             [ICSettings[@"opacity"] doubleValue] > 0 && ICPlaybackAllowed() &&
+            ICContinuityAllows(state, state.container) &&
             [ICSettings[@"mode"] integerValue] != 2;
         UIView *container = allowed && element && ICIsObservedHost(element) ?
             ICCompactContainer(element) : nil;
@@ -981,6 +1244,9 @@ static void ICShowFloating(void) {
     if (ICFloatWindow && ICFloatWindow.windowScene != scene) ICHideFloating();
     CGRect bounds = scene ? scene.coordinateSpace.bounds : UIScreen.mainScreen.bounds;
     if (!ICFiniteRect(bounds)) { ICHideFloating(); return; }
+    if (!ICContinuityAllows(ICFloatPresentation, ICFloatWindow.rootViewController.view)) {
+        ICHideFloating(); return; /* Pending info cannot create/switch a floating owner. */
+    }
     if (!ICFloatWindow) {
         if (@available(iOS 13.0, *)) {
             if (scene) ICFloatWindow = [[ICFloatingWindow alloc] initWithWindowScene:scene];
@@ -1053,6 +1319,37 @@ static void ICShowFloating(void) {
     [ICFloatPresentation showIn:root frame:frame];
 }
 
+static void ICClearContinuity(void) {
+    ICContinuityPresentation = nil;
+    ICContinuityParent = nil;
+    ICContinuityWindow = nil;
+    ICContinuityAsset = nil;
+}
+static void ICCaptureContinuity(void) {
+    ICClearContinuity();
+    ICPresentation *presentation = ICNativeHidden(ICChosenHost) ? ICChosenHost : ICFloatPresentation;
+    ICMediaView *media = presentation.media;
+    if (!media || !media.window || media.hidden || !media.isActive ||
+        !media.contentVisible || !media.readyToPresent ||
+        ![presentation.loadedAsset isEqualToDictionary:ICAsset]) return;
+    ICContinuityPresentation = presentation;
+    ICContinuityParent = media.superview;
+    ICContinuityWindow = media.window;
+    ICContinuityAsset = ICAsset;
+    ICContinuityMode = [ICSettings[@"mode"] integerValue];
+}
+static BOOL ICContinuityAllows(ICPresentation *presentation, UIView *parent) {
+    if (ICMetadataDeadline == 0) return YES;
+    ICMediaView *media = presentation.media;
+    return CACurrentMediaTime() < ICMetadataDeadline && presentation &&
+        presentation == ICContinuityPresentation && parent && parent == ICContinuityParent &&
+        parent.window && parent.window == ICContinuityWindow && media.window == ICContinuityWindow &&
+        media.isActive && !media.hidden && media.contentVisible && media.readyToPresent &&
+        [ICContinuityAsset isEqualToDictionary:ICAsset] &&
+        [presentation.loadedAsset isEqualToDictionary:ICAsset] &&
+        ICContinuityMode == [ICSettings[@"mode"] integerValue];
+}
+
 #pragma mark - Exact-class runtime hook, discovery and coordinated updates
 
 static void ICScanExistingHosts(void) {
@@ -1117,6 +1414,9 @@ static void ICFinishNativeUpdate(BOOL settle) {
         ICLayoutDeferredRefresh = ICLayoutNeedsRevalidate = ICLayoutBatchFailed = NO;
         ICLayoutBatchActive = NO;
         [CATransaction commit];
+        /* Observe settled model state, never the half-applied pre-finish scan. */
+        @try { ICWriteCurrentRuntimeStatus(); }
+        @catch (__unused NSException *ignored) { }
     }
 }
 static void ICPerformLayout(id object, SEL selector, IMP original, IMP hook) {
@@ -1233,23 +1533,43 @@ static void ICWriteRuntimeStatus(NSString *reason, NSUInteger compactCount,
         lastNativeExitReason = reason;
     }
     previousReason = [reason copy];
+    CFTimeInterval now = CACurrentMediaTime();
+    if (ICDiagnosticQueued || now - lastWrite < 2) return;
     NSUInteger ownedCount = ICChosenHost.records.count, hiddenCount = 0;
     for (ICLayerSnapshot *record in ICChosenHost.records)
         if (record.layer.hidden) ++hiddenCount;
     NSDictionary *visibility = @{ @"ownedCount":@(ownedCount), @"hiddenCount":@(hiddenCount),
         @"lastNativeExitReason":lastNativeExitReason ?: @"none" };
     NSMutableArray *samples = [NSMutableArray array];
-    for (ICHostState *host in ICHosts.allObjects) {
+    NSMutableArray *sampleHosts = [NSMutableArray array];
+    if (ICChosenHost) [sampleHosts addObject:ICChosenHost];
+    for (ICHostState *host in ICHosts.allObjects)
+        if (host != ICChosenHost) [sampleHosts addObject:host];
+    for (ICHostState *host in sampleHosts) {
         if (!host.diagnostic.count) continue;
         NSMutableDictionary *sample = [host.diagnostic mutableCopy];
+        sample[@"selectedOwner"] = @(host == ICChosenHost);
         for (NSString *key in @[@"attachment", @"identity", @"container"])
             if ([sample[key] isKindOfClass:NSDictionary.class]) sample[key] = [sample[key] copy];
         [samples addObject:[sample copy]];
         if (samples.count >= 6) break;
     }
+    ICMediaView *media = ICChosenHost.media;
+    NSDictionary *nativeMedia = @{
+        @"applyReason":ICChosenHost.applyReason ?: @"no-owner",
+        @"ready":@(media.readyToPresent), @"active":@(media.isActive),
+        @"attached":@(media.window != nil), @"outputVisible":@(media.contentVisible),
+        @"warmCache":@(ICWarmNativeState != nil)
+    };
+    NSDictionary *playback = @{
+        @"lastEvent":ICLastPlaybackEvent, @"lastInvalidation":ICLastPlaybackInvalidation,
+        @"probePending":@(ICProbe != nil), @"metadataValidationPending":@(ICMetadataDeadline > 0),
+        @"metadataValidationExpired":@(ICMetadataDeadline > 0 && now >= ICMetadataDeadline)
+    };
     NSDictionary *state = @{
-        @"version":@"0.1.0-beta.5", @"reason":reason,
-        @"gateSamples":samples, @"diagnosticSchema":@3, @"nativeVisibility":visibility,
+        @"version":@"0.1.0-beta.6", @"reason":reason, @"phase":@"post-settle-model",
+        @"playback":playback, @"nativeMedia":nativeMedia,
+        @"gateSamples":samples, @"diagnosticSchema":@4, @"nativeVisibility":visibility,
         @"enabled":@([ICSettings[@"enabled"] boolValue]),
         @"assetSelected":@(ICAsset != nil), @"locked":@(ICLocked),
         @"mode":ICSettings[@"mode"] ?: @0,
@@ -1259,9 +1579,7 @@ static void ICWriteRuntimeStatus(NSString *reason, NSUInteger compactCount,
         @"musicCount":@(musicCount), @"mediaRemoteAvailable":@(ICMRGetInfo != NULL),
         @"playbackAllowed":@(ICPlaybackAllowed())
     };
-    CFTimeInterval now = CACurrentMediaTime();
-    if (ICDiagnosticQueued || now - lastWrite < 2 ||
-        (now - lastWrite < 30 && [lastState isEqualToDictionary:state])) return;
+    if (now - lastWrite < 30 && [lastState isEqualToDictionary:state]) return;
     lastWrite = now;
     lastState = state;
     ICDiagnosticQueued = YES;
@@ -1273,6 +1591,23 @@ static void ICWriteRuntimeStatus(NSString *reason, NSUInteger compactCount,
     sampledVisibility[@"layoutRejectCount"] = @(ICLayoutRejectCount);
     sampledVisibility[@"nativeExitCount"] = @(nativeExitCount);
     record[@"nativeVisibility"] = [sampledVisibility copy];
+    NSMutableDictionary *sampledPlayback = [playback mutableCopy];
+    sampledPlayback[@"infoEvents"] = @(ICInfoEventCount);
+    sampledPlayback[@"playingEvents"] = @(ICPlayingEventCount);
+    sampledPlayback[@"applicationEvents"] = @(ICApplicationEventCount);
+    sampledPlayback[@"invalidations"] = @(ICInvalidationCount);
+    sampledPlayback[@"probeStarts"] = @(ICProbeStartedCount);
+    sampledPlayback[@"probeCompletions"] = @(ICProbeCompletedCount);
+    sampledPlayback[@"probeTimeouts"] = @(ICProbeTimeoutCount);
+    sampledPlayback[@"supersededProbes"] = @(ICProbeSupersededCount);
+    sampledPlayback[@"metadataExpirations"] = @(ICMetadataExpiredCount);
+    sampledPlayback[@"sampleAgeSeconds"] = ICSampleTime > 0 ? @(fmax(0, now - ICSampleTime)) : @(-1);
+    record[@"playback"] = [sampledPlayback copy];
+    NSMutableDictionary *sampledMedia = [nativeMedia mutableCopy];
+    sampledMedia[@"loadCount"] = @(ICNativeLoadCount);
+    sampledMedia[@"reuseCount"] = @(ICNativeReuseCount);
+    sampledMedia[@"cacheEvictCount"] = @(ICNativeCacheEvictCount);
+    record[@"nativeMedia"] = [sampledMedia copy];
     /* No track names, artwork, app identities or user media paths are logged.
      * Keep one bounded atomic status file; disk work never runs in layout. */
     dispatch_async(ICStoreQueue, ^{
@@ -1285,6 +1620,26 @@ static void ICWriteRuntimeStatus(NSString *reason, NSUInteger compactCount,
             dispatch_async(dispatch_get_main_queue(), ^{ ICDiagnosticQueued = NO; });
         }
     });
+}
+
+static void ICWriteCurrentRuntimeStatus(void) {
+    NSString *reason;
+    if (ICStatusException) reason = @"exception";
+    else if (![ICSettings[@"enabled"] boolValue]) reason = @"disabled";
+    else if (!ICAsset) reason = @"no-selected-asset";
+    else if (ICLocked) reason = @"locked";
+    else if ([ICSettings[@"opacity"] doubleValue] <= 0) reason = @"transparent";
+    else if (!ICMRGetInfo) reason = @"media-remote-unavailable";
+    else if (!ICPlaybackAllowed()) reason = @"playback-unverified";
+    else if (ICChosenHost) reason = ICNativeHidden(ICChosenHost) ? @"native-ready" : @"native-loading";
+    else if ([ICSettings[@"mode"] integerValue] == 2) reason = @"compatibility-mode";
+    else if (CACurrentMediaTime() < ICNativeRetryAfter) reason = @"native-layout-unstable";
+    else if (!ICOriginalLayout && !ICOriginalProvidedLayout) reason = @"hook-unavailable";
+    else if (!ICStatusCompactCount) reason = @"no-compact-host";
+    else if (!ICStatusAttachmentCount) reason = @"no-unique-right-attachment";
+    else if (!ICStatusMusicCount) reason = @"music-identity-unverified";
+    else reason = @"no-native-match";
+    ICWriteRuntimeStatus(reason, ICStatusCompactCount, ICStatusAttachmentCount, ICStatusMusicCount);
 }
 
 static void ICRefresh(void) {
@@ -1322,6 +1677,10 @@ static void ICRefresh(void) {
                     state.diagnostic[@"containerBounds"] = ICRectLabel(host.bounds);
                     state.diagnostic[@"containerDepth"] = @(depth);
                 } else ICNote(state, @"container", @"no-compact-ancestor");
+                if (host && !ICContinuityAllows(state, host)) {
+                    ICNote(state, @"container", @"metadata-awaiting-verification");
+                    continue;
+                }
                 if (state.container != host) { [state restore]; state.container = host; }
                 if (!host) continue;
                 ++compactCount;
@@ -1338,6 +1697,7 @@ static void ICRefresh(void) {
                 if (!ICFiniteRect(frame)) continue;
                 CGFloat score = host.bounds.size.width * host.bounds.size.height;
                 if (state == ICChosenHost) score += 100000; /* Stable, but only while still eligible. */
+                else if (state == ICWarmNativeState) score += 50000; /* Reuse only after every gate passed. */
                 if (score > bestScore) {
                     bestScore = score;
                     selected = state;
@@ -1354,22 +1714,10 @@ static void ICRefresh(void) {
         } else if (enabled && mode != 1 && (!nativeCoolingDown || mode == 2)) {
             ICShowFloating(); /* mode 0 unavailable native, or mode 2 forced. */
         } else ICHideFloating();
-        NSString *reason;
-        if (![ICSettings[@"enabled"] boolValue]) reason = @"disabled";
-        else if (!ICAsset) reason = @"no-selected-asset";
-        else if (ICLocked) reason = @"locked";
-        else if ([ICSettings[@"opacity"] doubleValue] <= 0) reason = @"transparent";
-        else if (!ICMRGetInfo) reason = @"media-remote-unavailable";
-        else if (!ICPlaybackAllowed()) reason = @"playback-unverified";
-        else if (selected) reason = ICNativeHidden(selected) ? @"native-ready" : @"native-loading";
-        else if (mode == 2) reason = @"compatibility-mode";
-        else if (nativeCoolingDown) reason = @"native-layout-unstable";
-        else if (!ICOriginalLayout && !ICOriginalProvidedLayout) reason = @"hook-unavailable";
-        else if (!compactCount) reason = @"no-compact-host";
-        else if (!attachmentCount) reason = @"no-unique-right-attachment";
-        else if (!musicCount) reason = @"music-identity-unverified";
-        else reason = @"no-native-match";
-        ICWriteRuntimeStatus(reason, compactCount, attachmentCount, musicCount);
+        ICStatusCompactCount = compactCount;
+        ICStatusAttachmentCount = attachmentCount;
+        ICStatusMusicCount = musicCount;
+        ICStatusException = NO;
     } @catch (__unused NSException *exception) {
         /* A new private implementation must not take down SpringBoard. */
         for (ICHostState *state in ICHosts.allObjects) {
@@ -1377,7 +1725,8 @@ static void ICRefresh(void) {
         }
         @try { ICHideFloating(); } @catch (__unused NSException *ignored) { }
         ICChosenHost = nil;
-        ICWriteRuntimeStatus(@"exception", 0, 0, 0);
+        ICStatusException = YES;
+        ICStatusCompactCount = ICStatusAttachmentCount = ICStatusMusicCount = 0;
     } @finally {
         ICRefreshing = NO;
         if (ownsBatch) ICFinishNativeUpdate(YES);
@@ -1408,7 +1757,8 @@ static void ICReloadSettings(void) {
                 if (generation != ICStoreGeneration) return;
                 ICSettings = settings ?: @{};
                 ICAsset = asset;
-                if (![ICSettings[@"enabled"] boolValue]) ICInvalidatePlayback();
+                if (![ICSettings[@"enabled"] boolValue]) ICInvalidatePlayback(@"disabled");
+                ICExpireNativeCache();
                 ICInstallHook();
                 ICScanExistingHosts();
                 ICPollPlayback(YES);
@@ -1447,6 +1797,7 @@ static void ICStart(void) {
         UISceneDidActivateNotification, UISceneWillDeactivateNotification,
         UISceneDidEnterBackgroundNotification, UISceneWillEnterForegroundNotification,
         UISceneDidDisconnectNotification, UIScreenModeDidChangeNotification,
+        UIApplicationDidReceiveMemoryWarningNotification,
         AVAudioSessionInterruptionNotification, AVAudioSessionRouteChangeNotification
     ];
 #pragma clang diagnostic pop
@@ -1454,9 +1805,16 @@ static void ICStart(void) {
         id token = [NSNotificationCenter.defaultCenter addObserverForName:name object:nil
             queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
                 ICUpdateLockState();
+                if ([note.name isEqualToString:UIApplicationDidReceiveMemoryWarningNotification]) {
+                    ICPurgeNativeCache();
+                    return;
+                }
                 if ([note.name isEqualToString:AVAudioSessionInterruptionNotification] ||
-                    [note.name isEqualToString:AVAudioSessionRouteChangeNotification])
-                    ICInvalidatePlayback();
+                    [note.name isEqualToString:AVAudioSessionRouteChangeNotification]) {
+                    ICLastPlaybackEvent = [note.name isEqualToString:AVAudioSessionInterruptionNotification] ?
+                        @"audio-interruption" : @"audio-route";
+                    ICInvalidatePlayback(ICLastPlaybackEvent);
+                }
                 ICInstallHook();
                 ICPollPlayback(YES);
                 ICRefresh();
@@ -1472,6 +1830,7 @@ static void ICStart(void) {
     ICHeartbeat = [NSTimer timerWithTimeInterval:1 repeats:YES block:^(__unused NSTimer *timer) {
         static NSUInteger tick;
         ICUpdateLockState(); /* Also repairs a missed Darwin lock notification. */
+        ICExpireNativeCache(); /* TTL/weak-host cleanup also runs when disabled. */
         ICInstallHook(); /* Retries when a private framework is loaded late. */
         if ([ICSettings[@"enabled"] boolValue]) {
             if ((++tick % 4) == 0) ICScanExistingHosts();

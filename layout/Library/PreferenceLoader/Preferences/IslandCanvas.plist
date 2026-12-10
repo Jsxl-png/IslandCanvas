@@ -8,7 +8,8 @@
         <key>cell</key><string>PSLinkCell</string>
         <key>detail</key><string>ICRootListController</string>
         <key>isController</key><true/>
-        <key>label</key><string>IslandCanvas</string>
+        <key>label</key><string>鹏的灵动岛跳舞</string>
+        <key>icon</key><string>IslandCanvas.png</string>
     </dict>
 </dict>
 </plist>

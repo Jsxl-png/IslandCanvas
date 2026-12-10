@@ -87,7 +87,7 @@
 @implementation ICRootListController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"IslandCanvas";
+    self.title = @"鹏的灵动岛跳舞";
     ICInstallPreferencesObserver();
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(refreshPreferences) name:ICPrefsLibraryDidChangeNotification object:nil];
@@ -184,7 +184,7 @@
         @"media-remote-unavailable":@"无法加载系统播放状态接口",
         @"playback-unverified":@"尚未确认正在播放的音频（或播放状态已过期）",
         @"native-ready":@"原生右侧附件已匹配，替换素材已就绪",
-        @"native-loading":@"原生附件已匹配，素材仍在加载或解码失败",
+        @"native-loading":@"原生附件已匹配，首帧或同步交接尚未完成（见交接原因）",
         @"native-layout-unstable":@"系统布局持续变化，已恢复原生显示，等待下一次心跳重试",
         @"compatibility-mode":@"当前仅兼容模式，不替换原生波形",
         @"hook-unavailable":@"未找到可用的 SAUIElementView 加载入口",
@@ -193,7 +193,7 @@
         @"music-identity-unverified":@"宿主缺少足够的音乐身份或结构证据",
         @"no-native-match":@"原生几何匹配未通过", @"exception":@"运行时遇到异常，已保留系统界面"
     };
-    NSString *message = @"没有运行状态文件。此页面来自 beta 5，但还不能确认 SpringBoard 已加载 beta 5。请按越狱工具正常方式注销后重试。";
+    NSString *message = @"没有运行状态文件。此页面来自 beta 6，但还不能确认 SpringBoard 已加载 beta 6。请按越狱工具正常方式注销后重试。";
     if (status) {
         id stamp = status[@"timestamp"];
         NSDate *date = [stamp isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[stamp doubleValue]] : nil;
@@ -211,6 +211,16 @@
             visibility[@"layoutRestoreCount"] ?: @0, visibility[@"layoutReapplyCount"] ?: @0,
             visibility[@"layoutRejectCount"] ?: @0, visibility[@"lastNativeExitReason"] ?: @"none"];
     }
+    NSDictionary *playback = [status[@"playback"] isKindOfClass:NSDictionary.class] ? status[@"playback"] : nil;
+    NSDictionary *media = [status[@"nativeMedia"] isKindOfClass:NSDictionary.class] ? status[@"nativeMedia"] : nil;
+    if (playback) message = [message stringByAppendingFormat:@"\n播放事件/最近撤销：%@ / %@\n信息/播放/播放器通知：%@ / %@ / %@\n采样超时/过期结果丢弃：%@ / %@",
+        playback[@"lastEvent"] ?: @"none", playback[@"lastInvalidation"] ?: @"none",
+        playback[@"infoEvents"] ?: @0, playback[@"playingEvents"] ?: @0,
+        playback[@"applicationEvents"] ?: @0, playback[@"probeTimeouts"] ?: @0,
+        playback[@"supersededProbes"] ?: @0];
+    if (media) message = [message stringByAppendingFormat:@"\n交接原因：%@\n首帧/输出：%@ / %@\n加载/缓存复用：%@ / %@",
+        media[@"applyReason"] ?: @"none", media[@"ready"] ?: @0, media[@"outputVisible"] ?: @0,
+        media[@"loadCount"] ?: @0, media[@"reuseCount"] ?: @0];
     if (self.presentedViewController) return;
     NSArray *samples = [status[@"gateSamples"] isKindOfClass:NSArray.class] ? status[@"gateSamples"] : @[];
     NSMutableString *details = [NSMutableString string];
@@ -227,7 +237,7 @@
         if (details.length > 2200) break;
     }
     if (details.length) message = [message stringByAppendingString:details];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"IslandCanvas beta 5 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"鹏的灵动岛跳舞 beta 6 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
     if (status) [alert addAction:[UIAlertAction actionWithTitle:@"复制完整诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         NSData *json = [NSJSONSerialization dataWithJSONObject:status options:NSJSONWritingPrettyPrinted error:NULL];
         NSString *text = json.length <= 32768 ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;

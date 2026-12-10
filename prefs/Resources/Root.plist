@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>title</key><string>IslandCanvas</string>
+    <key>title</key><string>鹏的灵动岛跳舞</string>
     <key>items</key><array>
         <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>音乐岛可视化</string><key>footerText</key><string>替换正在播放音乐时灵动岛右侧的小型波形附件。iOS 15 与没有原生灵动岛的设备无法改造系统原生岛，自动模式使用兼容浮动显示。插件目标支持 iOS 15.0–17.0；设备/版本仍需实测。</string></dict>
-        <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用 IslandCanvas</string><key>key</key><string>enabled</string><key>default</key><false/><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+        <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用 鹏的灵动岛跳舞</string><key>key</key><string>enabled</string><key>default</key><false/><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
         <dict><key>cell</key><string>PSSegmentCell</string><key>label</key><string>显示模式</string><key>key</key><string>mode</string><key>default</key><integer>0</integer><key>validValues</key><array><integer>0</integer><integer>1</integer><integer>2</integer></array><key>validTitles</key><array><string>自动</string><string>原生</string><string>兼容</string></array><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
         <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>外观与速度</string><key>footerText</key><string>GIF 与视频均按这里的速度播放；视频静音循环。偏移量以屏幕点为单位。</string></dict>
         <dict><key>cell</key><string>PSStaticTextCell</string><key>cellClass</key><string>ICSliderCell</string><key>height</key><integer>100</integer><key>label</key><string>播放速度</string><key>key</key><string>speed</string><key>default</key><real>1</real><key>min</key><real>0.25</real><key>max</key><real>4</real><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
@@ -21,9 +21,9 @@
         <dict><key>cell</key><string>PSStaticTextCell</string><key>cellClass</key><string>ICSliderCell</string><key>height</key><integer>100</integer><key>label</key><string>垂直偏移</string><key>key</key><string>offsetY</string><key>default</key><real>0</real><key>min</key><real>-60</real><key>max</key><real>160</real><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
         <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>素材库</string><key>footerText</key><string>支持图片、GIF 动图和视频。可以导入、预览、重命名、选择或删除素材；媒体文件只从你的设备本地选取。</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>打开素材库</string><key>action</key><string>openLibrary</string></dict>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>运行诊断 · beta 5</string><key>footerText</key><string>播放音乐后查看最近的运行快照，区分未选素材、播放状态未确认、原生宿主或右侧附件未匹配。可复制逐门槛拒绝原因；快照不会记录曲名或素材路径。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>运行诊断 · beta 6</string><key>footerText</key><string>播放音乐后查看最近的运行快照，区分未选素材、播放状态未确认、原生宿主或右侧附件未匹配。可复制逐门槛拒绝原因；快照不会记录曲名或素材路径。</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>查看运行状态</string><key>action</key><string>showRuntimeStatus</string></dict>
-        <dict><key>cell</key><string>PSGroupCell</string><key>footerText</key><string>IslandCanvas 0.1.0 · MIT · 仅隐藏经识别的右侧小型媒体附件。出现系统升级或显示异常时，请关闭插件并恢复系统界面。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>footerText</key><string>鹏的灵动岛跳舞 0.1.0 · 作者 Pgg · MIT · 仅隐藏经识别的右侧小型媒体附件。出现系统升级或显示异常时，请关闭插件并恢复系统界面。</string></dict>
     </array>
 </dict>
 </plist>
