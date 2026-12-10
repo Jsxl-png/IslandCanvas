@@ -1,0 +1,9 @@
+Package: com.jsxl.islandcanvas
+Name: IslandCanvas
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Custom Dynamic Island music visualizer with a GIF/image/video media library and Preferences pane for iOS 15–17.
+Maintainer: Jsxl-png
+Author: Jsxl-png
+Section: Tweaks
+Depends: mobilesubstrate, preferenceloader
