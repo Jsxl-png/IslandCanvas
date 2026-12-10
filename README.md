@@ -2,7 +2,13 @@
 
 使用独立编写的 Objective-C 运行时和设置面板，让紧凑音乐岛右侧展示自选图片、GIF 或静音循环视频；素材库支持相册／文件导入、封面、预览、选用、重命名、删除。
 
-**当前阶段：0.1.0 beta 1 工程测试版，尚未在真机安装或运行验证。** 请以 GitHub Actions、Release 和下述检查记录区分“源码编译”“链接打包”“真机可用”，不能由构建成功推断全机型兼容。
+**当前阶段：0.1.0 beta 1 已公开发布。Rootless／RootHide 均已完成编译、链接、打包与静态核验；尚未在真机安装或运行验证。**
+
+- [下载测试版](https://github.com/Jsxl-png/IslandCanvas/releases/tag/v0.1.0-beta.1)
+- [构建与哈希校验记录](docs/BUILD-REPORT.md)
+- [成功的双方案构建](https://github.com/Jsxl-png/IslandCanvas/actions/runs/48500469845)
+
+构建成功不等于全机型兼容，仍需按设备测试清单验收。
 
 ## 支持范围与显示模式
 
