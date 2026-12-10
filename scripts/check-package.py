@@ -67,7 +67,7 @@ def check(scheme, deb):
         prefs = bundle / 'IslandCanvasPrefs'
         entry_icon = library / 'PreferenceLoader/Preferences/IslandCanvas.png'
         bundle_icon = bundle / 'IslandCanvas.png'
-        for file in (dylib, prefs, bundle / 'Root.plist', bundle / 'Info.plist', bundle_icon, entry_icon,
+        for file in (dylib, prefs, bundle / 'Root.plist', bundle / 'Expanded.plist', bundle / 'Info.plist', bundle_icon, entry_icon,
                      library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist',
                      library / 'PreferenceLoader/Preferences/IslandCanvas.plist'):
             assert file.is_file() and file.stat().st_size > 0, str(file)
@@ -75,13 +75,29 @@ def check(scheme, deb):
         assert info['NSPrincipalClass'] == 'ICRootListController'
         assert info['CFBundleExecutable'] == 'IslandCanvasPrefs'
         plistlib.loads((bundle / 'Root.plist').read_bytes())
+        expanded = plistlib.loads((bundle / 'Expanded.plist').read_bytes())
+        keys = {item['key'] for item in expanded['items'] if 'key' in item}
+        assert 'expandedEnabled' in keys and 'expandedMode' not in keys and all(k.startswith('expanded') for k in keys), 'Expanded keys not isolated'
+        entry_filter = plistlib.loads((library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist').read_bytes())
+        assert set(entry_filter['Filter']['Bundles']) == {'com.apple.springboard', 'com.apple.MediaRemoteUI'}, 'Incorrect process filter'
+        assert info['CFBundleVersion'] == '7', 'Wrong Preferences build'
+        for marker in (b'ICExpandedState', b'ICExpandedMediaView', b'MRUActivityNowPlayingView', b'bridge-request.plist'):
+            for binary in macho_slices(dylib.read_bytes()):
+                assert marker in binary, ('Expanded integration missing in slice', marker)
+        assert b'ICExpandedListController' in prefs.read_bytes(), 'Expanded preferences class missing'
         loader = plistlib.loads((library / 'PreferenceLoader/Preferences/IslandCanvas.plist').read_bytes())
         assert loader['entry']['bundle'] == 'IslandCanvasPrefs'
         assert loader['entry']['icon'] == info['CFBundleIconFile'] == 'IslandCanvas.png'
         assert loader['entry']['label'] == info['CFBundleDisplayName'] == '鹏的灵动岛跳舞'
-        original_icon = pathlib.Path(__file__).resolve().parents[1] / 'branding/icon.png'
-        assert bundle_icon.read_bytes() == entry_icon.read_bytes() == original_icon.read_bytes(), 'Icon mismatch'
-        assert bundle_icon.read_bytes()[:8] == b'\x89PNG\r\n\x1a\n', 'Not a PNG'
+        source_root = pathlib.Path(__file__).resolve().parents[1]
+        for scale in (1, 2, 3):
+            suffix = '' if scale == 1 else f'@{scale}x'
+            name = f'IslandCanvas{suffix}.png'
+            small = (bundle / name).read_bytes()
+            assert small == (entry_icon.parent / name).read_bytes() == (source_root / 'prefs/Resources' / name).read_bytes(), 'Icon mismatch'
+            assert small[:8] == b'\x89PNG\r\n\x1a\n', 'Not a PNG'
+            assert struct.unpack('>IIBB', small[16:26]) == (29*scale, 29*scale, 8, 2), 'Settings icon not 29pt'
+        assert bundle_icon.read_bytes() != (source_root / 'branding/icon.png').read_bytes(), 'Raw store icon used in Settings'
         fields = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Name', 'Author', 'Maintainer'], text=True)
         assert 'Name: 鹏的灵动岛跳舞' in fields and 'Author: Pgg' in fields and 'Maintainer: Pgg' in fields, fields
         binaries = {str(p.relative_to(prefix)): inspect_macho(p) for p in (dylib, prefs)}

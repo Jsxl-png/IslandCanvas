@@ -46,8 +46,15 @@ class AnimationContracts(unittest.TestCase):
         expected = dict(LEGACY_DEFAULTS, rotateArtwork='@NO', rotationDuration='@8.0')
         for key, value in expected.items():
             self.assertRegex(DEFAULTS, r'@"' + key + r'"\s*:\s*' + re.escape(value) + r'\s*[,}]')
+        expanded = {
+            'expandedEnabled', 'expandedSelectedID', 'expandedSpeed', 'expandedSize',
+            'expandedOffsetX', 'expandedOffsetY', 'expandedOpacity', 'expandedFitMode',
+            'expandedShowWhenPaused', 'expandedRotateArtwork', 'expandedRotationDuration',
+        }
         for body in (DEFAULTS, NORMALIZE):
-            self.assertEqual(set(re.findall(r'@"(\w+)"\s*:', body)), set(expected))
+            keys = set(re.findall(r'@"(\w+)"\s*:', body))
+            self.assertEqual(keys, set(expected) | expanded)
+            self.assertEqual(keys - expanded, set(expected))  # Original compact whitelist unchanged.
         self.assertIn('return @{', NORMALIZE)  # Explicit whitelist, not pass-through.
 
     def test_rotation_setting_types_bounds_and_nonfinite_fallback(self):

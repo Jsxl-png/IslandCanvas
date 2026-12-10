@@ -1567,7 +1567,7 @@ static void ICWriteRuntimeStatus(NSString *reason, NSUInteger compactCount,
         @"metadataValidationExpired":@(ICMetadataDeadline > 0 && now >= ICMetadataDeadline)
     };
     NSDictionary *state = @{
-        @"version":@"0.1.0-beta.6", @"reason":reason, @"phase":@"post-settle-model",
+        @"version":@"0.1.0-beta.7", @"reason":reason, @"phase":@"post-settle-model",
         @"playback":playback, @"nativeMedia":nativeMedia,
         @"gateSamples":samples, @"diagnosticSchema":@4, @"nativeVisibility":visibility,
         @"enabled":@([ICSettings[@"enabled"] boolValue]),

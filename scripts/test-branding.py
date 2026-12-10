@@ -23,7 +23,7 @@ def plist(path):
 class BrandingContracts(unittest.TestCase):
     def test_upgrade_identity_and_dependencies_stay_stable(self):
         self.assertEqual(CONTROL['Package'], 'com.jsxl.islandcanvas')
-        self.assertEqual(CONTROL['Version'], '0.1.0~beta6')
+        self.assertEqual(CONTROL['Version'], '0.1.0~beta7')
         for dependency in ('firmware (>= 15.0)', 'mobilesubstrate', 'preferenceloader'):
             self.assertIn(dependency, CONTROL['Depends'])
 
@@ -36,12 +36,21 @@ class BrandingContracts(unittest.TestCase):
         self.assertEqual(plist('prefs/Resources/Root.plist')['title'], NAME)
         self.assertIn('self.title = @"' + NAME + '";', (ROOT / 'prefs/ICRootListController.m').read_text())
 
-    def test_three_icon_copies_are_identical_original_png(self):
+    def test_settings_icons_share_design_and_normal_point_size(self):
         source = (ROOT / 'branding/icon.png').read_bytes()
         self.assertEqual(hashlib.sha256(source).hexdigest(), ICON_SHA)
-        for path in ('prefs/Resources/IslandCanvas.png',
-                     'layout/Library/PreferenceLoader/Preferences/IslandCanvas.png'):
-            self.assertEqual((ROOT / path).read_bytes(), source)
+        for scale in (1, 2, 3):
+            suffix = '' if scale == 1 else f'@{scale}x'
+            name = f'IslandCanvas{suffix}.png'
+            bundle = (ROOT / 'prefs/Resources' / name).read_bytes()
+            loader = (ROOT / 'layout/Library/PreferenceLoader/Preferences' / name).read_bytes()
+            self.assertEqual(bundle, loader)
+            self.assertEqual(bundle[:8], b'\x89PNG\r\n\x1a\n')
+            self.assertEqual(struct.unpack('>IIBB', bundle[16:26]), (29*scale, 29*scale, 8, 2))
+            self.assertNotEqual(bundle, source)  # Never load a raw 512px image as a Settings row icon.
+        generator = (ROOT / 'branding/render-settings-icons.py').read_text()
+        self.assertIn("Image.open(ROOT / 'branding/icon.png')", generator)
+        self.assertIn('Image.Resampling.LANCZOS', generator)
 
     def test_icon_is_real_512_rgb_png_not_renamed_jpeg(self):
         data = (ROOT / 'branding/icon.png').read_bytes()
@@ -58,11 +67,11 @@ class BrandingContracts(unittest.TestCase):
         self.assertEqual(info['CFBundleIconFile'], entry['icon'])
         self.assertEqual(info['CFBundleIdentifier'], 'com.jsxl.islandcanvas.preferences')
         self.assertEqual(info['CFBundleExecutable'], 'IslandCanvasPrefs')
-        self.assertEqual(info['CFBundleVersion'], '6')
+        self.assertEqual(info['CFBundleVersion'], '7')
 
     def test_store_icon_is_same_tagged_source_not_other_asset(self):
         self.assertEqual(CONTROL['Icon'],
-                         'https://raw.githubusercontent.com/Jsxl-png/IslandCanvas/v0.1.0-beta.6/branding/icon.png')
+                         'https://raw.githubusercontent.com/Jsxl-png/IslandCanvas/v0.1.0-beta.7/branding/icon.png')
 
     def test_editable_original_vector_and_reproducer_exist(self):
         svg = ET.fromstring((ROOT / 'branding/icon.svg').read_bytes())

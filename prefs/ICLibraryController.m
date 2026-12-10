@@ -36,6 +36,12 @@ static dispatch_queue_t ICLibraryQueue(void) {
     dispatch_once(&once, ^{ queue = dispatch_queue_create("com.jsxl.islandcanvas.prefs.library", DISPATCH_QUEUE_SERIAL); });
     return queue;
 }
+static NSString *ICSelectionKey(BOOL expandedSelection) {
+    return expandedSelection ? @"expandedSelectedID" : @"selectedID";
+}
+static NSString *ICScopeName(BOOL expandedSelection) {
+    return expandedSelection ? @"展开态" : @"当前小岛";
+}
 static NSString *ICAssetName(NSDictionary *asset) {
     return [asset[@"name"] isKindOfClass:NSString.class] && [asset[@"name"] length] ? asset[@"name"] : @"未命名素材";
 }
@@ -207,7 +213,8 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 @end
 
 @interface ICAssetController : UITableViewController
-- (instancetype)initWithAsset:(NSDictionary *)asset;
+- (instancetype)initWithAsset:(NSDictionary *)asset expandedSelection:(BOOL)expandedSelection;
+@property(nonatomic, readonly) BOOL expandedSelection;
 @property(nonatomic, copy) NSDictionary *asset;
 @property(nonatomic, copy) NSString *selectedID;
 @property(nonatomic, strong) ICMediaView *mediaView;
@@ -240,6 +247,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 @property(nonatomic, strong) NSMutableArray<NSString *> *importErrors;
 @property(nonatomic, copy) NSArray *importItems;
 @property(nonatomic) BOOL importFromFiles;
+@property(nonatomic) BOOL importExpandedSelection;
 @property(nonatomic, copy) NSString *pendingResult;
 @property(nonatomic, strong) NSProgress *providerProgress;
 @property(nonatomic, strong) NSMutableSet<NSURL *> *scopedURLs;
@@ -253,9 +261,21 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 @end
 
 @implementation ICLibraryController
+@synthesize expandedSelection = _expandedSelection;
+- (void)setExpandedSelection:(BOOL)expandedSelection {
+    if (_expandedSelection == expandedSelection) return;
+    _expandedSelection = expandedSelection;
+    self.generation++;
+    self.selectedID = nil;
+    if (self.isViewLoaded) {
+        self.title = expandedSelection ? @"展开态素材库" : @"当前小岛素材库";
+        [self.tableView reloadData];
+        [self refreshLibrary];
+    }
+}
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"素材库";
+    self.title = self.expandedSelection ? @"展开态素材库" : @"当前小岛素材库";
     self.assets = @[];
     self.thumbnails = [NSCache new];
     self.thumbnails.countLimit = 100;
@@ -303,11 +323,14 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 }
 - (void)refreshLibrary {
     NSUInteger generation = ++self.generation;
+    // Capture UI scope on main; background reads must not follow a later switch.
+    BOOL expandedSelection = self.expandedSelection;
+    NSString *selectionKey = ICSelectionKey(expandedSelection);
     dispatch_async(ICLibraryQueue(), ^{
         NSArray *assets = ICReadLibrary();
-        NSString *selectedID = ICReadSettings()[@"selectedID"];
+        NSString *selectedID = expandedSelection ? ICSelectedExpandedAsset()[@"id"] : ICReadSettings()[selectionKey];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (generation != self.generation) return;
+            if (generation != self.generation || expandedSelection != self.expandedSelection) return;
             self.assets = assets ?: @[];
             self.selectedID = selectedID;
             [self.tableView reloadData];
@@ -346,7 +369,10 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 1; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return self.assets.count; }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return self.busy ? [NSString stringWithFormat:@"正在导入 %lu / %lu，请保持设置在前台…", (unsigned long)MIN(self.importIndex + 1, self.importTotal), (unsigned long)self.importTotal] : @"点开素材可预览、选用、重命名或删除。导入不会自动开启总开关，也不会替换当前选用项。视频静音循环播放。";
+    if (self.busy) return [NSString stringWithFormat:@"正在导入 %lu / %lu，请保持设置在前台…", (unsigned long)MIN(self.importIndex + 1, self.importTotal), (unsigned long)self.importTotal];
+    return self.expandedSelection ?
+        @"此处只选用展开态素材，不改变当前小岛选用项或任何开关。导入素材共用，视频静音循环；重命名或删除会影响共用素材，删除会清空引用此素材的选用项，不改变开关或其他参数。" :
+        @"此处只选用当前小岛素材，不改变展开态选用项或任何开关。导入素材共用，视频静音循环；重命名或删除会影响共用素材，删除会清空引用此素材的选用项，不改变开关或其他参数。";
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     ICCoverCell *cell = [tableView dequeueReusableCellWithIdentifier:@"asset" forIndexPath:indexPath];
@@ -359,7 +385,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     if ([asset[@"kind"] isEqualToString:@"video"] && [asset[@"duration"] doubleValue] > 0) {
         kind = [kind stringByAppendingFormat:@" · %.1f 秒", [asset[@"duration"] doubleValue]];
     }
-    cell.kindLabel.text = selected ? [kind stringByAppendingString:@" · 已选用"] : kind;
+    cell.kindLabel.text = selected ? [kind stringByAppendingFormat:@" · %@已选用", ICScopeName(self.expandedSelection)] : kind;
     cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryDisclosureIndicator;
     cell.cover.image = [self.thumbnails objectForKey:assetID] ?: [UIImage systemImageNamed:ICSymbol(asset)];
     cell.isAccessibilityElement = YES;
@@ -402,7 +428,9 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (self.busy) return;
-    [self.navigationController pushViewController:[[ICAssetController alloc] initWithAsset:self.assets[indexPath.row]] animated:YES];
+    BOOL expandedSelection = self.expandedSelection;
+    ICAssetController *detail = [[ICAssetController alloc] initWithAsset:self.assets[indexPath.row] expandedSelection:expandedSelection];
+    [self.navigationController pushViewController:detail animated:YES];
 }
 - (void)addMaterial {
     if (self.busy) return;
@@ -455,6 +483,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     self.busy = YES;
     self.importItems = [items subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)20, items.count))];
     self.importFromFiles = fromFiles;
+    self.importExpandedSelection = self.expandedSelection;
     self.importIndex = 0;
     self.importTotal = self.importItems.count;
     self.importSuccess = 0;
@@ -546,7 +575,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     for (NSURL *url in self.scopedURLs) [url stopAccessingSecurityScopedResource];
     self.scopedURLs = nil;
     NSMutableString *message = [NSMutableString stringWithFormat:@"已成功导入 %lu 项。", (unsigned long)self.importSuccess];
-    if (self.importSuccess) [message appendString:@"\n点开素材可预览并设为当前选用项；总开关保持不变。"];
+    if (self.importSuccess) [message appendFormat:@"\n点开素材可预览并设为%@素材；选用项及所有开关保持不变。", ICScopeName(self.importExpandedSelection)];
     if (self.importErrors.count) {
         [message appendString:@"\n\n未完成的项目：\n"];
         [message appendString:[[self.importErrors subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)5, self.importErrors.count))] componentsJoinedByString:@"\n"]];
@@ -560,14 +589,15 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 @end
 
 @implementation ICAssetController
-- (instancetype)initWithAsset:(NSDictionary *)asset {
+- (instancetype)initWithAsset:(NSDictionary *)asset expandedSelection:(BOOL)expandedSelection {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
-    if (self) { _asset = [asset copy]; _requestedPlayback = YES; }
+    if (self) { _asset = [asset copy]; _expandedSelection = expandedSelection; _requestedPlayback = YES; }
     return self;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = ICAssetName(self.asset);
+    self.navigationItem.prompt = [NSString stringWithFormat:@"%@素材预览", ICScopeName(self.expandedSelection)];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 50;
     self.mediaView = [[ICMediaView alloc] initWithFrame:CGRectZero];
@@ -616,16 +646,24 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     NSUInteger generation = ++self.generation;
     NSString *assetID = self.asset[@"id"];
     if (!assetID) return;
+    BOOL expandedSelection = self.expandedSelection;
+    NSString *selectionKey = ICSelectionKey(expandedSelection);
     dispatch_async(ICLibraryQueue(), ^{
         NSDictionary *found = nil;
         for (NSDictionary *candidate in ICReadLibrary()) if ([candidate[@"id"] isEqualToString:assetID]) { found = candidate; break; }
-        NSDictionary *settings = ICReadSettings();
+        NSDictionary *all = ICReadSettings();
+        NSDictionary *settings = expandedSelection ? ICExpandedDisplaySettings(all) : all;
+        NSString *selectedID = expandedSelection ? ICSelectedExpandedAsset()[@"id"] : all[selectionKey];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (generation != self.generation) return;
+            if (generation != self.generation || expandedSelection != self.expandedSelection) return;
             self.asset = found;
-            self.selectedID = settings[@"selectedID"];
+            self.selectedID = selectedID;
             self.mediaView.speed = [settings[@"speed"] doubleValue];
             self.mediaView.fitMode = [settings[@"fitMode"] integerValue];
+            if (expandedSelection) {
+                self.mediaView.rotatesImages = [settings[@"rotateArtwork"] boolValue];
+                self.mediaView.rotationDuration = [settings[@"rotationDuration"] doubleValue];
+            }
             self.title = found ? ICAssetName(found) : @"素材已移除";
             if (![self.loadedID isEqualToString:found[@"id"]]) {
                 self.loadedID = found[@"id"];
@@ -642,12 +680,16 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     return section == 1 ? 2 : 3;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[@"素材预览", @"素材信息", @"管理素材"][section];
+    return @[self.expandedSelection ? @"展开态素材预览" : @"当前小岛素材预览", @"素材信息", @"管理共用素材"][section];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (!self.asset && section == 0) return @"此素材已被移除，请返回素材库。";
-    if (section == 0) return @"此处为放大预览，使用当前的速度和适配方式；实际显示大小、位置和透明度请返回主设置调整。视频始终静音。";
-    if (section == 2) return @"选用素材不会自动打开总开关。删除当前素材会同时清除选用状态，且不可撤销。";
+    if (section == 0) return self.expandedSelection ?
+        @"此处放大预览仅使用展开态的速度、裁切与旋转设置；实际大小、位置和透明度请返回展开态独立设置调整。视频始终静音。" :
+        @"此处为当前小岛放大预览，使用当前小岛的速度和适配方式；实际大小、位置和透明度请返回主设置调整。视频始终静音。";
+    if (section == 2) return self.expandedSelection ?
+        @"选用只改变展开态素材，不影响当前小岛，也不会打开任何开关。重命名和删除针对共用素材；删除会清空引用此素材的选用项，不改变开关或其他参数，且不可撤销。" :
+        @"选用只改变当前小岛素材，不影响展开态，也不会打开任何开关。重命名和删除针对共用素材；删除会清空引用此素材的选用项，不改变开关或其他参数，且不可撤销。";
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -698,8 +740,9 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
             content.image = [UIImage systemImageNamed:self.requestedPlayback ? @"pause.circle" : @"play.circle"];
         } else if (indexPath.row == 0) {
             BOOL selected = [self.selectedID isEqualToString:self.asset[@"id"]];
-            content.text = selected ? @"取消选用此素材" : @"设为当前素材";
-            content.secondaryText = selected ? @"此项目前已选用" : @"保留总开关及其他显示设置";
+            NSString *scope = ICScopeName(self.expandedSelection);
+            content.text = selected ? [NSString stringWithFormat:@"取消%@选用", scope] : [NSString stringWithFormat:@"设为%@素材", scope];
+            content.secondaryText = selected ? [NSString stringWithFormat:@"此素材已被%@选用", scope] : @"仅改变此处选用项，保留另一处素材、所有开关及参数";
             content.image = [UIImage systemImageNamed:selected ? @"checkmark.circle.fill" : @"circle"];
         } else if (indexPath.row == 1) {
             content.text = @"重命名";
@@ -764,7 +807,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
         BOOL success = change(&error);
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = NO;
-            self.navigationItem.prompt = nil;
+            self.navigationItem.prompt = [NSString stringWithFormat:@"%@素材预览", ICScopeName(self.expandedSelection)];
             if (success && completion) completion();
             else {
                 [self refreshAsset];
@@ -776,9 +819,12 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 - (void)selectAsset {
     NSString *assetID = [self.selectedID isEqualToString:self.asset[@"id"]] ? @"" : self.asset[@"id"];
     if (!assetID) return;
+    // Capture the write key on main before dispatching a shared-store change.
+    BOOL expandedSelection = self.expandedSelection;
+    NSString *selectionKey = ICSelectionKey(expandedSelection);
     [self performChange:^BOOL(NSError **error) {
-        // Partial update preserves concurrent changes and never enables the tweak.
-        return ICWriteSettings(@{@"selectedID":assetID}, error);
+        // Partial update changes exactly one scope and never enables either island.
+        return ICWriteSettings(@{selectionKey:assetID}, error);
     } completion:nil];
 }
 - (NSString *)cleanName:(NSString *)name {
@@ -823,7 +869,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 - (void)deleteAsset {
     if (self.presentedViewController || !self.asset) return;
     NSString *assetID = self.asset[@"id"];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"删除素材？" message:[NSString stringWithFormat:@"将从素材库永久移除“%@”。原始照片或文件不会被删除。此操作不可撤销。", ICAssetName(self.asset)] preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"删除素材？" message:[NSString stringWithFormat:@"将从共用素材库永久移除“%@”。删除会清空引用此素材的选用项，不改变开关或其他参数；两处均无法再显示此素材。原始照片或文件不会被删除。此操作不可撤销。", ICAssetName(self.asset)] preferredStyle:UIAlertControllerStyleAlert];
     __weak UIAlertController *weakAlert = alert;
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {

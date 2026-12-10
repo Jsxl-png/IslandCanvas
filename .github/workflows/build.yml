@@ -16,15 +16,10 @@ jobs:
       - name: Check source contracts and execute measured size predicate
         run: |
           set -eu
-          python3 scripts/test-source-contracts.py
-          python3 scripts/test-animation-contracts.py
-          python3 scripts/test-measured-signature.py
-          python3 scripts/test-layout-contracts.py
-          python3 scripts/test-native-update-model.py
-          python3 scripts/test-playback-continuity.py
-          python3 scripts/test-branding.py
-          python3 -O scripts/test-playback-continuity.py
-          python3 -O scripts/test-branding.py
+          for test in scripts/test-*.py; do
+            python3 "$test"
+            python3 -O "$test"
+          done
   build:
     needs: source-contracts
     name: Build ${{ matrix.scheme }} package

@@ -37,7 +37,9 @@
 
 NSString * const ICSettingsNotification = @"com.jsxl.islandcanvas.changed";
 NSString * const ICSettingsPath = @"/var/mobile/Library/IslandCanvas/settings.plist";
-static NSString * const ICRoot = @"/var/mobile/Library/IslandCanvas";
+/* Only ICUseExpandedRemoteStore's main-thread, process-and-bundle gate may
+ * switch this root to the private MediaRemoteUI cache. Other callers keep it. */
+static NSString *ICRoot = @"/var/mobile/Library/IslandCanvas";
 static const NSUInteger ICMaxFileBytes = 100u * 1024u * 1024u;
 static const NSUInteger ICMaxPlistBytes = 64u * 1024u;
 static const NSUInteger ICMaxThumbnailBytes = 512u * 1024u;
@@ -89,7 +91,11 @@ static BOOL ICBoolean(id value, BOOL fallback) {
 static NSDictionary *ICDefaults(void) {
     return @{ @"enabled":@NO, @"mode":@0, @"selectedID":@"", @"speed":@1.0,
         @"size":@28.0, @"offsetX":@0.0, @"offsetY":@0.0, @"opacity":@1.0,
-        @"fitMode":@0, @"showWhenPaused":@NO, @"rotateArtwork":@NO, @"rotationDuration":@8.0 };
+        @"fitMode":@0, @"showWhenPaused":@NO, @"rotateArtwork":@NO, @"rotationDuration":@8.0,
+        @"expandedEnabled":@NO, @"expandedSelectedID":@"", @"expandedSpeed":@1.0,
+        @"expandedSize":@28.0, @"expandedOffsetX":@0.0, @"expandedOffsetY":@0.0,
+        @"expandedOpacity":@1.0, @"expandedFitMode":@0, @"expandedShowWhenPaused":@NO,
+        @"expandedRotateArtwork":@NO, @"expandedRotationDuration":@8.0 };
 }
 static NSDictionary *ICNormalizeSettings(NSDictionary *s) {
     return @{ @"enabled":@(ICBoolean(s[@"enabled"], NO)),
@@ -103,7 +109,42 @@ static NSDictionary *ICNormalizeSettings(NSDictionary *s) {
         @"fitMode":@((NSInteger)ICNumber(s[@"fitMode"], 0, 0, 1)),
         @"showWhenPaused":@(ICBoolean(s[@"showWhenPaused"], NO)),
         @"rotateArtwork":@(ICBoolean(s[@"rotateArtwork"], NO)),
-        @"rotationDuration":@(ICNumber(s[@"rotationDuration"], 8, 2, 30)) };
+        @"rotationDuration":@(ICNumber(s[@"rotationDuration"], 8, 2, 30)),
+        @"expandedEnabled":@(ICBoolean(s[@"expandedEnabled"], NO)),
+        @"expandedSelectedID":ICUUID(s[@"expandedSelectedID"]) ?: @"",
+        @"expandedSpeed":@(ICNumber(s[@"expandedSpeed"], 1, .25, 4)),
+        @"expandedSize":@(ICNumber(s[@"expandedSize"], 28, 16, 64)),
+        @"expandedOffsetX":@(ICNumber(s[@"expandedOffsetX"], 0, -120, 120)),
+        @"expandedOffsetY":@(ICNumber(s[@"expandedOffsetY"], 0, -60, 160)),
+        @"expandedOpacity":@(ICNumber(s[@"expandedOpacity"], 1, 0, 1)),
+        @"expandedFitMode":@((NSInteger)ICNumber(s[@"expandedFitMode"], 0, 0, 1)),
+        @"expandedShowWhenPaused":@(ICBoolean(s[@"expandedShowWhenPaused"], NO)),
+        @"expandedRotateArtwork":@(ICBoolean(s[@"expandedRotateArtwork"], NO)),
+        @"expandedRotationDuration":@(ICNumber(s[@"expandedRotationDuration"], 8, 2, 30)) };
+}
+NSDictionary *ICExpandedDisplaySettings(NSDictionary *settings) {
+    NSDictionary *normalized = ICNormalizeSettings([settings isKindOfClass:NSDictionary.class] ? settings : @{});
+    return @{ @"enabled":normalized[@"expandedEnabled"],
+        @"selectedID":normalized[@"expandedSelectedID"],
+        @"speed":normalized[@"expandedSpeed"],
+        @"size":normalized[@"expandedSize"],
+        @"offsetX":normalized[@"expandedOffsetX"],
+        @"offsetY":normalized[@"expandedOffsetY"],
+        @"opacity":normalized[@"expandedOpacity"],
+        @"fitMode":normalized[@"expandedFitMode"],
+        @"showWhenPaused":normalized[@"expandedShowWhenPaused"],
+        @"rotateArtwork":normalized[@"expandedRotateArtwork"],
+        @"rotationDuration":normalized[@"expandedRotationDuration"] };
+}
+
+BOOL ICUseExpandedRemoteStore(void) {
+    if (!NSThread.isMainThread ||
+        ![NSProcessInfo.processInfo.processName isEqualToString:@"MediaRemoteUI"] ||
+        ![NSBundle.mainBundle.bundleIdentifier.lowercaseString isEqualToString:@"com.apple.mediaremoteui"]) return NO;
+    NSString *cache = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    if (!cache.length) return NO;
+    ICRoot = [cache stringByAppendingPathComponent:@"com.jsxl.islandcanvas.expanded"];
+    return YES;
 }
 
 /* All store operations serialize in-process, then flock across Preferences and
@@ -327,6 +368,8 @@ BOOL ICWriteSettings(NSDictionary *settings, NSError **error) {
         NSMutableDictionary *normalized = [ICNormalizeSettings(merged) mutableCopy];
         NSString *selected = normalized[@"selectedID"];
         if (selected.length && !ICAssetLocked(root, selected)) normalized[@"selectedID"] = @"";
+        NSString *expandedSelected = normalized[@"expandedSelectedID"];
+        if (expandedSelected.length && !ICAssetLocked(root, expandedSelected)) normalized[@"expandedSelectedID"] = @"";
         return ICAtomicPlist(root, @"settings.plist", normalized, inner);
     }, error);
     if (ok) ICNotify();
@@ -356,6 +399,13 @@ NSDictionary *ICSelectedAsset(void) {
     __block NSDictionary *asset = nil;
     ICWithStore(^BOOL(int root, NSError **error) {
         (void)error; asset = ICAssetLocked(root, ICSettingsLocked(root)[@"selectedID"]); return YES;
+    }, NULL);
+    return asset;
+}
+NSDictionary *ICSelectedExpandedAsset(void) {
+    __block NSDictionary *asset = nil;
+    ICWithStore(^BOOL(int root, NSError **error) {
+        (void)error; asset = ICAssetLocked(root, ICSettingsLocked(root)[@"expandedSelectedID"]); return YES;
     }, NULL);
     return asset;
 }
@@ -699,8 +749,11 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
         if (!ICMetadataAt(library, uuid)) { close(library); return ICFail(inner, 27, @"The media item no longer exists."); }
         if (!ICRenameExclusive(library, uuid, trash, inner)) { close(library); return NO; }
         NSMutableDictionary *settings = [ICSettingsLocked(root) mutableCopy];
-        if ([settings[@"selectedID"] isEqualToString:uuid]) {
-            settings[@"selectedID"] = @"";
+        BOOL selected = [settings[@"selectedID"] isEqualToString:uuid];
+        BOOL expandedSelected = [settings[@"expandedSelectedID"] isEqualToString:uuid];
+        if (selected || expandedSelected) {
+            if (selected) settings[@"selectedID"] = @"";
+            if (expandedSelected) settings[@"expandedSelectedID"] = @"";
             if (!ICAtomicPlist(root, @"settings.plist", settings, inner)) {
                 (void)renameat(library, trash.fileSystemRepresentation, library, uuid.fileSystemRepresentation);
                 close(library); return NO;

@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""Static expanded-preferences contracts; not Objective-C, UIKit or device tests.
+
+Run both python3 and python3 -O. unittest assertions intentionally stay active
+under optimization. Read local sources only; no git, iOS SDK, network or device.
+The descriptor reader is also extracted verbatim and exercised with local clang.
+"""
+import ctypes
+import os
+import pathlib
+import plistlib
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def text(path):
+    return (ROOT / path).read_text(encoding='utf-8')
+
+
+def method(source, signature):
+    return source.split(signature + ' {', 1)[1].split('\n- (', 1)[0].split('\n@end', 1)[0]
+
+
+PREFS = text('prefs/ICRootListController.m')
+EXPANDED = text('prefs/ICExpandedListController.m')
+EXPANDED_H = text('prefs/ICExpandedListController.h')
+LIB_H = text('prefs/ICLibraryController.h')
+LIB = text('prefs/ICLibraryController.m')
+LIST, DETAIL = LIB.split('@implementation ICAssetController', 1)
+ROOT_PLIST = plistlib.loads((ROOT / 'prefs/Resources/Root.plist').read_bytes())
+PAGE = plistlib.loads((ROOT / 'prefs/Resources/Expanded.plist').read_bytes())
+ITEMS = {item['key']: item for item in PAGE['items'] if 'key' in item}
+DEFAULTS = {
+    'expandedEnabled': False, 'expandedSelectedID': '', 'expandedSpeed': 1,
+    'expandedSize': 28, 'expandedOffsetX': 0, 'expandedOffsetY': 0,
+    'expandedOpacity': 1, 'expandedFitMode': 0, 'expandedShowWhenPaused': False,
+    'expandedRotateArtwork': False, 'expandedRotationDuration': 8,
+}
+RANGES = {
+    'expandedSpeed': (0.25, 4), 'expandedSize': (16, 64),
+    'expandedOffsetX': (-120, 120), 'expandedOffsetY': (-60, 160),
+    'expandedOpacity': (0, 1), 'expandedFitMode': (0, 1),
+    'expandedRotationDuration': (2, 30),
+}
+COMPACT_ORDER = ['enabled', 'mode', 'speed', 'size', 'opacity', 'fitMode',
+                 'showWhenPaused', 'rotateArtwork', 'rotationDuration', 'offsetX', 'offsetY']
+COMPACT_DEFAULTS = [False, 0, 1, 28, 1, 0, False, False, 8, 0, 0]
+
+
+class ExpandedPreferencesContracts(unittest.TestCase):
+    def test_root_keeps_old_parameter_order_and_defaults(self):
+        items = [item for item in ROOT_PLIST['items'] if 'key' in item]
+        self.assertEqual([item['key'] for item in items], COMPACT_ORDER)
+        self.assertEqual([item['default'] for item in items], COMPACT_DEFAULTS)
+
+    def test_compact_ranges_modes_and_preference_accessors_are_unchanged(self):
+        items = {item['key']: item for item in ROOT_PLIST['items'] if 'key' in item}
+        ranges = {'speed': (0.25, 4), 'size': (16, 64), 'opacity': (0, 1),
+                  'rotationDuration': (2, 30), 'offsetX': (-120, 120), 'offsetY': (-60, 160)}
+        for key, bounds in ranges.items():
+            with self.subTest(key=key):
+                self.assertEqual((items[key]['min'], items[key]['max']), bounds)
+                self.assertEqual(items[key]['height'], 100)
+                self.assertEqual(items[key]['cellClass'], 'ICSliderCell')
+        self.assertEqual(items['mode']['validValues'], [0, 1, 2])
+        self.assertEqual(items['fitMode']['validValues'], [0, 1])
+        for key, item in items.items():
+            with self.subTest(key=key):
+                self.assertEqual(item['get'], 'readPreferenceValue:')
+                self.assertEqual(item['set'], 'setPreferenceValue:specifier:')
+
+    def test_root_keeps_old_library_and_diagnostics_actions(self):
+        actions = [item['action'] for item in ROOT_PLIST['items'] if 'action' in item]
+        self.assertEqual(actions, ['openLibrary', 'showRuntimeStatus'])
+        for action in actions:
+            self.assertIn('- (void)' + action + ' {', PREFS)
+        old = method(PREFS, '- (void)openLibrary')
+        self.assertIn('library.expandedSelection = NO;', old)
+        self.assertNotIn('= YES', old)
+
+    def test_new_link_is_independent_and_does_not_reorder_old_actions(self):
+        links = [item for item in ROOT_PLIST['items']
+                 if item.get('detail') == 'ICExpandedListController']
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]['cell'], 'PSLinkCell')
+        self.assertEqual(links[0]['label'], '展开态独立设置')
+        self.assertNotIn('key', links[0])
+        self.assertNotIn('enabled', links[0])
+        self.assertIn('当前小岛', str(ROOT_PLIST))
+
+    def test_subclass_and_bundle_include_only_one_new_controller(self):
+        self.assertIn('ICExpandedListController : ICRootListController', EXPANDED_H)
+        build = text('prefs/Makefile')
+        self.assertEqual(build.count('ICExpandedListController.m'), 1)
+        self.assertIn('ICRootListController.m', build)
+        self.assertIn('ICLibraryController.m', build)
+        self.assertNotIn('@implementation ICSliderCell', EXPANDED)
+        self.assertNotIn('@implementation ICLibraryController', EXPANDED)
+
+    def test_expanded_page_has_exact_flat_keys_and_no_mode(self):
+        self.assertEqual(set(ITEMS), set(DEFAULTS) - {'expandedSelectedID'})
+        self.assertNotIn('mode', ITEMS)
+        self.assertNotIn('expandedMode', ITEMS)
+        for item in PAGE['items']:
+            self.assertNotIn('enabledKey', item)
+            self.assertNotIn('dependsOn', item)
+        self.assertNotRegex(EXPANDED, r'ICReadSettings\(\)\[@"enabled"\]')
+
+    def test_expanded_page_defaults_match_contract(self):
+        for key, item in ITEMS.items():
+            with self.subTest(key=key):
+                self.assertEqual(item['default'], DEFAULTS[key])
+                if isinstance(DEFAULTS[key], bool):
+                    self.assertIs(type(item['default']), bool)
+                self.assertEqual(item['get'], 'readPreferenceValue:')
+                self.assertEqual(item['set'], 'setPreferenceValue:specifier:')
+
+    def test_controller_fallbacks_include_empty_selected_id(self):
+        body = EXPANDED.split('static NSDictionary *ICExpandedPreferenceDefaults(void) {', 1)[1].split('\n}', 1)[0]
+        entries = re.findall(r'@"(expanded\w+)":\s*(@NO|@YES|@""|@[0-9.]+)', body)
+        parsed = {}
+        for key, value in entries:
+            parsed[key] = {'@NO': False, '@YES': True, '@""': ''}.get(value, value)
+            if re.fullmatch(r'@[0-9.]+', value):
+                parsed[key] = float(value[1:])
+        self.assertEqual(parsed, DEFAULTS)
+
+    def test_slider_bounds_defaults_and_safe_cell_reuse(self):
+        sliders = {key: item for key, item in ITEMS.items() if item.get('cellClass') == 'ICSliderCell'}
+        self.assertEqual(set(sliders), set(RANGES) - {'expandedFitMode'})
+        for key, item in sliders.items():
+            with self.subTest(key=key):
+                self.assertEqual((item['min'], item['max']), RANGES[key])
+                self.assertLessEqual(item['min'], item['default'])
+                self.assertLessEqual(item['default'], item['max'])
+                self.assertEqual(item['height'], 100)
+
+    def test_fit_mode_is_integer_zero_or_one(self):
+        self.assertIs(type(ITEMS['expandedFitMode']['default']), int)
+        self.assertEqual(ITEMS['expandedFitMode']['validValues'], [0, 1])
+        self.assertEqual(len(ITEMS['expandedFitMode']['validTitles']), 2)
+        self.assertIn('if ([key isEqualToString:@"expandedFitMode"]) number = round(number);', EXPANDED)
+
+    def test_controller_validates_every_numeric_bound(self):
+        entries = re.findall(r'@"(expanded\w+)": @\[([^\]]+)\]', EXPANDED)
+        parsed = {key: tuple(float(n) for n in re.findall(r'@\(?(-?[0-9.]+)\)?', value))
+                  for key, value in entries}
+        self.assertEqual(parsed, RANGES)
+        setter = method(EXPANDED, '- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier')
+        for token in ('if (!isfinite(number)) return;', 'fmin(', 'fmax(', 'round(number)'):
+            self.assertIn(token, setter)
+
+    def test_expanded_read_write_allowlist_never_maps_to_compact(self):
+        reader = method(EXPANDED, '- (id)readPreferenceValue:(PSSpecifier *)specifier')
+        setter = method(EXPANDED, '- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier')
+        self.assertIn('ICExpandedPreferenceDefaults()[key]', reader)
+        self.assertIn('if (!fallback) return nil;', reader)
+        self.assertIn('ICReadSettings()[key] ?: fallback', reader)
+        self.assertIn('!ICExpandedPreferenceDefaults()[key]', setter)
+        self.assertIn('[super setPreferenceValue:value specifier:specifier];', setter)
+        self.assertNotIn('setProperty:', setter)
+        self.assertNotIn('ICExpandedDisplaySettings', setter)
+        parent = method(PREFS, '- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier')
+        self.assertIn('ICWriteSettings(@{key:value}, &error)', parent)
+        self.assertNotRegex(EXPANDED, r'@(\"enabled\"|\"selectedID\"|\"mode\")\s*:')
+
+    def test_parent_lifecycle_refresh_and_dynamic_slider_height_are_inherited(self):
+        lifecycle = method(EXPANDED, '- (void)viewDidLoad')
+        self.assertIn('[super viewDidLoad];', lifecycle)
+        self.assertIn('self.title = @"展开态独立设置";', lifecycle)
+        specifiers = method(EXPANDED, '- (NSMutableArray *)specifiers')
+        self.assertIn('loadSpecifiersFromPlistName:@"Expanded" target:self', specifiers)
+        self.assertIn('return [super specifiers];', specifiers)
+        self.assertNotIn('- (void)refreshPreferences', EXPANDED)
+        self.assertNotIn('- (void)viewWillAppear:', EXPANDED)
+        for token in ('ICInstallPreferencesObserver()', 'ICPrefsLibraryDidChangeNotification',
+                      'UIContentSizeCategoryDidChangeNotification', '[self reloadSpecifiers]'):
+            self.assertIn(token, PREFS)
+
+    def test_pslistcontroller_does_not_regress_to_tableview_getter(self):
+        for source in (PREFS, EXPANDED):
+            self.assertNotRegex(source, r'self\s*\.\s*tableView\b|\[\s*self\s+tableView\s*\]')
+        self.assertIn('object_isClass(cellClass)', PREFS)
+        self.assertIn('isKindOfClass:NSString.class', PREFS)
+        self.assertIn('cellClass == ICSliderCell.class', PREFS)
+        self.assertIn('((UISlider *)view).tracking', PREFS)
+
+    def test_expanded_slider_units_and_steps_keep_compact_support(self):
+        for key in ('speed', 'expandedSpeed', 'opacity', 'expandedOpacity'):
+            self.assertGreaterEqual(PREFS.count('[key isEqualToString:@"' + key + '"]'), 2)
+        self.assertIn('double step = speed ? 0.05 : (opacity ? 0.01 : 1.0);', PREFS)
+        self.assertIn('@"%.2f×"', PREFS)
+        self.assertIn('@"%.0f%%"', PREFS)
+        self.assertIn('@"expandedRotationDuration"', PREFS)
+        self.assertIn('@"%.0f 秒"', PREFS)
+        self.assertIn('if (!slider.tracking) [self commit:slider];', PREFS)
+
+    def test_expanded_library_entry_is_explicitly_scoped(self):
+        self.assertEqual([x['action'] for x in PAGE['items'] if 'action' in x],
+                         ['openLibrary', 'showExpandedRuntimeStatus'])
+        opener = method(EXPANDED, '- (void)openLibrary')
+        self.assertIn('library.expandedSelection = YES;', opener)
+        self.assertIn('pushViewController:library', opener)
+        self.assertIn('展开态素材库', str(PAGE))
+        self.assertIn('当前小岛', str(PAGE))
+
+    def test_public_selection_scope_defaults_to_compact(self):
+        self.assertIn('@property(nonatomic) BOOL expandedSelection;', LIB_H)
+        self.assertIn('Defaults to NO', LIB_H)
+        self.assertIn('@synthesize expandedSelection = _expandedSelection;', LIST)
+        self.assertNotIn('_expandedSelection = YES', LIST)
+
+    def test_one_scope_helper_maps_exactly_two_selection_keys(self):
+        helper = LIB.split('static NSString *ICSelectionKey(BOOL expandedSelection) {', 1)[1].split('\n}', 1)[0]
+        self.assertEqual(re.findall(r'@"([A-Za-z]+)"', helper), ['expandedSelectedID', 'selectedID'])
+        self.assertIn('return expandedSelection ?', helper)
+
+    def test_list_scope_switch_clears_stale_checks_and_invalidates_generation(self):
+        switch = method(LIST, '- (void)setExpandedSelection:(BOOL)expandedSelection')
+        self.assertIn('self.generation++;', switch)
+        self.assertIn('self.selectedID = nil;', switch)
+        self.assertIn('[self.tableView reloadData];', switch)
+        self.assertIn('[self refreshLibrary];', switch)
+
+    def test_list_and_detail_capture_scope_before_background_work(self):
+        for source, signature in ((LIST, '- (void)refreshLibrary'), (DETAIL, '- (void)refreshAsset')):
+            with self.subTest(method=signature):
+                body = method(source, signature)
+                before, worker = body.split('dispatch_async(ICLibraryQueue(), ^{', 1)
+                self.assertIn('BOOL expandedSelection = self.expandedSelection;', before)
+                self.assertIn('NSString *selectionKey = ICSelectionKey(expandedSelection);', before)
+                background, main = worker.split('dispatch_async(dispatch_get_main_queue(), ^{', 1)
+                self.assertNotIn('self.expandedSelection', background)
+                self.assertIn('generation != self.generation || expandedSelection != self.expandedSelection', main)
+                self.assertIn('self.selectedID = selectedID;', main)
+
+    def test_list_reads_captured_selection_key(self):
+        body = method(LIST, '- (void)refreshLibrary')
+        self.assertIn('NSString *selectedID = expandedSelection ? ICSelectedExpandedAsset()[@"id"] : ICReadSettings()[selectionKey];', body)
+        self.assertNotIn('ICReadSettings()[@"selectedID"]', body)
+
+    def test_detail_scope_is_immutable_and_passed_from_list(self):
+        self.assertIn('@property(nonatomic, readonly) BOOL expandedSelection;', LIB)
+        selection = method(LIST, '- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath')
+        self.assertIn('BOOL expandedSelection = self.expandedSelection;', selection)
+        self.assertIn('initWithAsset:self.assets[indexPath.row] expandedSelection:expandedSelection', selection)
+        self.assertIn('_expandedSelection = expandedSelection;', DETAIL)
+        self.assertNotIn('setExpandedSelection:', DETAIL)
+
+    def test_expanded_preview_uses_canonical_projection_of_captured_scope(self):
+        preview = method(DETAIL, '- (void)refreshAsset')
+        self.assertIn('NSDictionary *all = ICReadSettings();', preview)
+        self.assertIn('expandedSelection ? ICExpandedDisplaySettings(all) : all', preview)
+        self.assertIn('NSString *selectedID = expandedSelection ? ICSelectedExpandedAsset()[@"id"] : all[selectionKey];', preview)
+        for key in ('speed', 'fitMode', 'rotateArtwork', 'rotationDuration'):
+            self.assertIn('settings[@"' + key + '"]', preview)
+        self.assertIn('if (expandedSelection) {', preview)
+        self.assertNotIn('ICSelectedAsset()', preview)
+        self.assertNotIn('ICExpandedDisplaySettings(all) ?: all', preview)
+        # SelectedExpandedAsset validates only the scoped checkmark; the preview
+        # must still load the tapped asset, never switch to a compact selection.
+        self.assertIn('[self.mediaView loadAsset:found];', preview)
+        self.assertNotRegex(preview, r'loadAsset:\s*ICSelected(?:Expanded)?Asset\(')
+
+    def test_selection_snapshots_one_write_key_before_async_change(self):
+        selection = method(DETAIL, '- (void)selectAsset')
+        before, worker = selection.split('[self performChange:^BOOL(NSError **error) {', 1)
+        self.assertIn('BOOL expandedSelection = self.expandedSelection;', before)
+        self.assertIn('NSString *selectionKey = ICSelectionKey(expandedSelection);', before)
+        self.assertIn('ICWriteSettings(@{selectionKey:assetID}, error)', worker)
+        self.assertNotIn('self.expandedSelection', worker)
+        self.assertEqual(worker.count('ICWriteSettings('), 1)
+        self.assertNotIn('@"enabled"', worker)
+        self.assertNotIn('@"expandedEnabled"', worker)
+        self.assertIn('? @"" : self.asset[@"id"]', before)
+
+    def test_scope_key_contract_model_keeps_other_selection_and_disabled_switches(self):
+        helper = LIB.split('static NSString *ICSelectionKey(BOOL expandedSelection) {', 1)[1].split('\n}', 1)[0]
+        expanded_key, compact_key = re.findall(r'@"([A-Za-z]+)"', helper)
+        for expanded in (False, True):
+            for value in ('new-asset', ''):
+                with self.subTest(expanded=expanded, value=value):
+                    all_settings = {'selectedID': 'compact-old', 'expandedSelectedID': 'expanded-old',
+                                    'enabled': False, 'expandedEnabled': False, 'speed': 2, 'expandedSpeed': 0.5}
+                    key = expanded_key if expanded else compact_key
+                    before = dict(all_settings)
+                    all_settings.update({key: value})
+                    self.assertEqual(all_settings[key], value)
+                    for other in set(before) - {key}:
+                        self.assertEqual(all_settings[other], before[other])
+
+    def test_scope_specific_titles_footers_and_selection_labels_exist(self):
+        for title in ('展开态素材库', '当前小岛素材库', '展开态素材预览', '当前小岛素材预览'):
+            self.assertIn(title, LIB)
+        self.assertIn('此处只选用展开态素材，不改变当前小岛选用项或任何开关', LIST)
+        self.assertIn('此处只选用当前小岛素材，不改变展开态选用项或任何开关', LIST)
+        self.assertIn('选用只改变展开态素材，不影响当前小岛', DETAIL)
+        self.assertIn('选用只改变当前小岛素材，不影响展开态', DETAIL)
+        self.assertIn('ICScopeName(self.expandedSelection)', DETAIL)
+        self.assertIn('@"设为%@素材"', DETAIL)
+
+    def test_import_preserves_shared_flow_and_snapshots_result_scope(self):
+        start = method(LIST, '- (void)beginImport:(NSArray *)items fromFiles:(BOOL)fromFiles')
+        finish = method(LIST, '- (void)finishImport')
+        self.assertIn('self.importExpandedSelection = self.expandedSelection;', start)
+        self.assertIn('ICScopeName(self.importExpandedSelection)', finish)
+        self.assertNotIn('ICWriteSettings(', LIST)
+        self.assertIn('ICImportAsset(file, displayName, &error)', LIST)
+        self.assertIn('ICStageProvider(item, staged)', LIST)
+        self.assertIn('ICStageProviderURL(readingURL, UTTypeData.identifier, &copyError)', LIST)
+
+    def test_shared_delete_and_rename_are_not_reimplemented_in_ui(self):
+        deletion = method(DETAIL, '- (void)deleteAsset')
+        rename = method(DETAIL, '- (void)renameAsset')
+        self.assertIn('ICDeleteAsset(assetID, error)', deletion)
+        self.assertNotIn('ICWriteSettings', deletion)
+        self.assertIn('ICRenameAsset(assetID, name, error)', rename)
+        self.assertIn('删除会清空引用此素材的选用项，不改变开关或其他参数', deletion)
+        self.assertIn('删除会清空引用此素材的选用项，不改变开关或其他参数', str(PAGE))
+        self.assertNotIn('不改任一处选用项或开关', LIB + str(PAGE))
+        self.assertEqual(LIB.count('ICWriteSettings('), 1)
+        for source in (LIB, EXPANDED):
+            self.assertNotIn('NSUserDefaults', source)
+            self.assertNotIn('CFPreferencesSet', source)
+
+    def test_shared_api_is_imported_not_locally_redeclared_or_reimplemented(self):
+        self.assertIn('#import "../Shared/ICShared.h"', LIB)
+        self.assertNotRegex(LIB, r'(?:extern|FOUNDATION_EXPORT)\s+.*ICExpandedDisplaySettings')
+        self.assertNotRegex(LIB, r'ICExpandedDisplaySettings\([^)]*\)\s*\{')
+
+    def test_expanded_diagnostics_action_is_separate_from_compact(self):
+        self.assertIn('- (void)showExpandedRuntimeStatus;', EXPANDED_H)
+        self.assertIn('- (void)showExpandedRuntimeStatus {', EXPANDED)
+        self.assertIn('@"expanded-runtime-status.plist"', EXPANDED)
+        self.assertNotIn('expanded-runtime-status.plist', PREFS)
+        self.assertNotIn('- (void)showRuntimeStatus', EXPANDED)
+        self.assertIn('@"runtime-status.plist"', PREFS)
+
+    def test_expanded_diagnostics_file_is_descriptor_bounded_regular_plist_dictionary(self):
+        status = method(EXPANDED, '- (void)showExpandedRuntimeStatus')
+        reader = EXPANDED.split('static ssize_t ICReadExpandedStatusBytes(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('ICExpandedStatusLimit = 16384', EXPANDED)
+        for token in ('open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)',
+                      'fstat(fd, &st)', '!S_ISREG(st.st_mode)', 'st.st_size <= 0',
+                      'st.st_size > ICExpandedStatusLimit', 'while (total < capacity)',
+                      'read(fd, bytes + total, capacity - total)', 'errno == EINTR',
+                      'total <= ICExpandedStatusLimit', 'close(fd)'):
+            self.assertIn(token, reader)
+        self.assertLess(reader.index('open('), reader.index('fstat('))
+        self.assertLess(reader.index('fstat('), reader.index('read('))
+        for token in ('ICRootDirectory()', 'uint8_t bytes[ICExpandedStatusLimit + 1]',
+                      'ICReadExpandedStatusBytes(path.fileSystemRepresentation, bytes, sizeof(bytes))',
+                      'NSPropertyListSerialization propertyListWithData:data',
+                      'NSDictionary *status = ICExpandedSafeStatus(parsed);'):
+            self.assertIn(token, status)
+        self.assertNotIn('lstat(', EXPANDED)
+        self.assertNotIn('dataWithContentsOfFile:', EXPANDED)
+        self.assertNotIn('/var/jb', status)
+
+    def test_expanded_diagnostics_whitelists_scalars_and_excludes_private_fields(self):
+        safe = EXPANDED.split('static NSDictionary *ICExpandedSafeStatus(id parsed) {', 1)[1].split('\n}', 1)[0]
+        self.assertIn('[parsed isKindOfClass:NSDictionary.class]', safe)
+        self.assertIn('[value isKindOfClass:NSString.class]', safe)
+        self.assertIn('[value length] <= 128', safe)
+        self.assertIn('rangeOfCharacterFromSet:invalid', safe)
+        self.assertIn('[value isKindOfClass:NSNumber.class] && isfinite([value doubleValue])', safe)
+        self.assertIn('return safe.count ? [safe copy] : nil;', safe)
+        characters = dict(re.findall(r'@"(\w+)": @"([^"]*)"', safe))
+        self.assertEqual(set(characters), {'version', 'reason', 'targetClass', 'containerBounds'})
+        numeric = safe.split('for (NSString *key in @[', 1)[1].split(']) {', 1)[0]
+        self.assertEqual(set(re.findall(r'@"(\w+)"', numeric)),
+                         {'diagnosticSchema', 'timestamp', 'enabled', 'assetSelected', 'playbackAllowed',
+                          'locked', 'hostCount', 'ready', 'hidden', 'outputVisible', 'bridgeFresh', 'rootHook', 'waveHook'})
+        for key, allowed in characters.items():
+            with self.subTest(key=key):
+                self.assertNotIn('/', allowed)
+                self.assertNotIn('\\', allowed)
+                self.assertNotIn('\n', allowed)
+        # Source-derived whitelist model: metadata/nested paths cannot be copied.
+        raw = {'version': '0.1.0-beta.7', 'reason': 'native-ready', 'songTitle': '私有曲名',
+               'path': '/private/var/mobile/secret', 'asset': {'filename': 'private.png'},
+               'targetClass': '/private/injected', 'containerBounds': '私有曲名'}
+        filtered = {key: value for key, value in raw.items() if key in characters and
+                    isinstance(value, str) and 0 < len(value) <= 128 and set(value) <= set(characters[key])}
+        self.assertEqual(filtered, {'version': '0.1.0-beta.7', 'reason': 'native-ready'})
+
+    def test_expanded_diagnostics_prints_and_copies_only_safe_json_with_bridge_hint(self):
+        status = method(EXPANDED, '- (void)showExpandedRuntimeStatus')
+        self.assertIn('[NSJSONSerialization isValidJSONObject:status]', status)
+        self.assertIn('dataWithJSONObject:status options:NSJSONWritingPrettyPrinted', status)
+        self.assertNotIn('dataWithJSONObject:parsed', status)
+        self.assertIn('message:message', status)
+        self.assertIn('@"复制展开态诊断"', status)
+        self.assertIn('UIPasteboard.generalPasteboard.string = diagnostics;', status)
+        self.assertIn('尚未载入展开态进程', status)
+        self.assertIn('等待桥同步', status)
+        self.assertIn('if (diagnostics.length)', status)
+        self.assertNotIn('ICWriteSettings', status)
+
+
+class ExpandedStatusReaderNativeTests(unittest.TestCase):
+    """Execute the exact prefs POSIX reader, not a Python reimplementation."""
+
+    @classmethod
+    def setUpClass(cls):
+        compiler = shutil.which('clang') or shutil.which('cc')
+        if not compiler:
+            raise RuntimeError('A local C compiler is required for bounded-reader tests')
+        cls.build = tempfile.TemporaryDirectory(prefix='ic-expanded-reader-')
+        cls.addClassCleanup(cls.build.cleanup)
+        directory = pathlib.Path(cls.build.name)
+        reader = 'enum { ICExpandedStatusLimit = 16384 };' + EXPANDED.split(
+            'enum { ICExpandedStatusLimit = 16384 };', 1)[1].split('// Only schema-defined', 1)[0]
+        hooks = r'''
+#include <sys/stat.h>
+#include <stdint.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#include <stddef.h>
+static int interrupts, grow_file, fail_read;
+static size_t chunk_size, calls;
+static const char *current_path, *replacement;
+static ssize_t hooked_read(int fd, void *bytes, size_t capacity) {
+    ++calls;
+    if (interrupts > 0) { --interrupts; errno = EINTR; return -1; }
+    if (fail_read) { errno = EIO; return -1; }
+    if (grow_file) {
+        grow_file = 0;
+        int output = open(current_path, O_WRONLY | O_CLOEXEC);
+        if (output < 0) return -1;
+        int result = ftruncate(output, 16385);
+        close(output);
+        if (result < 0) return -1;
+    }
+    if (replacement) {
+        const char *target = replacement;
+        replacement = NULL;
+        if (unlink(current_path) < 0 || symlink(target, current_path) < 0) return -1;
+    }
+    if (chunk_size && capacity > chunk_size) capacity = chunk_size;
+    return read(fd, bytes, capacity);
+}
+#define read hooked_read
+'''
+        wrapper = r'''
+#undef read
+void set_mode(int intr, size_t chunk, int grow, int fail, const char *target) {
+    interrupts = intr; chunk_size = chunk; grow_file = grow;
+    fail_read = fail; replacement = target; calls = 0;
+}
+ssize_t probe(const char *path, uint8_t *bytes, size_t capacity) {
+    current_path = path;
+    return ICReadExpandedStatusBytes(path, bytes, capacity);
+}
+size_t read_calls(void) { return calls; }
+'''
+        source, binary = directory / 'reader.c', directory / 'reader.so'
+        source.write_text(hooks + reader + wrapper, encoding='utf-8')
+        result = subprocess.run([compiler, '-std=c11', '-D_GNU_SOURCE', '-shared', '-fPIC',
+                                 '-Wall', '-Wextra', '-Werror', str(source), '-o', str(binary)],
+                                capture_output=True, text=True, timeout=60)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+        cls.native = ctypes.CDLL(str(binary))
+        cls.native.probe.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t]
+        cls.native.probe.restype = ctypes.c_ssize_t
+        cls.native.set_mode.argtypes = [ctypes.c_int, ctypes.c_size_t, ctypes.c_int,
+                                       ctypes.c_int, ctypes.c_char_p]
+        cls.native.set_mode.restype = None
+        cls.native.read_calls.restype = ctypes.c_size_t
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='ic-expanded-fixtures-')
+        self.addCleanup(directory.cleanup)
+        self.directory = pathlib.Path(directory.name)
+
+    def probe(self, path, *, interrupts=0, chunk=0, grow=0, fail=0, replacement=None, capacity=16385):
+        buffer = ctypes.create_string_buffer(16385)
+        # Keep the encoded target alive while C holds its pointer for read().
+        target = os.fsencode(replacement) if replacement else None
+        self.native.set_mode(interrupts, chunk, grow, fail, target)
+        count = self.native.probe(os.fsencode(path) if path is not None else None, buffer, capacity)
+        return count, buffer.raw[:max(0, count)]
+
+    def test_accepts_nonempty_regular_files_through_exact_16k_limit(self):
+        path = self.directory / 'status.plist'
+        for size in (1, 97, 16384):
+            with self.subTest(size=size):
+                payload = b'x' * size
+                path.write_bytes(payload)
+                self.assertEqual(self.probe(path), (size, payload))
+
+    def test_rejects_missing_empty_oversize_directory_symlink_and_fifo(self):
+        path = self.directory / 'status.plist'
+        self.assertEqual(self.probe(path)[0], -1)
+        for size in (0, 16385, 32768):
+            with self.subTest(size=size):
+                path.write_bytes(b'x' * size)
+                self.assertEqual(self.probe(path)[0], -1)
+        path.write_bytes(b'valid')
+        link = self.directory / 'link.plist'
+        link.symlink_to(path)
+        fifo = self.directory / 'fifo.plist'
+        os.mkfifo(fifo)
+        for rejected in (self.directory, link, fifo):
+            with self.subTest(path=rejected.name):
+                self.assertEqual(self.probe(rejected)[0], -1)
+                self.assertEqual(self.native.read_calls(), 0)
+
+    def test_handles_short_reads_eintr_and_read_errors(self):
+        path = self.directory / 'status.plist'
+        payload = b'actual descriptor bytes'
+        path.write_bytes(payload)
+        self.assertEqual(self.probe(path, interrupts=2, chunk=3), (len(payload), payload))
+        self.assertGreater(self.native.read_calls(), 3)
+        self.assertEqual(self.probe(path, fail=1)[0], -1)
+        self.assertEqual(self.probe(path), (len(payload), payload))
+
+    def test_rejects_growth_after_fstat_with_one_byte_overrun_detection(self):
+        path = self.directory / 'status.plist'
+        path.write_bytes(b'initial')
+        self.assertEqual(self.probe(path, grow=1)[0], -1)
+        self.assertEqual(path.stat().st_size, 16385)
+        self.assertEqual(self.native.read_calls(), 1)
+
+    def test_path_replaced_by_symlink_after_fstat_still_reads_open_descriptor(self):
+        path, target = self.directory / 'status.plist', self.directory / 'secret.plist'
+        payload = b'original opened inode'
+        path.write_bytes(payload)
+        target.write_bytes(b'private replacement contents')
+        self.assertEqual(self.probe(path, replacement=target), (len(payload), payload))
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(self.probe(path)[0], -1)
+
+    def test_rejects_invalid_capacity_and_null_path_before_reading(self):
+        path = self.directory / 'status.plist'
+        path.write_bytes(b'valid')
+        for capacity in (0, 16384, 16386):
+            self.assertEqual(self.probe(path, capacity=capacity)[0], -1)
+            self.assertEqual(self.native.read_calls(), 0)
+        self.assertEqual(self.probe(None)[0], -1)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

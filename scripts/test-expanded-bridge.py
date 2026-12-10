@@ -1,0 +1,1095 @@
+#!/usr/bin/env python3
+"""Static source contracts + independent abstract models ONLY.
+
+Does NOT execute Objective-C, inspect a device/container, contact a network,
+exercise sandbox/entitlement/LS APIs, or prove cross-process scheduling. Run
+both `python3 scripts/test-expanded-bridge.py` and `python3 -O ...`; unittest
+assertions (not Python assert statements) remain active with optimization.
+"""
+from pathlib import Path
+import copy
+import math
+import re
+import unittest
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = (ROOT / 'src/ICExpandedBridge.m').read_text()
+HEADER = (ROOT / 'src/ICExpandedBridge.h').read_text()
+SHARED = (ROOT / 'Shared/ICShared.m').read_text()
+DEFAULTS = {
+    'expandedEnabled': False, 'expandedSelectedID': '', 'expandedSpeed': 1,
+    'expandedSize': 28, 'expandedOffsetX': 0, 'expandedOffsetY': 0,
+    'expandedOpacity': 1, 'expandedFitMode': 0, 'expandedShowWhenPaused': False,
+    'expandedRotateArtwork': False, 'expandedRotationDuration': 8,
+}
+RANGES = {
+    'expandedSpeed': (.25, 4), 'expandedSize': (16, 64),
+    'expandedOffsetX': (-120, 120), 'expandedOffsetY': (-60, 160),
+    'expandedOpacity': (0, 1), 'expandedFitMode': (0, 1),
+    'expandedRotationDuration': (2, 30),
+}
+A = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'
+B = 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB'
+MAX_MEDIA = 100 * 1024 * 1024
+
+
+def body(signature):
+    return SOURCE.split(signature, 1)[1].split('\n}', 1)[0]
+
+
+def canonical(value):
+    try:
+        return isinstance(value, str) and str(uuid.UUID(value)).upper() == value
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def project(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    result = dict(DEFAULTS)
+    for key in ('expandedEnabled', 'expandedShowWhenPaused', 'expandedRotateArtwork'):
+        value = raw.get(key, False)
+        result[key] = bool(value) if isinstance(value, (int, float)) else False
+    selected = raw.get('expandedSelectedID')
+    result['expandedSelectedID'] = selected if canonical(selected) else ''
+    for key, (low, high) in RANGES.items():
+        value = raw.get(key, DEFAULTS[key])
+        if not isinstance(value, (int, float)) or not math.isfinite(value):
+            value = DEFAULTS[key]
+        result[key] = min(high, max(low, value))
+    result['expandedFitMode'] = int(result['expandedFitMode'])
+    return result
+
+
+def fresh(stamp, now=100):
+    return isinstance(stamp, (int, float)) and math.isfinite(stamp) and 0 < stamp <= now and now - stamp <= 6
+
+
+def regular(size, links=1, kind='regular'):
+    return kind == 'regular' and links == 1 and 0 < size <= MAX_MEDIA
+
+
+def identity(asset):
+    return {k: asset[k] for k in ('id', 'filename', 'size')} if asset else {}
+
+
+def request_ack(request, previous=None, now=100):
+    """A new ack is <=60 s old; an already acked current request may persist."""
+    if not isinstance(request, dict) or request.get('schema') != 1:
+        return None
+    token, stamp = request.get('requestID'), request.get('requestedAt')
+    if not canonical(token) or not isinstance(stamp, (int, float)) or not math.isfinite(stamp):
+        return None
+    if not math.isfinite(now) or stamp <= 0 or stamp > now:
+        return None
+    retained = (previous is not None and previous.get('schema') == 1 and
+                canonical(previous.get('revision')) and previous.get('requestID') == token)
+    return token if now - stamp <= 60 or retained else None
+
+
+class PublicationModel:
+    """Abstract linearization at source flock, not a filesystem simulation."""
+    def __init__(self):
+        self.manifest = None
+        self.request_file = None
+        self.serial = 0
+        self.notifications = 0
+
+    def write_request(self, token, now=100, lock_ok=True):
+        if not canonical(token) or not math.isfinite(now) or now <= 0 or not lock_ok:
+            return False
+        self.request_file = {'schema': 1, 'requestID': token, 'requestedAt': now}
+        return True
+
+    def publish(self, captured, current=None, asset=None, request=False, fail_at=None,
+                now=100, source_available=True):
+        current = captured if current is None else current
+        if not source_available:
+            return 'failed'
+        if project(captured) != project(current):
+            return 'stale'
+        config = project(captured)
+        asset = asset if config['expandedEnabled'] and config['expandedSelectedID'] else None
+        old = self.manifest
+        same = old is not None and old['configuration'] == config and old['assetIdentity'] == identity(asset)
+        revision = old['revision'] if same else f'{self.serial + 1:08X}-0000-4000-8000-000000000000'
+        # Binding occurs only AFTER final source verification, under target lock.
+        acknowledged = request_ack(self.request_file, old, now)
+        self.manifest = None  # First mutation invalidates old snapshot.
+        if fail_at in ('media', 'metadata', 'settings', 'manifest'):
+            return 'failed'
+        if not same:
+            self.serial += 1
+        self.manifest = {'schema': 1, 'revision': revision, 'publishedAt': now,
+                         'configuration': config, 'assetIdentity': identity(asset)}
+        if acknowledged:
+            self.manifest['requestID'] = acknowledged
+        old_ack = old.get('requestID') if old else None
+        self.notifications += int(not same or request or old_ack != acknowledged)
+        return 'ok'
+
+
+class LockedTransportModel:
+    """Explicit target/source lock phases; blocked writers can succeed or time out.
+
+    This is a scheduling model, NOT actual flock/IPC or Objective-C execution.
+    The request file cannot move between final source verification and commit.
+    """
+    def __init__(self, source):
+        self.publisher = PublicationModel()
+        self.source = copy.deepcopy(source)
+        self.captured = None
+        self.target_locked = self.source_locked = False
+        self.waiters = []
+        self.bound = None
+
+    def capture(self):
+        self.captured = copy.deepcopy(self.source)
+
+    def lock_target(self):
+        self.target_locked = True
+
+    def request(self, token, now=100):
+        if self.target_locked:
+            self.waiters.append((token, now))
+            return 'waiting'
+        return self.publisher.write_request(token, now)
+
+    def timeout(self, token):
+        self.waiters = [entry for entry in self.waiters if entry[0] != token]
+        return False
+
+    def verify(self, now=100):
+        self.source_locked = True
+        if project(self.captured) != project(self.source):
+            self.bound = None
+            return False
+        self.bound = request_ack(self.publisher.request_file, self.publisher.manifest, now)
+        return True
+
+    def finish(self, asset=None, now=100, fail_at=None):
+        if not self.target_locked or not self.source_locked:
+            raise RuntimeError('commit requires target lock and final source verification')
+        result = self.publisher.publish(self.captured, current=self.source, asset=asset,
+                                        now=now, fail_at=fail_at)
+        self.target_locked = self.source_locked = False
+        for token, stamp in self.waiters:
+            self.publisher.write_request(token, stamp)
+        self.waiters.clear()
+        return result
+
+
+class ConsumerModel:
+    """Caller-side generation + UUID latch required by the public API contract."""
+    def __init__(self):
+        self.generation = 0
+        self.required = None
+        self.request_confirmed = False
+        self.active = False
+
+    def invalidate(self, token):
+        self.generation += 1
+        self.required = token
+        self.request_confirmed = self.active = False
+
+    def begin_read(self):
+        return self.generation, self.required
+
+    def complete(self, capture, manifest, now=100, lock_ok=True):
+        if capture != self.begin_read():
+            return False  # A stale completion cannot mutate newer gate state.
+        acknowledged = manifest.get('requestID') if manifest else None
+        if (not lock_ok or not manifest or not fresh(manifest['publishedAt'], now) or
+                (self.required and (not self.request_confirmed or acknowledged != self.required))):
+            self.active = False
+            return False
+        self.active = manifest['configuration']['expandedEnabled']
+        return True
+
+
+class CoalescerModel:
+    def __init__(self):
+        self.generation = self.requests = self.acknowledged = 0
+        self.pending = False
+
+    def request(self, invalidates=False, acknowledge=False):
+        self.generation += int(invalidates)
+        self.requests += int(acknowledge)
+        self.pending = True
+
+    def capture(self):
+        self.pending = False
+        return self.generation, self.requests
+
+    def complete(self, capture, success, already_verified=False):
+        generation, request = capture
+        if not success or (generation != self.generation and not already_verified):
+            self.pending = True
+            return False
+        ack = request != self.acknowledged
+        self.acknowledged = request
+        return ack
+
+
+def coherent(before, after, all_settings, asset=None, last=None, now=100):
+    last = after if last is None else last
+    if not before or not after or not last or not all(fresh(m['publishedAt'], now) for m in (before, after, last)):
+        return False
+    for key in ('revision', 'configuration', 'assetIdentity', 'requestID'):
+        if before.get(key) != after.get(key) or after.get(key) != last.get(key):
+            return False
+    config = project(all_settings)
+    if config != after['configuration'] or all_settings.get('enabled') or all_settings.get('selectedID'):
+        return False
+    if after['assetIdentity']:
+        return (config['expandedEnabled'] and canonical(config['expandedSelectedID']) and
+                asset is not None and asset['id'] == config['expandedSelectedID'] and
+                identity(asset) == after['assetIdentity'])
+    return asset is None
+
+
+class IdlePublisherModel:
+    """No target I/O when disabled and no uncompleted event/request exists."""
+    def __init__(self):
+        self.generation = self.completed = self.requests = self.acknowledged = 0
+        self.source_reads = self.target_visits = self.publications = 0
+        self.publisher = PublicationModel()
+
+    def event(self, request=False):
+        self.generation += 1
+        self.requests += int(request)
+
+    def tick(self, source, asset=None, success=True):
+        self.source_reads += 1
+        generation, request = self.generation, self.requests
+        force = generation != self.completed or request != self.acknowledged
+        if not project(source)['expandedEnabled'] and not force:
+            return 'skipped'
+        self.target_visits += 1
+        if not success:
+            return 'failed'
+        result = self.publisher.publish(source, asset=asset, request=request != self.acknowledged)
+        if result == 'ok':
+            self.publications += 1
+            self.completed, self.acknowledged = generation, request
+        return result
+
+
+class LocatorCooldownModel:
+    """One bounded probe + >=10 s failure cooldown; one request override."""
+    def __init__(self):
+        self.cached = self.retry_used = False
+        self.next_probe = 0
+        self.probes = self.validations = 0
+
+    def locate(self, now, request=False, success=False, cached_valid=True, probe_duration=0):
+        if self.cached:
+            self.validations += 1
+            if cached_valid:
+                return True
+        self.cached = False
+        cooling = now < self.next_probe
+        if cooling and (not request or self.retry_used):
+            return False
+        self.retry_used = cooling
+        self.probes += 1
+        self.cached = success
+        if success:
+            self.next_probe, self.retry_used = 0, False
+        else:
+            self.next_probe = now + probe_duration + 10
+        return success
+
+
+class SourceContracts(unittest.TestCase):
+    def test_public_api_and_constants(self):
+        for signature in ('void ICExpandedBridgeStart(void)', 'BOOL ICExpandedRequestMirror(NSString *requestID)',
+                          'BOOL ICExpandedReadMirror('):
+            self.assertIn(signature, HEADER)
+            self.assertIn(signature, SOURCE)
+        self.assertIn('FOUNDATION_EXPORT NSString * const ICExpandedBridgeChangedNotification;', HEADER)
+        self.assertIn('@"com.jsxl.islandcanvas.expanded.bridge.changed"', SOURCE)
+        self.assertIn('@"com.jsxl.islandcanvas.expanded.bridge.request"', SOURCE)
+
+    def test_exact_eleven_expanded_keys_no_compact_fallback(self):
+        projection = body('static NSDictionary *ICBSettings(')
+        keys = set(re.findall(r'@"(expanded\w+)"', projection))
+        self.assertEqual(keys, set(DEFAULTS))
+        self.assertEqual(len(keys), 11)
+        self.assertNotIn('expandedMode', SOURCE)
+        for key in DEFAULTS:
+            self.assertIn('@"' + key + '"', SHARED)
+        self.assertNotRegex(SOURCE, r'\bICSelectedAsset\s*\(')
+        for call in ('ICReadSettings()', 'ICSelectedExpandedAsset()', 'ICAssetPath(selected)'):
+            self.assertIn(call, SOURCE)
+
+    def test_descriptor_only_nofollow_paths_and_modes(self):
+        self.assertNotIn('realpath(', SOURCE)
+        self.assertNotIn('stringByResolvingSymlinksInPath', body('static NSString *ICBAbsolute('))
+        for line in SOURCE.splitlines():
+            if re.search(r'\bopen(?:at)?\(', line):
+                # Two media opens wrap their flags to the next line.
+                following = SOURCE[SOURCE.index(line):].splitlines()[:2]
+                self.assertIn('O_NOFOLLOW', '\n'.join(following))
+        self.assertIn('O_DIRECTORY | O_NOFOLLOW', SOURCE)
+        self.assertIn('fchmod(fd, 0700)', SOURCE)
+        self.assertIn('fchmod(fd, 0600)', SOURCE)
+        self.assertIn('AT_SYMLINK_NOFOLLOW', SOURCE)
+        self.assertIn('st.st_nlink == 1', SOURCE)
+        self.assertIn('O_EXCL | O_NOFOLLOW', SOURCE)
+
+    def test_bounded_container_metadata_and_abi(self):
+        lookup = body('static NSString *ICBFindContainer(')
+        self.assertLess(lookup.index('ICBProxyContainer()'), lookup.index('ICBOpenAbsolute(ICBApplicationRoot)'))
+        self.assertIn('visited < ICBMaxContainers', lookup)
+        self.assertIn('ICBMaxContainers = 2048', SOURCE)
+        self.assertIn('ICBMaxPlistBytes = 64u * 1024u', SOURCE)
+        self.assertIn('caseInsensitiveCompare:@"com.apple.mediaremoteui"', SOURCE)
+        self.assertIn('method_copyReturnType', SOURCE)
+        self.assertIn('method_getNumberOfArguments', SOURCE)
+        self.assertIn('method_copyArgumentType', SOURCE)
+        proxy = body('static NSString *ICBProxyContainer(')
+        self.assertLess(proxy.index('ICBObjectABI'), proxy.index('objc_msgSend'))
+        self.assertIn('dataContainerURL', proxy)
+        self.assertIn('isFileURL', proxy)
+        self.assertNotRegex(SOURCE, r'enumeratorAtPath|subpathsAtPath|contentsOfDirectoryAtPath|dlopen|NSURLSession')
+
+    def test_streaming_media_copy_not_whole_video_data(self):
+        copying = body('static NSString *ICBCopyMedia(')
+        for token in ('buffer[64u * 1024u]', 'remaining = initial.st_size', 'ICBStableMedia', 'fsync(fd)', 'ICBWriteAll'):
+            self.assertIn(token, copying)
+        self.assertNotRegex(copying, r'NSData|mmap|dataWithContents|readToEnd')
+        self.assertIn('ICBMaxMediaBytes = 100u * 1024u * 1024u', SOURCE)
+        self.assertIn('existingStat.st_size == sourceStat.st_size', SOURCE)
+        self.assertIn('renameat(', SOURCE)
+
+    def test_final_source_lock_prevents_stale_commit_manifest_last(self):
+        publish = body('static ICBResult ICBPublish(')
+        final_lock = publish.index('originalLock = ICBLock(original, NO)')
+        invalidate = publish.index('unlinkat(target, "bridge.plist", 0)')
+        self.assertLess(publish.index('ICBCopyMedia('), final_lock)
+        self.assertLess(final_lock, publish.index('ICBGenerationIs(generation)'))
+        self.assertLess(publish.index('ICBGenerationIs(generation)'), invalidate)
+        self.assertLess(invalidate, publish.index('ICBAtomicPlist(target, "settings.plist"'))
+        self.assertLess(publish.index('ICBAtomicPlist(target, "settings.plist"'), publish.index('ICBAtomicPlist(target, "bridge.plist"'))
+        self.assertNotRegex(publish[final_lock:], r'ICReadSettings\(|ICSelectedExpandedAsset\(|ICAssetPath\(')
+        manifest = publish.split('NSMutableDictionary *manifest =', 1)[1].split(';', 1)[0]
+        self.assertNotRegex(manifest, r'@"name"|sourcePath|originalPath|song|title')
+
+    def test_single_async_queue_bounded_coalescing_and_forced_ack(self):
+        self.assertIn('DISPATCH_QUEUE_SERIAL', SOURCE)
+        self.assertIn('dispatch_once(&once', SOURCE)
+        self.assertIn('ICBIsProcess(@"SpringBoard", @"com.apple.springboard")', SOURCE)
+        self.assertIn('timerWithTimeInterval:2.0', SOURCE)
+        self.assertIn('ICBRequest(NO, NO)', SOURCE)
+        self.assertIn('ICBRequest(YES, YES)', SOURCE)
+        self.assertIn('attempt < 2', SOURCE)
+        self.assertIn('if (acknowledge) ++ICBRequests', SOURCE)
+        self.assertIn('request != ICBAcknowledged', SOURCE)
+        self.assertIn('if (changed || acknowledgeNow)', SOURCE)
+        self.assertIn('result == ICBPublished', SOURCE)
+        self.assertNotIn('NSLog(', SOURCE)
+
+    def test_reader_brackets_shared_without_nested_flock(self):
+        reader = body('BOOL ICExpandedReadMirror(')
+        self.assertLess(reader.index('ICBReadEndpoint(root)'), reader.index('ICReadSettings()'))
+        self.assertGreater(reader.rindex('ICBReadEndpoint(root)'), reader.index('ICSelectedExpandedAsset()'))
+        self.assertIn('ICBLock(root, NO)', body('static NSDictionary *ICBReadEndpoint('))
+        self.assertIn('flock(fd, LOCK_EX | LOCK_NB)', body('static int ICBLock('))
+        self.assertIn('before[@"revision"] isEqual:after[@"revision"]', reader)
+        self.assertIn('chosen[@"id"] isEqualToString:expandedID', reader)
+        self.assertIn('if (NSThread.isMainThread', reader)
+        self.assertIn('*allSettings = nil', reader)
+        self.assertIn('*publishedAt = 0', reader)
+        self.assertIn('now >= stamp && now - stamp <= ICBLease', SOURCE)
+        self.assertIn('ICBLease = 6.0', SOURCE)
+
+    def test_strict_request_api_fixed_own_path_atomic_limits_and_notify(self):
+        self.assertRegex(HEADER, r'NSTimeInterval \* _Nullable publishedAt,\s*'
+                         r'NSString \* _Nullable \* _Nullable acknowledgedRequestID\);')
+        request = body('BOOL ICExpandedRequestMirror(')
+        for token in ('NSThread.isMainThread', 'ICBIsProcess(@"MediaRemoteUI", @"com.apple.mediaremoteui")',
+                      'requestID = ICBUUID(requestID)', 'ICBOpenOwnMirror(YES, NULL)',
+                      'ICBLock(root, YES)', 'isfinite(now)', 'now > 0',
+                      'ICBAtomicPlist(root, "bridge-request.plist"', '@"schema":@1',
+                      '@"requestID":requestID', '@"requestedAt":@(now)', 'ICBMaxRequestBytes',
+                      'return written && notify_post(ICBRequestName.UTF8String) == NOTIFY_STATUS_OK'):
+            self.assertIn(token, request)
+        self.assertLess(request.index('ICBLock(root, YES)'), request.index('ICBAtomicPlist('))
+        self.assertLess(request.index('ICBAtomicPlist('), request.index('ICBUnlock(lock)'))
+        self.assertLess(request.index('ICBUnlock(lock)'), request.index('notify_post('))
+        own = body('static int ICBOpenOwnMirror(')
+        for token in ('ICRootDirectory()', 'ICBAbsolute(', 'ICBValidateContainer(containerPath)',
+                      'ICBContainerMatches(container)', '"Library", NO, NO', '"Caches", NO, NO',
+                      'ICBMirrorName.fileSystemRepresentation, create, create'):
+            self.assertIn(token, own)
+        self.assertNotRegex(own + request, r'ICBFindContainer\(|ICBProxyContainer\(|ICBOpenDestination\(')
+        self.assertIn('ICBMaxRequestBytes = 4u * 1024u', SOURCE)
+        self.assertEqual(SOURCE.count('"bridge-request.plist"'), 2)
+        self.assertNotIn('bridge-request', body('static void ICBRelayStatus('))
+
+    def test_ack_binding_is_after_both_source_checks_under_target_lock(self):
+        publish = body('static ICBResult ICBPublish(')
+        target = publish.index('targetLock = ICBLock(target, YES)')
+        original = publish.index('originalLock = ICBLock(original, NO)')
+        read = publish.index('NSString *requestID = ICBReadRequest(target, previous)')
+        self.assertLess(target, publish.index('ICBCopyMedia('))
+        self.assertLess(target, original)
+        self.assertLess(original, publish.index('NSDictionary *currentSettings = ICBPlistAt(original'))
+        self.assertLess(publish.index('!currentSettings || !ICBGenerationIs(generation)'), read)
+        self.assertLess(publish.index('ICBStableMedia(sourceStat, checkStat)'), read)
+        self.assertLess(publish.index('if (!stable)'), read)
+        self.assertLess(read, publish.index('unlinkat(target, "bridge.plist", 0)'))
+        self.assertLess(read, publish.index('if (requestID) manifest[@"requestID"] = requestID'))
+        self.assertLess(read, publish.index('ICBUnlock(targetLock)'))
+        same = publish.split('BOOL same =', 1)[1].split(';', 1)[0]
+        self.assertNotIn('requestID', same)
+        self.assertIn('*changed = !same || !ICBSame(previous[@"requestID"], requestID)', publish)
+        request = body('static NSString *ICBReadRequest(')
+        for token in ('ICBPlistAt(mirror, "bridge-request.plist", ICBMaxRequestBytes)',
+                      'ICBUUID(request[@"requestID"])', 'request[@"schema"] isEqual:@1',
+                      'isKindOfClass:NSNumber.class', '!isfinite(stamp)', 'stamp <= 0',
+                      '!isfinite(now)', 'now < stamp', 'now - stamp <= ICBRequestMaxAge || retained',
+                      'requestID isEqual:ICBUUID(previous[@"requestID"])'):
+            self.assertIn(token, request)
+        self.assertIn('ICBRequestMaxAge = 60.0', SOURCE)
+
+    def test_reader_checks_ack_in_all_three_snapshots_and_clears_output(self):
+        reader = body('BOOL ICExpandedReadMirror(')
+        clear = reader.index('if (acknowledgedRequestID) *acknowledgedRequestID = nil')
+        self.assertLess(clear, reader.index('NSThread.isMainThread'))
+        self.assertIn('!ICBSame(before[@"requestID"], after[@"requestID"])', reader)
+        self.assertIn('ICBSame(last[@"requestID"], after[@"requestID"])', reader)
+        self.assertIn('[lastSettings isEqual:projected]', reader)
+        self.assertLess(reader.index('after = last'), reader.index('*acknowledgedRequestID = ICBUUID(after[@"requestID"])'))
+        self.assertLess(reader.index('if (!ICBFreshManifest(after))'), reader.index('*acknowledgedRequestID = ICBUUID('))
+        self.assertNotIn('requestID', body('static BOOL ICBFreshManifest('))
+        # Final lock is outside the selected-asset branch, also covering disabled snapshots.
+        self.assertLess(reader.index('} else if (chosen)'), reader.index('int lock = ICBLock(root, NO)'))
+
+    def test_locks_have_monotonic_deadline_and_do_not_consume_new_busy_request_serial(self):
+        lock = body('static int ICBLock(')
+        for token in ('flock(fd, LOCK_EX | LOCK_NB)', 'ICBMonotonic()',
+                      'now - start >= ICBLockTimeout', 'nanosleep(&interval, NULL)'):
+            self.assertIn(token, lock)
+        self.assertIn('clock_gettime(CLOCK_MONOTONIC', SOURCE)
+        self.assertIn('ICBLockTimeout = 0.25', SOURCE)
+        coalescer = body('static void ICBRequest(')
+        self.assertIn('request = ICBRequests', coalescer)
+        self.assertIn('ICBAcknowledged = request', coalescer)
+        self.assertNotIn('ICBAcknowledged = ICBRequests', coalescer)
+        self.assertLess(coalescer.index('if (result == ICBPublished)'),
+                        coalescer.index('ICBAcknowledged = request'))
+        self.assertIn('if (changed || acknowledgeNow)', coalescer)
+
+    def test_disabled_tick_skips_before_source_asset_and_destination_work(self):
+        publish = body('static ICBResult ICBPublish(')
+        skip = publish.index('if (![settings[@"expandedEnabled"] boolValue] && !forcePublication) return ICBSkipped')
+        self.assertLess(publish.index('ICReadSettings()'), skip)
+        for work in ('ICSelectedExpandedAsset()', 'ICRootDirectory()', 'ICBOpenDestination(activeRetry)',
+                     'ICBCopyMedia(', 'ICBAtomicPlist('):
+            self.assertLess(skip, publish.index(work))
+        coalescer = body('static void ICBRequest(')
+        self.assertIn('forcePublication = generation != ICBCompletedGeneration || acknowledgeNow', coalescer)
+        self.assertIn('activeRetry = acknowledgeNow && request != ICBRetriedRequest', coalescer)
+        self.assertIn('if (activeRetry) ICBRetriedRequest = request', coalescer)
+        self.assertLess(coalescer.index('if (result == ICBPublished)'),
+                        coalescer.index('ICBCompletedGeneration = generation'))
+        self.assertIn('ICBPublish(generation, forcePublication, activeRetry, &changed)', coalescer)
+
+    def test_container_failure_cooldown_precedes_proxy_and_bounded_fallback(self):
+        locate = body('static NSString *ICBFindContainer(')
+        self.assertLess(locate.index('ICBValidateContainer(cached)'), locate.index('ICBMonotonic()'))
+        guard = locate.index('if (cooling && (!activeRetry || retryUsed)) return nil')
+        self.assertLess(guard, locate.index('ICBProxyContainer()'))
+        self.assertLess(guard, locate.index('ICBOpenAbsolute(ICBApplicationRoot)'))
+        self.assertIn('retryUsed = cooling', locate)
+        self.assertIn('nextProbe = fmax(now, ICBMonotonic()) + ICBContainerCooldown', locate)
+        self.assertIn('if (found) { nextProbe = 0; retryUsed = NO; }', locate)
+        self.assertIn('ICBContainerCooldown = 10.0', SOURCE)
+
+    def test_prune_and_status_relay_cannot_walk_arbitrary_files(self):
+        prune = body('static void ICBPruneLibrary(')
+        self.assertIn('ICBUUID(', prune)
+        self.assertIn('ICBMaxContainers', prune)
+        self.assertIn('ICBKinds().allKeys', body('static void ICBPruneFiles('))
+        status = body('static void ICBRelayStatus(')
+        self.assertIn('"expanded-runtime-status.plist"', status)
+        self.assertIn('ICBMaxStatusBytes', status)
+        self.assertIn('ICBMaxStatusBytes = 16u * 1024u', SOURCE)
+        self.assertIn('ICBAtomicPlist(original, name, safe', status)
+        self.assertNotIn('ICBRelayStatus(', status)
+
+
+class AbstractBehavior(unittest.TestCase):
+    def setUp(self):
+        self.enabled = {'expandedEnabled': True, 'expandedSelectedID': A}
+        self.asset = {'id': A, 'filename': 'media.mp4', 'size': 97, 'name': 'Private display name'}
+
+    def test_default_disabled_never_inherits_compact(self):
+        config = project({'enabled': True, 'mode': 2, 'selectedID': B, 'speed': 4})
+        self.assertEqual(config, DEFAULTS)
+        model = PublicationModel()
+        self.assertEqual(model.publish({'enabled': True}, asset=self.asset), 'ok')
+        self.assertEqual(model.manifest['assetIdentity'], {})
+        self.assertEqual(set(model.manifest['configuration']), set(DEFAULTS))
+
+    def test_projection_normalizes_ranges_ids_and_nonfinite_values(self):
+        for key, (low, high) in RANGES.items():
+            for value, expected in ((-999, low), (999, high), (math.nan, DEFAULTS[key]),
+                                    (math.inf, DEFAULTS[key]), ('2', DEFAULTS[key])):
+                with self.subTest(key=key, value=value):
+                    self.assertEqual(project({key: value})[key], expected)
+        for value in ('../' + A, A.lower(), '', None, 17, 'not-a-uuid'):
+            self.assertEqual(project({'expandedSelectedID': value})['expandedSelectedID'], '')
+        self.assertEqual(project({'expandedSelectedID': A})['expandedSelectedID'], A)
+        self.assertNotIn('expandedUntrusted', project({'expandedUntrusted': 'secret'}))
+
+    def test_source_media_boundaries_and_hardlinks(self):
+        self.assertTrue(regular(1))
+        self.assertTrue(regular(MAX_MEDIA))
+        for size in (-1, 0, MAX_MEDIA + 1):
+            self.assertFalse(regular(size))
+        for kind in ('symlink', 'directory', 'fifo', 'socket'):
+            self.assertFalse(regular(100, kind=kind))
+        for links in (0, 2, 3):
+            self.assertFalse(regular(100, links=links))
+
+    def test_abstract_stream_buffer_never_exceeds_64k(self):
+        for size in (1, 65535, 65536, 65537, MAX_MEDIA):
+            remaining, total, maximum = size, 0, 0
+            while remaining:
+                amount = min(65536, remaining)
+                maximum = max(maximum, amount)
+                remaining -= amount
+                total += amount
+            self.assertEqual(total, size)
+            self.assertLessEqual(maximum, 65536)
+
+    def test_revision_stable_on_heartbeat_compact_edit_and_name_change(self):
+        model = PublicationModel()
+        model.publish(self.enabled, asset=self.asset)
+        revision = model.manifest['revision']
+        model.publish(dict(self.enabled, enabled=True, speed=3), asset=dict(self.asset, name='Renamed'))
+        self.assertEqual(model.manifest['revision'], revision)
+        self.assertEqual(model.notifications, 1)
+        self.assertNotIn('name', model.manifest['assetIdentity'])
+        self.assertNotIn('Private display name', repr(model.manifest))
+
+    def test_request_ack_posts_even_when_expanded_configuration_unchanged(self):
+        model = PublicationModel()
+        model.publish(self.enabled, asset=self.asset)
+        previous = copy.deepcopy(model.manifest)
+        self.assertTrue(model.write_request(B))
+        model.publish(self.enabled, asset=self.asset)
+        self.assertEqual(previous['revision'], model.manifest['revision'])
+        self.assertEqual(previous['configuration'], model.manifest['configuration'])
+        self.assertNotIn('requestID', previous)
+        self.assertEqual(model.manifest['requestID'], B)
+        self.assertEqual(model.notifications, 2)
+
+    def test_changed_config_asset_id_filename_size_replace_revision(self):
+        for config, asset in (
+            (dict(self.enabled, expandedOpacity=.5), self.asset),
+            (dict(self.enabled, expandedSelectedID=B), dict(self.asset, id=B)),
+            (self.enabled, dict(self.asset, filename='media.mov')),
+            (self.enabled, dict(self.asset, size=98)),
+            (dict(self.enabled, expandedEnabled=False), self.asset),
+        ):
+            with self.subTest(config=config, asset=asset):
+                model = PublicationModel()
+                model.publish(self.enabled, asset=self.asset)
+                revision = model.manifest['revision']
+                model.publish(config, asset=asset)
+                self.assertNotEqual(model.manifest['revision'], revision)
+
+    def test_source_changed_during_copy_cannot_commit_old_snapshot(self):
+        model = PublicationModel()
+        model.publish(self.enabled, asset=self.asset)
+        previous = copy.deepcopy(model.manifest)
+        newer = dict(self.enabled, expandedEnabled=False)
+        self.assertEqual(model.publish(self.enabled, current=newer, asset=self.asset), 'stale')
+        self.assertEqual(model.manifest, previous)
+        self.assertEqual(model.publish(newer), 'ok')
+        self.assertEqual(model.manifest['assetIdentity'], {})
+
+    def test_failed_commit_has_no_valid_old_manifest(self):
+        for stage in ('media', 'metadata', 'settings', 'manifest'):
+            model = PublicationModel()
+            model.publish(self.enabled, asset=self.asset)
+            self.assertEqual(model.publish(self.enabled, asset=self.asset, fail_at=stage), 'failed')
+            self.assertIsNone(model.manifest)
+
+    def test_lease_rejects_clock_future_expired_nan_and_infinity(self):
+        for stamp in (94, 94.0001, 99, 100):
+            self.assertTrue(fresh(stamp))
+        for stamp in (-1, 0, 93.9999, 100.0001, math.nan, math.inf, -math.inf, '99', None):
+            self.assertFalse(fresh(stamp))
+
+    def test_endpoint_revision_change_rejects_half_snapshot(self):
+        model = PublicationModel()
+        model.publish(self.enabled, asset=self.asset)
+        before = copy.deepcopy(model.manifest)
+        self.assertTrue(coherent(before, before, self.enabled, self.asset))
+        model.publish(dict(self.enabled, expandedSize=50), asset=self.asset)
+        self.assertFalse(coherent(before, model.manifest, self.enabled, self.asset))
+        self.assertFalse(coherent(before, None, self.enabled, self.asset))
+
+    def test_endpoint_same_revision_wrong_settings_or_identity_rejected(self):
+        model = PublicationModel()
+        model.publish(self.enabled, asset=self.asset)
+        before = model.manifest
+        after = copy.deepcopy(before)
+        after['configuration']['expandedSpeed'] = 4
+        self.assertFalse(coherent(before, after, self.enabled, self.asset))
+        after = copy.deepcopy(before)
+        after['assetIdentity']['size'] += 1
+        self.assertFalse(coherent(before, after, self.enabled, self.asset))
+        self.assertFalse(coherent(before, before, dict(self.enabled, enabled=True), self.asset))
+        self.assertFalse(coherent(before, before, dict(self.enabled, selectedID=B), self.asset))
+        self.assertFalse(coherent(before, before, self.enabled, dict(self.asset, id=B)))
+        self.assertFalse(coherent(before, before, self.enabled, None))
+
+    def test_disabled_or_missing_selection_never_falls_back_to_compact(self):
+        for settings in ({}, {'expandedEnabled': False, 'expandedSelectedID': A},
+                         {'expandedEnabled': True, 'expandedSelectedID': ''}):
+            model = PublicationModel()
+            model.publish(settings)
+            before = model.manifest
+            self.assertTrue(coherent(before, before, settings))
+            self.assertFalse(coherent(before, before, settings, dict(self.asset, id=B)))
+
+    def test_heartbeat_does_not_invalidate_inflight_copy(self):
+        model = CoalescerModel()
+        capture = model.capture()
+        for _ in range(1000):
+            model.request()
+        self.assertEqual(model.generation, capture[0])
+        self.assertTrue(model.pending)
+        self.assertFalse(model.complete(capture, True))
+
+    def test_busy_multiple_requests_are_coalesced_not_lost(self):
+        model = CoalescerModel()
+        capture = model.capture()
+        for _ in range(1000):
+            model.request(invalidates=True, acknowledge=True)
+        self.assertFalse(model.complete(capture, True))
+        self.assertTrue(model.pending)
+        follow_up = model.capture()
+        self.assertTrue(model.complete(follow_up, True))
+        self.assertEqual(model.requests, model.acknowledged)
+        self.assertFalse(model.complete(model.capture(), True))
+
+    def test_request_arriving_after_capture_survives_failed_export(self):
+        model = CoalescerModel()
+        model.request(invalidates=True, acknowledge=True)
+        first = model.capture()
+        model.request(invalidates=True, acknowledge=True)
+        self.assertFalse(model.complete(first, False))
+        self.assertEqual(model.acknowledged, 0)
+        self.assertTrue(model.complete(model.capture(), True))
+        self.assertEqual(model.acknowledged, 2)
+
+    def test_container_probe_budget_counts_entries_not_only_valid_uuids(self):
+        entries = ['not-a-uuid'] * 2048 + [A]
+        probed = [value for value in entries[:2048] if canonical(value)]
+        self.assertEqual(probed, [])
+        entries[2047] = A
+        self.assertEqual([value for value in entries[:2048] if canonical(value)], [A])
+        self.assertEqual('com.apple.MediaRemoteUI'.casefold(), 'com.apple.mediaremoteui'.casefold())
+
+
+class RequestAckBehavior(unittest.TestCase):
+    def setUp(self):
+        self.enabled = {'expandedEnabled': True, 'expandedSelectedID': A}
+        self.disabled = dict(self.enabled, expandedEnabled=False)
+        self.asset = {'id': A, 'filename': 'media.mp4', 'size': 97}
+
+    def published(self, token=A, settings=None):
+        model = PublicationModel()
+        model.write_request(token)
+        model.publish(self.enabled if settings is None else settings, asset=self.asset)
+        return model
+
+    def test_delayed_old_changed_does_not_release_invalidated_enabled_lease(self):
+        publisher = self.published()
+        old = copy.deepcopy(publisher.manifest)
+        caller = ConsumerModel()
+        self.assertTrue(caller.complete(caller.begin_read(), old))
+        self.assertTrue(caller.active)
+        caller.invalidate(B)
+        self.assertFalse(caller.active)
+        caller.request_confirmed = publisher.write_request(B)
+        # Delayed Darwin notification yields old enabled mirror still inside 6 s.
+        self.assertTrue(fresh(old['publishedAt']))
+        self.assertFalse(caller.complete(caller.begin_read(), old))
+        self.assertFalse(caller.active)
+        publisher.publish(self.disabled)
+        self.assertEqual(publisher.manifest['requestID'], B)
+        self.assertTrue(caller.complete(caller.begin_read(), publisher.manifest))
+        self.assertFalse(caller.active)
+
+    def test_old_read_completion_cannot_cross_request_generation(self):
+        publisher = self.published()
+        caller = ConsumerModel()
+        old_read = caller.begin_read()
+        old_manifest = copy.deepcopy(publisher.manifest)
+        caller.invalidate(B)
+        caller.request_confirmed = publisher.write_request(B)
+        publisher.publish(self.enabled, asset=self.asset)
+        self.assertFalse(caller.complete(old_read, publisher.manifest))
+        self.assertFalse(caller.active)  # Even a matching new ack cannot rescue an old read generation.
+        self.assertTrue(caller.complete(caller.begin_read(), publisher.manifest))
+        self.assertTrue(caller.active)
+        self.assertFalse(caller.complete(old_read, old_manifest))
+        self.assertTrue(caller.active)  # Discard, do not mutate a newer completed generation.
+        self.assertFalse(caller.complete(caller.begin_read(), old_manifest))
+        self.assertFalse(caller.active)  # Old ack never reopens the gate, even on identical revision.
+
+    def test_request_before_capture_acknowledges_current_source(self):
+        transport = LockedTransportModel(self.disabled)
+        self.assertTrue(transport.request(B))
+        transport.capture()
+        transport.lock_target()
+        self.assertTrue(transport.verify())
+        self.assertEqual(transport.bound, B)
+        self.assertEqual(transport.finish(), 'ok')
+        self.assertEqual(transport.publisher.manifest['requestID'], B)
+        self.assertFalse(transport.publisher.manifest['configuration']['expandedEnabled'])
+
+    def test_request_between_capture_and_target_lock_cannot_ack_stale_source(self):
+        transport = LockedTransportModel(self.enabled)
+        transport.publisher = self.published()
+        old = copy.deepcopy(transport.publisher.manifest)
+        transport.capture()
+        transport.source = self.disabled
+        self.assertTrue(transport.request(B))
+        transport.lock_target()
+        self.assertFalse(transport.verify())
+        self.assertIsNone(transport.bound)
+        self.assertEqual(transport.finish(), 'stale')
+        self.assertEqual(transport.publisher.manifest, old)
+        self.assertNotEqual(transport.publisher.manifest.get('requestID'), B)
+
+    def test_request_during_copy_waits_for_lock_then_fresh_follow_up(self):
+        transport = LockedTransportModel(self.enabled)
+        transport.publisher = self.published()
+        transport.capture()
+        transport.lock_target()  # This lock is held throughout streaming copy.
+        transport.source = self.disabled
+        self.assertEqual(transport.request(B), 'waiting')
+        self.assertEqual(transport.publisher.request_file['requestID'], A)
+        self.assertFalse(transport.verify())
+        self.assertEqual(transport.finish(), 'stale')
+        self.assertEqual(transport.publisher.request_file['requestID'], B)
+        self.assertEqual(transport.publisher.manifest['requestID'], A)
+        transport.capture()
+        transport.lock_target()
+        self.assertTrue(transport.verify())
+        self.assertEqual(transport.bound, B)
+        self.assertEqual(transport.finish(), 'ok')
+        self.assertEqual(transport.publisher.manifest['requestID'], B)
+        self.assertFalse(transport.publisher.manifest['configuration']['expandedEnabled'])
+
+    def test_request_after_source_verification_cannot_slip_into_that_commit(self):
+        transport = LockedTransportModel(self.enabled)
+        transport.publisher = self.published()
+        old_revision = transport.publisher.manifest['revision']
+        transport.capture()
+        transport.lock_target()
+        self.assertTrue(transport.verify())
+        self.assertEqual(transport.bound, A)
+        self.assertEqual(transport.request(B), 'waiting')
+        self.assertEqual(transport.finish(asset=self.asset), 'ok')
+        self.assertEqual(transport.publisher.manifest['requestID'], A)
+        self.assertEqual(transport.publisher.request_file['requestID'], B)
+        transport.capture()
+        transport.lock_target()
+        self.assertTrue(transport.verify())
+        self.assertEqual(transport.finish(asset=self.asset), 'ok')
+        self.assertEqual(transport.publisher.manifest['requestID'], B)
+        self.assertEqual(transport.publisher.manifest['revision'], old_revision)
+
+    def test_request_after_commit_requires_another_verified_publication(self):
+        publisher = self.published()
+        revision, notifications = publisher.manifest['revision'], publisher.notifications
+        self.assertTrue(publisher.write_request(B))
+        self.assertEqual(publisher.manifest['requestID'], A)
+        publisher.publish(self.enabled, asset=self.asset)
+        self.assertEqual(publisher.manifest['requestID'], B)
+        self.assertEqual(publisher.manifest['revision'], revision)
+        self.assertEqual(publisher.notifications, notifications + 1)
+
+    def test_compact_only_same_revision_new_ack_posts_without_request_notification(self):
+        publisher = self.published()
+        revision = publisher.manifest['revision']
+        notifications = publisher.notifications
+        publisher.write_request(B)
+        # Simulate notify coalescing/loss: a plain heartbeat sees the fixed file.
+        publisher.publish(dict(self.enabled, enabled=True, selectedID=B, speed=4), asset=self.asset)
+        self.assertEqual(publisher.manifest['revision'], revision)
+        self.assertEqual(publisher.manifest['requestID'], B)
+        self.assertEqual(publisher.notifications, notifications + 1)
+        self.assertEqual(set(publisher.manifest['configuration']), set(DEFAULTS))
+
+
+    def test_heartbeat_retains_ack_only_for_current_valid_fixed_request(self):
+        publisher = self.published()
+        revision = publisher.manifest['revision']
+        publisher.publish(self.enabled, asset=self.asset, now=1000)
+        self.assertEqual(publisher.manifest['requestID'], A)  # Existing ack survives request age >60 s.
+        self.assertEqual(publisher.manifest['revision'], revision)
+        publisher.request_file = {'schema': 1, 'requestID': B, 'requestedAt': 100}
+        publisher.publish(self.enabled, asset=self.asset, now=1001)
+        self.assertNotIn('requestID', publisher.manifest)  # No fallback to old A for current expired B.
+        publisher.write_request(B, now=1001)
+        publisher.publish(self.enabled, asset=self.asset, now=1001)
+        self.assertEqual(publisher.manifest['requestID'], B)
+        publisher.request_file = None
+        publisher.publish(self.enabled, asset=self.asset, now=1002)
+        self.assertNotIn('requestID', publisher.manifest)
+
+    def test_request_schema_uuid_timestamp_validation_and_new_ack_age_limit(self):
+        valid = {'schema': 1, 'requestID': A, 'requestedAt': 100}
+        self.assertEqual(request_ack(valid), A)
+        self.assertEqual(request_ack(dict(valid, requestedAt=40)), A)
+        for bad in (None, [], {}, dict(valid, schema=2), dict(valid, requestID=A.lower()),
+                    dict(valid, requestID='../' + A), dict(valid, requestID=1),
+                    dict(valid, requestedAt=0), dict(valid, requestedAt=-1),
+                    dict(valid, requestedAt=39.9999), dict(valid, requestedAt=100.0001),
+                    dict(valid, requestedAt=math.nan), dict(valid, requestedAt=math.inf),
+                    dict(valid, requestedAt=-math.inf), dict(valid, requestedAt='100')):
+            with self.subTest(request=bad):
+                self.assertIsNone(request_ack(bad))
+        previous = self.published().manifest
+        for stamp in (0, -1, 100.0001, math.nan, math.inf):
+            self.assertIsNone(request_ack(dict(valid, requestedAt=stamp), previous))
+        self.assertIsNone(request_ack(valid, now=math.nan))
+        for token in (A.lower(), '../' + A, '', None, 7):
+            self.assertFalse(PublicationModel().write_request(token))
+
+    def test_ack_only_commit_rejected_between_before_after_or_final_snapshot(self):
+        for settings, asset in ((self.enabled, self.asset), (self.disabled, None)):
+            with self.subTest(enabled=settings['expandedEnabled']):
+                publisher = self.published(settings=settings)
+                before = copy.deepcopy(publisher.manifest)
+                publisher.write_request(B)
+                publisher.publish(settings, asset=asset)
+                after = publisher.manifest
+                self.assertEqual(before['revision'], after['revision'])
+                self.assertFalse(coherent(before, after, settings, asset))
+                self.assertFalse(coherent(before, before, settings, asset, last=after))
+                self.assertTrue(coherent(after, after, settings, asset, last=after))
+                absent = copy.deepcopy(before)
+                absent.pop('requestID')
+                self.assertFalse(coherent(absent, before, settings, asset))
+
+    def test_missing_or_invalid_ack_is_diagnostic_only_not_gate_release(self):
+        for token in (None, '', A.lower(), '../' + A, 17, {'requestID': A}):
+            publisher = self.published()
+            manifest = publisher.manifest
+            if token is None:
+                manifest.pop('requestID')
+            else:
+                manifest['requestID'] = token
+            self.assertTrue(coherent(manifest, manifest, self.enabled, self.asset))
+            self.assertFalse(canonical(manifest.get('requestID')))
+            caller = ConsumerModel()
+            self.assertTrue(caller.complete(caller.begin_read(), manifest))
+            caller.invalidate(B)
+            caller.request_confirmed = True
+            self.assertFalse(caller.complete(caller.begin_read(), manifest))
+            self.assertFalse(caller.active)
+
+    def test_lock_timeout_keeps_old_live_lease_closed_and_request_serial_unconsumed(self):
+        transport = LockedTransportModel(self.enabled)
+        transport.publisher = self.published()
+        old = copy.deepcopy(transport.publisher.manifest)
+        caller = ConsumerModel()
+        caller.invalidate(B)
+        transport.capture()
+        transport.lock_target()
+        self.assertEqual(transport.request(B), 'waiting')
+        caller.request_confirmed = transport.timeout(B)
+        self.assertFalse(caller.request_confirmed)
+        self.assertEqual(transport.publisher.request_file['requestID'], A)
+        self.assertTrue(fresh(old['publishedAt']))
+        self.assertFalse(caller.complete(caller.begin_read(), old))
+        self.assertFalse(caller.complete(caller.begin_read(), old, lock_ok=False))
+        self.assertFalse(caller.active)
+        coalescer = CoalescerModel()
+        coalescer.request(invalidates=True, acknowledge=True)
+        self.assertFalse(coalescer.complete(coalescer.capture(), False))
+        self.assertEqual(coalescer.acknowledged, 0)
+        self.assertEqual(coalescer.requests, 1)
+        self.assertTrue(coalescer.complete(coalescer.capture(), True))
+
+    def test_matching_ack_cannot_override_expired_lease_or_failed_request(self):
+        publisher = self.published(B)
+        caller = ConsumerModel()
+        caller.invalidate(B)
+        self.assertFalse(caller.complete(caller.begin_read(), publisher.manifest))
+        caller.request_confirmed = True
+        self.assertFalse(caller.complete(caller.begin_read(), publisher.manifest, now=106.0001))
+        self.assertFalse(caller.active)
+        self.assertFalse(coherent(publisher.manifest, publisher.manifest, self.enabled,
+                                 self.asset, now=106.0001))
+
+    def test_unreadable_source_settings_cannot_fabricate_default_off_ack(self):
+        publisher = self.published(settings=self.disabled)
+        old = copy.deepcopy(publisher.manifest)
+        publisher.write_request(B)
+        self.assertEqual(publisher.publish({}, source_available=False), 'failed')
+        self.assertEqual(publisher.manifest, old)
+        self.assertNotEqual(publisher.manifest.get('requestID'), B)
+
+    def test_first_save_absence_is_only_enoent_under_source_lock(self):
+        publish = body('static ICBResult ICBPublish(')
+        source_lock = publish.index('originalLock = ICBLock(original, NO)')
+        read = publish.index('NSDictionary *currentSettings = ICBPlistAt(original')
+        check = publish.index('fstatat(original, "settings.plist", &entry, AT_SYMLINK_NOFOLLOW)')
+        defaults = publish.index('currentSettings = @{};')
+        verify = publish.index('!currentSettings || !ICBGenerationIs(generation)')
+        ack = publish.index('NSString *requestID = ICBReadRequest(target, previous)')
+        self.assertEqual([source_lock, read, check, defaults, verify, ack],
+                         sorted([source_lock, read, check, defaults, verify, ack]))
+        self.assertIn('< 0 && errno == ENOENT)', publish[check:defaults])
+        self.assertEqual(publish.count('currentSettings = @{};'), 1)
+
+    def test_first_install_without_file_gets_one_off_ack_then_quiet_ticks(self):
+        model = IdlePublisherModel()
+        model.event(request=True)
+        model.publisher.write_request(A)
+        # Exact ENOENT maps to Shared's default OFF; no invented enabled sample.
+        self.assertEqual(model.tick({}), 'ok')
+        self.assertEqual(model.publisher.manifest['requestID'], A)
+        self.assertEqual(model.publisher.manifest['configuration'], DEFAULTS)
+        for _ in range(30):
+            self.assertEqual(model.tick({}), 'skipped')
+        self.assertEqual(model.publications, 1)
+        self.assertEqual(model.target_visits, 1)
+
+    def test_nonabsence_source_errors_never_become_defaults(self):
+        for state in ('corrupt', 'symlink', 'permission', 'directory', 'short-read', 'io-error'):
+            with self.subTest(state=state):
+                publisher = self.published(settings=self.disabled)
+                publisher.write_request(B)
+                old = copy.deepcopy(publisher.manifest)
+                self.assertEqual(publisher.publish({}, source_available=False), 'failed')
+                self.assertEqual(publisher.manifest, old)
+                self.assertNotEqual(publisher.manifest.get('requestID'), B)
+
+    def test_busy_late_request_after_final_verification_not_consumed_by_old_success(self):
+        coalescer = CoalescerModel()
+        coalescer.request(invalidates=True, acknowledge=True)
+        old = coalescer.capture()
+        for _ in range(1000):
+            coalescer.request(invalidates=True, acknowledge=True)
+        self.assertTrue(coalescer.complete(old, True, already_verified=True))
+        self.assertEqual(coalescer.acknowledged, 1)  # NOT the current 1001.
+        self.assertEqual(coalescer.requests, 1001)
+        self.assertTrue(coalescer.pending)
+        follow_up = coalescer.capture()
+        self.assertTrue(coalescer.complete(follow_up, True))
+        self.assertEqual(coalescer.acknowledged, 1001)
+
+
+class IdleAndCooldownBehavior(unittest.TestCase):
+    def test_default_disabled_timer_only_reads_source(self):
+        model = IdlePublisherModel()
+        for _ in range(1000):
+            self.assertEqual(model.tick({'enabled': True, 'selectedID': A}), 'skipped')
+        self.assertEqual(model.source_reads, 1000)
+        self.assertEqual(model.target_visits, 0)
+        self.assertEqual(model.publications, 0)
+
+    def test_startup_or_settings_off_publishes_once_then_disabled_ticks_skip(self):
+        for request in (False, True):
+            with self.subTest(request=request):
+                model = IdlePublisherModel()
+                model.event(request=request)
+                self.assertEqual(model.tick({}), 'ok')
+                self.assertEqual(model.publications, 1)
+                self.assertEqual(model.tick({}), 'skipped')
+                self.assertEqual(model.target_visits, 1)
+                model.event()
+                self.assertEqual(model.tick({'expandedEnabled': False}), 'ok')
+                self.assertEqual(model.publications, 2)
+                self.assertEqual(model.tick({}), 'skipped')
+
+    def test_disabled_new_request_acks_same_revision_and_failed_off_retry_remains_pending(self):
+        model = IdlePublisherModel()
+        model.event(request=True)
+        model.publisher.write_request(A)
+        self.assertEqual(model.tick({}), 'ok')
+        revision = model.publisher.manifest['revision']
+        model.event(request=True)
+        model.publisher.write_request(B)
+        self.assertEqual(model.tick({}, success=False), 'failed')
+        self.assertNotEqual(model.completed, model.generation)
+        self.assertNotEqual(model.requests, model.acknowledged)
+        self.assertEqual(model.tick({}), 'ok')
+        self.assertEqual(model.publisher.manifest['revision'], revision)
+        self.assertEqual(model.publisher.manifest['requestID'], B)
+        self.assertEqual(model.tick({}), 'skipped')
+
+    def test_enabled_heartbeat_continues_until_off_event_is_published(self):
+        model = IdlePublisherModel()
+        enabled = {'expandedEnabled': True}
+        for _ in range(20):
+            self.assertEqual(model.tick(enabled), 'ok')
+        self.assertEqual(model.publications, 20)
+        model.event()
+        self.assertEqual(model.tick({}), 'ok')
+        self.assertFalse(model.publisher.manifest['configuration']['expandedEnabled'])
+        self.assertEqual(model.tick({}), 'skipped')
+        self.assertEqual(model.publications, 21)
+
+    def test_failed_locator_cools_at_least_ten_seconds_after_probe_finishes(self):
+        locator = LocatorCooldownModel()
+        self.assertFalse(locator.locate(0, probe_duration=3))
+        self.assertEqual(locator.next_probe, 13)
+        for now in (2, 4, 6, 8, 10, 12.9999):
+            self.assertFalse(locator.locate(now))
+        self.assertEqual(locator.probes, 1)
+        self.assertFalse(locator.locate(13))
+        self.assertEqual(locator.probes, 2)
+        self.assertEqual(locator.next_probe, 23)
+
+    def test_request_has_one_override_but_busy_coalescing_cannot_make_retry_loop(self):
+        locator = LocatorCooldownModel()
+        self.assertFalse(locator.locate(0))
+        self.assertFalse(locator.locate(2, request=True))
+        self.assertEqual(locator.probes, 2)
+        self.assertEqual(locator.next_probe, 12)
+        for index in range(1000):
+            self.assertFalse(locator.locate(2 + index / 1000, request=True))
+        self.assertEqual(locator.probes, 2)
+        self.assertFalse(locator.locate(11.9999, request=True))
+        self.assertFalse(locator.locate(12))
+        self.assertEqual(locator.probes, 3)
+        self.assertFalse(locator.locate(13, request=True))
+        self.assertEqual(locator.probes, 4)  # New failure window gets only one override.
+
+    def test_successful_locator_cache_is_validated_without_repeating_full_probes(self):
+        locator = LocatorCooldownModel()
+        self.assertTrue(locator.locate(0, success=True))
+        for now in range(2, 100, 2):
+            self.assertTrue(locator.locate(now))
+        self.assertEqual(locator.probes, 1)
+        self.assertEqual(locator.validations, 49)
+        self.assertFalse(locator.locate(100, cached_valid=False))
+        self.assertEqual(locator.probes, 2)
+        self.assertFalse(locator.locate(102))
+        self.assertEqual(locator.probes, 2)
+        self.assertTrue(locator.locate(103, request=True, success=True))
+        self.assertTrue(locator.cached)
+        self.assertEqual(locator.next_probe, 0)
+        self.assertFalse(locator.retry_used)
+
+
+if __name__ == '__main__':
+    print('STATIC SOURCE CONTRACTS + INDEPENDENT ABSTRACT PYTHON MODELS ONLY; '
+          'NOT Objective-C execution, device, sandbox, or IPC tests.', flush=True)
+    unittest.main(verbosity=2)

@@ -25,12 +25,20 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSString * const ICSettingsNotification;
 FOUNDATION_EXPORT NSString * const ICSettingsPath;
 
+/* MediaRemoteUI only: call once on the main queue before ANY shared-store
+ * operation. Failure leaves the root unchanged; no caller-supplied path. */
+FOUNDATION_EXPORT BOOL ICUseExpandedRemoteStore(void);
 FOUNDATION_EXPORT NSString *ICRootDirectory(void);
 FOUNDATION_EXPORT NSDictionary *ICReadSettings(void);
+/* Pure normalized expanded-only projection for runtime and preview. Does not
+ * inherit compact settings or enable either presentation. */
+FOUNDATION_EXPORT NSDictionary *ICExpandedDisplaySettings(NSDictionary *settings);
 /* Partial updates are merged with current settings and normalized. */
 FOUNDATION_EXPORT BOOL ICWriteSettings(NSDictionary *settings, NSError * _Nullable * _Nullable error);
 FOUNDATION_EXPORT NSArray<NSDictionary *> *ICReadLibrary(void);
 FOUNDATION_EXPORT NSDictionary * _Nullable ICSelectedAsset(void);
+/* Shares the media store/validation, never the compact selection. */
+FOUNDATION_EXPORT NSDictionary * _Nullable ICSelectedExpandedAsset(void);
 /* Only a canonical UUID and the library's own manifest determine these paths. */
 FOUNDATION_EXPORT NSString * _Nullable ICAssetPath(NSDictionary *asset);
 FOUNDATION_EXPORT UIImage * _Nullable ICAssetThumbnail(NSDictionary *asset);

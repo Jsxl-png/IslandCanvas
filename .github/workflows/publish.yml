@@ -41,7 +41,7 @@ jobs:
           for scheme in rootless roothide; do
             mapfile -t packages < <(find "dist/IslandCanvas-$scheme" -type f -name '*.deb')
             test "${#packages[@]}" -eq 1
-            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.6-$scheme.deb"
+            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.7-$scheme.deb"
             dpkg-deb --info "${packages[0]}"
           done
           (cd release && sha256sum *.deb > SHA256SUMS.txt)
@@ -49,7 +49,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh release create v0.1.0-beta.6 release/* --repo "$REPOSITORY" \
+          gh release create v0.1.0-beta.7 release/* --repo "$REPOSITORY" \
             --target "$BUILD_SHA" --prerelease \
-            --title '鹏的灵动岛跳舞 0.1.0 beta 6 — Pgg · Playback continuity experiment' \
-            --notes "Renamed to 鹏的灵动岛跳舞 by Pgg; Preferences and package-store metadata use the same original icon. Attempts to reduce beta 5 waveform flashes by revalidating ordinary Info and explicit-positive Playing events without immediately unloading the existing output. Existing-output continuity is capped at 0.75 seconds from the first unverified event and the original seven-second sample age; repeated events do not extend it. This intentionally permits a short unknown-media window, including an audio-to-video change in the same player: it does NOT guarantee zero video overlap. Negative/unknown Playing, application changes, lock and interruption revoke immediately. A ten-second detached, paused native decoder cache only retains resources; it does not grant display eligibility. Adds revision/epoch/pending-probe isolation, owner-destruction cleanup and bounded post-settle diagnostics. Built from $BUILD_SHA in run $RUN_ID. Rootless and RootHide only; iOS/iPadOS 15.0–17.0 is a target, not device certification. Device-untested beta 6: neither flicker-free output nor six-player compatibility is certified. Install only the package matching your bootstrap."
+            --title '鹏的灵动岛跳舞 0.1.0 beta 7 — Pgg · Independent expanded settings' \
+            --notes "Adds an independently configured expanded music-island experiment, off by default, with separate selection, speed, size, offsets, opacity, fit and image rotation. Compact beta 6 runtime behavior is unchanged (diagnostic version only); original compact settings and selection remain independent. Preferences icons are now 29pt with 1x/2x/3x assets; the unchanged original 512px store art is retained. Expanded output runs only in MediaRemoteUI with exact typed music activity/waveform accessors, verified expanded/on-screen semantics, fresh audio and ready media; unavailable selectors, unsafe geometry or bridge failure leave native content untouched. The private iOS 16.3 semantic getters and live waveform branch have NOT been confirmed on a device, and neither sandbox/IPC loading nor six-player compatibility is certified. Expanded settings/media are mirrored to a fixed private cache using bounded copies, request/ack UUIDs and a six-second lease. Metadata revalidation retains the bounded 0.75-second unknown-media window; no zero-video-overlap claim. Built from $BUILD_SHA in run $RUN_ID. Rootless and RootHide only; choose the package matching your bootstrap. Device-untested prerelease, not a verified fix for beta 6 flicker or universal expanded support."

@@ -66,14 +66,17 @@
 - (void)updateValue {
     NSString *key = [self.specifier propertyForKey:@"key"];
     float v = self.slider.value;
-    if ([key isEqualToString:@"speed"]) self.valueLabel.text = [NSString stringWithFormat:@"%.2f×", v];
-    else if ([key isEqualToString:@"opacity"]) self.valueLabel.text = [NSString stringWithFormat:@"%.0f%%", v * 100];
+    if ([key isEqualToString:@"speed"] || [key isEqualToString:@"expandedSpeed"]) self.valueLabel.text = [NSString stringWithFormat:@"%.2f×", v];
+    else if ([key isEqualToString:@"opacity"] || [key isEqualToString:@"expandedOpacity"]) self.valueLabel.text = [NSString stringWithFormat:@"%.0f%%", v * 100];
+    else if ([key isEqualToString:@"expandedRotationDuration"]) self.valueLabel.text = [NSString stringWithFormat:@"%.0f 秒", v];
     else self.valueLabel.text = [NSString stringWithFormat:@"%.0f 点", v];
     self.slider.accessibilityValue = self.valueLabel.text;
 }
 - (void)changed:(UISlider *)slider {
     NSString *key = [self.specifier propertyForKey:@"key"];
-    double step = [key isEqualToString:@"speed"] ? 0.05 : ([key isEqualToString:@"opacity"] ? 0.01 : 1.0);
+    BOOL speed = [key isEqualToString:@"speed"] || [key isEqualToString:@"expandedSpeed"];
+    BOOL opacity = [key isEqualToString:@"opacity"] || [key isEqualToString:@"expandedOpacity"];
+    double step = speed ? 0.05 : (opacity ? 0.01 : 1.0);
     slider.value = round(slider.value / step) * step;
     [self updateValue];
     // VoiceOver/keyboard changes do not deliver a touch-up event.
@@ -193,7 +196,7 @@
         @"music-identity-unverified":@"宿主缺少足够的音乐身份或结构证据",
         @"no-native-match":@"原生几何匹配未通过", @"exception":@"运行时遇到异常，已保留系统界面"
     };
-    NSString *message = @"没有运行状态文件。此页面来自 beta 6，但还不能确认 SpringBoard 已加载 beta 6。请按越狱工具正常方式注销后重试。";
+    NSString *message = @"没有运行状态文件。此页面来自 beta 7，但还不能确认 SpringBoard 已加载 beta 7。请按越狱工具正常方式注销后重试。";
     if (status) {
         id stamp = status[@"timestamp"];
         NSDate *date = [stamp isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[stamp doubleValue]] : nil;
@@ -237,7 +240,7 @@
         if (details.length > 2200) break;
     }
     if (details.length) message = [message stringByAppendingString:details];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"鹏的灵动岛跳舞 beta 6 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"鹏的灵动岛跳舞 beta 7 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
     if (status) [alert addAction:[UIAlertAction actionWithTitle:@"复制完整诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         NSData *json = [NSJSONSerialization dataWithJSONObject:status options:NSJSONWritingPrettyPrinted error:NULL];
         NSString *text = json.length <= 32768 ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
@@ -247,6 +250,8 @@
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)openLibrary {
-    [self.navigationController pushViewController:[[ICLibraryController alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
+    ICLibraryController *library = [[ICLibraryController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    library.expandedSelection = NO;
+    [self.navigationController pushViewController:library animated:YES];
 }
 @end

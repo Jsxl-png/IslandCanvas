@@ -10,7 +10,7 @@ endif
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = IslandCanvas
-IslandCanvas_FILES = src/Tweak.m Shared/ICShared.m
+IslandCanvas_FILES = src/Tweak.m src/ICExpandedRuntime.m src/ICExpandedBridge.m Shared/ICShared.m
 IslandCanvas_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-nullability-completeness
 IslandCanvas_FRAMEWORKS = UIKit Foundation AVFoundation CoreMedia CoreGraphics ImageIO QuartzCore
 

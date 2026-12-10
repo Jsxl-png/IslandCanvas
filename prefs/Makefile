@@ -5,7 +5,7 @@ THEOS_PACKAGE_SCHEME ?= rootless
 include $(THEOS)/makefiles/common.mk
 
 BUNDLE_NAME = IslandCanvasPrefs
-IslandCanvasPrefs_FILES = ICRootListController.m ICLibraryController.m ../Shared/ICShared.m
+IslandCanvasPrefs_FILES = ICRootListController.m ICExpandedListController.m ICLibraryController.m ../Shared/ICShared.m
 IslandCanvasPrefs_INSTALL_PATH = /Library/PreferenceBundles
 IslandCanvasPrefs_FRAMEWORKS = UIKit Foundation PhotosUI UniformTypeIdentifiers AVFoundation CoreMedia CoreGraphics ImageIO QuartzCore
 IslandCanvasPrefs_PRIVATE_FRAMEWORKS = Preferences

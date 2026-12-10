@@ -1,0 +1,718 @@
+/* SPDX-License-Identifier: MIT
+ * Independently authored expanded music-island integration.
+ * This component runs only in MediaRemoteUI. It never widens SAUI compact
+ * matching, hides a whole remote canvas, or alters artwork/transport controls.
+ */
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
+#import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <dispatch/dispatch.h>
+#import <notify.h>
+#import <dlfcn.h>
+#import <math.h>
+#import <sys/stat.h>
+#import "../Shared/ICShared.h"
+#import "ICExpandedBridge.h"
+#import "ICExpandedGeometry.h"
+
+static Class ICXRootClass, ICXWaveClass, ICXControllerClass;
+static IMP ICXOriginalRootLayout, ICXOriginalRootMove, ICXOriginalWaveLayout;
+static NSDictionary *ICXSettings, *ICXAsset;
+static NSString *ICXRevision, *ICXRequestedID;
+static NSTimeInterval ICXPublishedAt;
+static dispatch_queue_t ICXStoreQueue;
+static NSHashTable *ICXStates;
+static NSMutableArray *ICXObservers;
+static int ICXLockToken = -1;
+static BOOL ICXLocked = YES, ICXRefreshing, ICXQueued, ICXLoading, ICXAwaitingBridge;
+static NSUInteger ICXReadGeneration, ICXLayoutDepth, ICXLayoutEpoch;
+static CFTimeInterval ICXRetryAfter, ICXLastBridgeRequest;
+static NSString *ICXReason = @"startup", *ICXMatchReason = @"no-expanded-host";
+static void ICXRefresh(void);
+static void ICXQueueRefresh(void);
+static void ICXPoll(BOOL force);
+static void ICXReadStore(void);
+static void ICXScan(void);
+static BOOL ICXBridgeFresh(void) {
+    NSTimeInterval age = NSDate.date.timeIntervalSince1970 - ICXPublishedAt;
+    return !ICXAwaitingBridge && ICXPublishedAt > 0 && isfinite(age) && age >= 0 && age <= 6;
+}
+static BOOL ICXFinite(CGRect r) {
+    return isfinite(r.origin.x) && isfinite(r.origin.y) &&
+        isfinite(r.size.width) && isfinite(r.size.height) && r.size.width > 0 && r.size.height > 0;
+}
+static BOOL ICXObjectGetter(id object, NSString *name, id *output) {
+    SEL selector = NSSelectorFromString(name);
+    Method method = object ? class_getInstanceMethod(object_getClass(object), selector) : NULL;
+    const char *encoding = method ? method_getTypeEncoding(method) : NULL;
+    if (!encoding || encoding[0] != '@' || method_getNumberOfArguments(method) != 2) return NO;
+    id value = ((id (*)(id, SEL))objc_msgSend)(object, selector);
+    if (output) *output = value;
+    return YES;
+}
+
+static BOOL ICXBooleanGetter(id object, NSString *name, BOOL *output) {
+    SEL selector = NSSelectorFromString(name);
+    Method method = object ? class_getInstanceMethod(object_getClass(object),selector) : NULL;
+    const char *encoding = method ? method_getTypeEncoding(method) : NULL;
+    if (!encoding || (encoding[0] != 'B' && encoding[0] != 'c') || method_getNumberOfArguments(method) != 2) return NO;
+    if (output) *output = ((BOOL (*)(id,SEL))objc_msgSend)(object,selector);
+    return YES;
+}
+
+/* A remote system scene need not make the process's UIApplication active.
+ * Only this expanded-only subclass bypasses that one application-state check;
+ * owner geometry, lock, bridge lease and fresh audio still gate every display.
+ * Ordinary Settings previews and compact ICMediaView behavior are unchanged. */
+@interface ICExpandedMediaView : ICMediaView @end
+@implementation ICExpandedMediaView
+- (BOOL)shouldPlay {
+    if (!self.isActive || !self.window || CGRectIsEmpty(self.bounds)) return NO;
+    for (UIView *v = self; v; v = v.superview) if (v.hidden || v.alpha <= .001) return NO;
+    return YES;
+}
+@end
+
+@interface ICExpandedState : NSObject
+@property(nonatomic, weak) UIView *root;
+@property(nonatomic, weak) UIView *wave;
+@property(nonatomic, strong) ICExpandedMediaView *media;
+@property(nonatomic, copy) NSDictionary *loadedAsset;
+@property(nonatomic, strong) CALayer *originalLayer;
+@property(nonatomic) BOOL originalHidden;
+- (void)restoreLayer;
+- (void)clear;
+@end
+@implementation ICExpandedState
+- (void)restoreLayer {
+    self.media.contentVisible = NO;
+    CALayer *layer = self.originalLayer;
+    if (layer) layer.hidden = self.originalHidden;
+    self.originalLayer = nil;
+}
+- (void)clear {
+    [self restoreLayer];
+    self.media.active = NO;
+    self.media.hidden = YES;
+    [self.media removeFromSuperview];
+    BOOL loaded = self.loadedAsset != nil;
+    self.loadedAsset = nil;
+    if (loaded) [self.media loadAsset:nil];
+    self.wave = nil;
+}
+- (void)dealloc {
+    ICMediaView *media = _media;
+    CALayer *layer = _originalLayer;
+    BOOL hidden = _originalHidden;
+    dispatch_block_t cleanup = ^{
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        @try {
+            media.contentReadyChanged = nil;
+            media.contentVisible = NO; media.active = NO; media.hidden = YES;
+            [media removeFromSuperview]; [media loadAsset:nil];
+        } @finally {
+            if (layer) layer.hidden = hidden;
+            [CATransaction commit];
+        }
+    };
+    if (NSThread.isMainThread) cleanup(); else dispatch_async(dispatch_get_main_queue(), cleanup);
+}
+@end
+static char ICXStateKey;
+static __weak ICExpandedState *ICXChosen, *ICXContinuity;
+static __weak UIWindow *ICXContinuityWindow;
+
+#pragma mark - Independent, fresh audio authorization
+
+typedef void (*ICXInfoFunction)(dispatch_queue_t, void (^)(CFDictionaryRef));
+typedef void (*ICXPlayingFunction)(dispatch_queue_t, void (^)(Boolean));
+typedef void (*ICXRegisterFunction)(dispatch_queue_t);
+static void *ICXMR;
+static ICXInfoFunction ICXGetInfo;
+static ICXPlayingFunction ICXGetPlaying;
+static NSDictionary *ICXInfo;
+static BOOL ICXPlaying, ICXPlayingKnown, ICXFollowup, ICXDeferredPoll;
+static CFTimeInterval ICXSampleTime, ICXLastQuery, ICXDeadline;
+static NSUInteger ICXHardEpoch, ICXMetadataRevision, ICXDeadlineToken;
+@interface ICExpandedProbe : NSObject
+@property(nonatomic, copy) NSDictionary *info;
+@property(nonatomic) BOOL infoDone, playingDone, playing, revoked;
+@property(nonatomic) NSUInteger epoch, revision;
+@property(nonatomic) CFTimeInterval startedAt;
+@end
+@implementation ICExpandedProbe @end
+static ICExpandedProbe *ICXProbe;
+static NSString *ICXMRKey(const char *symbol) {
+    CFStringRef *key = ICXMR ? dlsym(ICXMR, symbol) : NULL;
+    return key && *key && CFGetTypeID(*key) == CFStringGetTypeID() ?
+        (__bridge NSString *)*key : [NSString stringWithUTF8String:symbol];
+}
+static id ICXValue(NSDictionary *info, const char *symbol) { return info[ICXMRKey(symbol)]; }
+static BOOL ICXText(id value) {
+    return [value isKindOfClass:NSString.class] &&
+        [[value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] length] > 0;
+}
+static BOOL ICXNegativeInfo(NSDictionary *info) {
+    if (!info.count) return YES;
+    id type = ICXValue(info, "kMRMediaRemoteNowPlayingInfoMediaType");
+    if (([type isKindOfClass:NSNumber.class] && [type integerValue] == 2) ||
+        ([type isKindOfClass:NSString.class] && [[type lowercaseString] containsString:@"video"])) return YES;
+    BOOL audio = [type isKindOfClass:NSNumber.class] && [type integerValue] == 1;
+    if (!ICXText(ICXValue(info, "kMRMediaRemoteNowPlayingInfoTitle")) ||
+        !(audio || ICXText(ICXValue(info, "kMRMediaRemoteNowPlayingInfoArtist")) ||
+          ICXText(ICXValue(info, "kMRMediaRemoteNowPlayingInfoAlbum")))) return YES;
+    id rate = ICXValue(info, "kMRMediaRemoteNowPlayingInfoPlaybackRate");
+    if ([rate isKindOfClass:NSNumber.class]) {
+        double n = [rate doubleValue];
+        if (!isfinite(n) || n < 0 || (n == 0 && ![ICXSettings[@"showWhenPaused"] boolValue])) return YES;
+    }
+    return NO;
+}
+static BOOL ICXPlaybackAllowed(void) {
+    CFTimeInterval now = CACurrentMediaTime();
+    if (ICXLocked || !ICXGetInfo || !ICXBridgeFresh() || !ICXInfo.count ||
+        now - ICXSampleTime > 7 || (ICXDeadline > 0 && now >= ICXDeadline) || ICXNegativeInfo(ICXInfo)) return NO;
+    BOOL keep = [ICXSettings[@"showWhenPaused"] boolValue];
+    id rate = ICXValue(ICXInfo, "kMRMediaRemoteNowPlayingInfoPlaybackRate");
+    if ([rate isKindOfClass:NSNumber.class])
+        return ([rate doubleValue] == 0 || (ICXPlayingKnown && !ICXPlaying)) ? keep : YES;
+    return ICXPlayingKnown && (ICXPlaying || keep);
+}
+static void ICXInvalidate(void) {
+    ++ICXHardEpoch; ++ICXDeadlineToken;
+    ICXInfo = nil; ICXSampleTime = ICXDeadline = 0;
+    ICXPlayingKnown = ICXPlaying = NO;
+    ICXProbe = nil; ICXFollowup = NO;
+    ICXContinuity = nil; ICXContinuityWindow = nil;
+}
+static void ICXComplete(ICExpandedProbe *probe, BOOL timeout) {
+    if (ICXProbe != probe || probe.epoch != ICXHardEpoch) return;
+    if (!timeout && !(probe.infoDone && probe.playingDone)) return;
+    BOOL followup = ICXFollowup;
+    ICXFollowup = NO; ICXProbe = nil;
+    if (timeout) { ICXInvalidate(); ICXReason = @"probe-timeout"; }
+    else if (probe.revision != ICXMetadataRevision) { ICXPoll(YES); return; }
+    else {
+        ICXInfo = probe.info; ICXPlaying = probe.playing; ICXPlayingKnown = ICXGetPlaying != NULL;
+        ICXSampleTime = probe.startedAt; ICXDeadline = 0;
+        ICXContinuity = nil; ICXContinuityWindow = nil; ++ICXDeadlineToken;
+    }
+    ICXRefresh();
+    if (followup) ICXPoll(YES);
+}
+static void ICXRejectPartial(ICExpandedProbe *probe) {
+    if (ICXProbe != probe || probe.epoch != ICXHardEpoch || probe.revision != ICXMetadataRevision || probe.revoked) return;
+    if (!(probe.infoDone && ICXNegativeInfo(probe.info)) &&
+        !(probe.playingDone && ICXGetPlaying && !probe.playing && ![ICXSettings[@"showWhenPaused"] boolValue])) return;
+    probe.revoked = YES;
+    ICXInfo = nil; ICXSampleTime = ICXDeadline = 0; ICXPlayingKnown = NO;
+    ++ICXDeadlineToken; ICXContinuity = nil; ICXContinuityWindow = nil;
+    ICXReason = @"negative-playback"; ICXRefresh();
+}
+static void ICXPoll(BOOL force) {
+    if (!ICXGetInfo || ICXLocked || !ICXBridgeFresh() || ![ICXSettings[@"enabled"] boolValue] || !ICXAsset) return;
+    if (ICXProbe) { if (force) ICXFollowup = YES; return; }
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - ICXLastQuery < (force ? .25 : 1.5)) {
+        if (force && !ICXDeferredPoll) {
+            ICXDeferredPoll = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(.26*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                ICXDeferredPoll = NO; ICXPoll(YES);
+            });
+        }
+        return;
+    }
+    ICXLastQuery = now; ICXFollowup = NO;
+    ICExpandedProbe *probe = [ICExpandedProbe new];
+    probe.epoch = ICXHardEpoch; probe.revision = ICXMetadataRevision; probe.startedAt = now;
+    probe.playingDone = ICXGetPlaying == NULL;
+    ICXProbe = probe;
+    ICXGetInfo(dispatch_get_main_queue(), ^(CFDictionaryRef info) {
+        id object = (__bridge id)info;
+        NSDictionary *copy = [object isKindOfClass:NSDictionary.class] ? [object copy] : nil;
+        dispatch_block_t commit = ^{
+            if (ICXProbe != probe) return;
+            probe.info = copy; probe.infoDone = YES;
+            ICXRejectPartial(probe); ICXComplete(probe, NO);
+        };
+        if (NSThread.isMainThread) commit(); else dispatch_async(dispatch_get_main_queue(),commit);
+    });
+    if (ICXGetPlaying) ICXGetPlaying(dispatch_get_main_queue(), ^(Boolean playing) {
+        dispatch_block_t commit = ^{
+            if (ICXProbe != probe) return;
+            probe.playing = playing; probe.playingDone = YES;
+            ICXRejectPartial(probe); ICXComplete(probe, NO);
+        };
+        if (NSThread.isMainThread) commit(); else dispatch_async(dispatch_get_main_queue(),commit);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ICXComplete(probe, YES); });
+}
+static void ICXDeadlineCheck(NSUInteger token) {
+    if (token != ICXDeadlineToken || ICXDeadline == 0) return;
+    CFTimeInterval left = ICXDeadline-CACurrentMediaTime();
+    if (left > 0) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(left*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ ICXDeadlineCheck(token); });
+    } else { ICXReason = @"metadata-validation-expired"; ICXRefresh(); }
+}
+static void ICXSoftEvent(void) {
+    ++ICXMetadataRevision;
+    if (ICXPlaybackAllowed() && ICXDeadline == 0) {
+        ICExpandedState *state = ICXChosen;
+        ICXContinuity = state.media.contentVisible && state.originalLayer && state.media.readyToPresent ? state : nil;
+        ICXContinuityWindow = ICXContinuity.root.window;
+        ICXDeadline = fmin(CACurrentMediaTime()+.75, ICXSampleTime+7);
+        ICXDeadlineCheck(++ICXDeadlineToken);
+    }
+    ICXPoll(YES); ICXQueueRefresh();
+}
+static void ICXUpdateLock(void) {
+    uint64_t value = 1;
+    BOOL locked = ICXLockToken < 0 || notify_get_state(ICXLockToken, &value) != NOTIFY_STATUS_OK || value != 0;
+    if (locked != ICXLocked) { ICXLocked = locked; ICXInvalidate(); }
+}
+static void ICXMediaRemoteStart(void) {
+    ICXMR = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY|RTLD_LOCAL);
+    if (!ICXMR) return;
+    ICXGetInfo = (ICXInfoFunction)dlsym(ICXMR, "MRMediaRemoteGetNowPlayingInfo");
+    ICXGetPlaying = (ICXPlayingFunction)dlsym(ICXMR, "MRMediaRemoteGetNowPlayingApplicationIsPlaying");
+    ICXRegisterFunction subscribe = (ICXRegisterFunction)dlsym(ICXMR, "MRMediaRemoteRegisterForNowPlayingNotifications");
+    if (subscribe) subscribe(dispatch_get_main_queue());
+    const char *names[] = {"kMRMediaRemoteNowPlayingInfoDidChangeNotification", "kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification",
+        "kMRMediaRemoteNowPlayingApplicationDidChangeNotification"};
+    for (NSUInteger i = 0; i < 3; ++i) {
+        NSUInteger kind = i;
+        id token = [NSNotificationCenter.defaultCenter addObserverForName:ICXMRKey(names[i]) object:nil
+            queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                if (kind == 0) { ICXSoftEvent(); return; }
+                id value = note.userInfo[ICXMRKey("kMRMediaRemoteNowPlayingApplicationIsPlayingUserInfoKey")];
+                if (kind == 1 && [value isKindOfClass:NSNumber.class] && isfinite([value doubleValue]) &&
+                    [value doubleValue] > 0 && ICXPlaybackAllowed()) { ICXSoftEvent(); return; }
+                ICXInvalidate(); ICXRefresh(); ICXPoll(YES);
+            }];
+        [ICXObservers addObject:token];
+    }
+}
+
+#pragma mark - Exact music-activity root and waveform, never a remote canvas
+
+static BOOL ICXVisibleHierarchy(UIView *view) {
+    UIWindow *window = view.window;
+    if (!window || window.screen != UIScreen.mainScreen) return NO;
+    CGFloat alpha = 1;
+    for (NSUInteger n = 0; view && n < 32; ++n, view = view.superview) {
+        if (view.hidden) return NO;
+        alpha *= view.alpha;
+        if (!isfinite(alpha) || alpha <= .02) return NO;
+        if (view == window) return YES;
+    }
+    return NO;
+}
+static UIView *ICXRootFor(UIView *view) {
+    for (NSUInteger n = 0; view && n < 16; ++n, view = view.superview) {
+        if ([view isKindOfClass:UIWindow.class]) break;
+        if (ICXRootClass && [view isKindOfClass:ICXRootClass]) return view;
+    }
+    return nil;
+}
+static BOOL ICXOnlyWaveformSubtree(UIView *wave) {
+    NSMutableArray<UIView *> *views = [NSMutableArray arrayWithObject:wave];
+    NSUInteger count = 0;
+    while (views.count && count++ < 64) {
+        UIView *v = views.lastObject; [views removeLastObject];
+        if ([v isKindOfClass:UIControl.class]) return NO;
+        [views addObjectsFromArray:v.subviews];
+    }
+    if (views.count) return NO;
+    NSMutableArray<NSArray *> *layers = [NSMutableArray arrayWithObject:@[wave.layer, @0]];
+    count = 0;
+    while (layers.count && count++ < 96) {
+        NSArray *entry = layers.lastObject; [layers removeLastObject];
+        CALayer *layer = entry[0]; NSUInteger depth = [entry[1] unsignedIntegerValue];
+        if (layer != wave.layer && (layer.hidden || layer.opacity <= .02)) continue;
+        NSArray *children = layer.sublayers.copy ?: @[];
+        CGRect local = [layer convertRect:layer.bounds toLayer:wave.layer];
+        if (!ICXFinite(local) && CGRectIsEmpty(layer.bounds) && !children.count && !layer.contents) continue;
+        if (!ICXFinite(local) || !CGRectContainsRect(CGRectInset(wave.bounds,-.5,-.5),local)) return NO;
+        if (depth >= 8 && children.count) return NO;
+        for (CALayer *child in children) [layers addObject:@[child,@(depth+1)]];
+    }
+    return layers.count == 0;
+}
+static UIView *ICXNoWave(NSString *reason) { ICXMatchReason = reason; return nil; }
+static UIView *ICXWaveform(UIView *root, ICExpandedState *state) {
+    if (!ICXRootClass || !ICXWaveClass || !ICXControllerClass || ![root isKindOfClass:ICXRootClass])
+        return ICXNoWave(@"expanded-classes-unavailable");
+    if (!ICXFinite(root.bounds) || !ICExpandedBounds(root.bounds.size.width,root.bounds.size.height))
+        return ICXNoWave(@"expanded-bounds-rejected");
+    if (!ICXVisibleHierarchy(root)) return ICXNoWave(@"expanded-root-not-window-visible");
+    id controller = nil;
+    if (!ICXObjectGetter(root,@"_viewControllerForAncestor",&controller) || ![controller isKindOfClass:ICXControllerClass] ||
+        ![controller isViewLoaded] || [controller view] != root) return ICXNoWave(@"expanded-controller-unverified");
+    /* Geometry is only a cap, not expansion evidence. Never guess a private
+     * SALayoutMode number; absent semantic getters leave the system untouched. */
+    BOOL expanded = NO, onScreen = NO;
+    if (!ICXBooleanGetter(controller,@"isExpanded",&expanded) ||
+        !ICXBooleanGetter(controller,@"isOnScreen",&onScreen)) return ICXNoWave(@"expanded-semantic-getters-unavailable");
+    if (!expanded || !onScreen) return ICXNoWave(@"activity-not-expanded-or-offscreen");
+    id target = nil;
+    if (!ICXObjectGetter(root,@"waveformView",&target) || ![target isKindOfClass:ICXWaveClass])
+        return ICXNoWave(@"expanded-waveform-getter-unavailable");
+    id route = nil;
+    if (ICXObjectGetter(target,@"remoteRouteSymbol",&route) && ICXText(route)) return ICXNoWave(@"remote-route-symbol-active");
+    UIView *wave = target;
+    BOOL ownedVisible = state.originalLayer == wave.layer && !state.originalHidden;
+    if (wave == root || ![wave isDescendantOfView:root] || wave.window != root.window ||
+        (wave.hidden && !ownedVisible) || wave.alpha <= .02 || !ICXFinite(wave.bounds) ||
+        !ICXVisibleHierarchy(wave.superview) || (wave.layer.hidden && !ownedVisible))
+        return ICXNoWave(@"expanded-waveform-not-visible");
+    /* Positive target identity is not permission to hide an unrelated control
+     * grafted beneath it on another OS. Do not modify these protected views. */
+    for (NSString *name in @[@"headerView",@"timeControlsView",@"transportControlsView",@"artworkViews"]) {
+        id item = nil;
+        if (!ICXObjectGetter(root,name,&item) || !item) continue;
+        NSArray *protected = [item isKindOfClass:NSArray.class] ? item : @[item];
+        if (protected.count > 16) return ICXNoWave(@"protected-view-set-incomplete");
+        for (id view in protected) if ([view isKindOfClass:UIView.class] &&
+            (view == wave || [view isDescendantOfView:wave])) return ICXNoWave(@"protected-view-in-waveform");
+    }
+    CGRect r = [wave convertRect:wave.bounds toView:root];
+    if (!ICExpandedWaveformRect(root.bounds.size.width,root.bounds.size.height,
+        r.origin.x-root.bounds.origin.x,r.origin.y-root.bounds.origin.y,r.size.width,r.size.height))
+        return ICXNoWave(@"expanded-waveform-rect-rejected");
+    if (!ICXOnlyWaveformSubtree(wave)) return ICXNoWave(@"expanded-waveform-subtree-unverified");
+    return wave;
+}
+static CGRect ICXFrame(UIView *root, UIView *wave) {
+    CGRect b = root.bounds, r = [wave convertRect:wave.bounds toView:root];
+    CGRect zone = CGRectMake(CGRectGetMidX(b)+2,CGRectGetMinY(b)+2,b.size.width*.5-4,b.size.height-4);
+    CGFloat size = fmin([ICXSettings[@"size"] doubleValue],fmin(zone.size.width,zone.size.height));
+    if (!isfinite(size) || size < 8) return CGRectZero;
+    CGFloat x = CGRectGetMidX(r)-size*.5+[ICXSettings[@"offsetX"] doubleValue];
+    CGFloat y = CGRectGetMidY(r)-size*.5+[ICXSettings[@"offsetY"] doubleValue];
+    x = fmax(CGRectGetMinX(zone),fmin(CGRectGetMaxX(zone)-size,x));
+    y = fmax(CGRectGetMinY(zone),fmin(CGRectGetMaxY(zone)-size,y));
+    return CGRectMake(x,y,size,size);
+}
+static void ICXApply(ICExpandedState *state, UIView *wave, NSUInteger epoch) {
+    UIView *root = state.root;
+    if (state.originalLayer && state.originalLayer != wave.layer) [state restoreLayer];
+    if (!state.media) {
+        state.media = [[ICExpandedMediaView alloc] initWithFrame:CGRectZero];
+        state.media.contentVisible = NO; state.media.active = NO;
+        state.media.userInteractionEnabled = NO; state.media.accessibilityElementsHidden = YES;
+        state.media.isAccessibilityElement = NO; state.media.backgroundColor = UIColor.clearColor;
+        __weak ICExpandedState *weakState = state;
+        __weak ICMediaView *weakMedia = state.media;
+        state.media.contentReadyChanged = ^{
+            ICExpandedState *owner = weakState;
+            if (owner == ICXChosen && owner.media == weakMedia && owner.loadedAsset &&
+                weakMedia.isActive && weakMedia.window && !weakMedia.hidden) ICXRefresh();
+        };
+    }
+    if (![state.loadedAsset isEqualToDictionary:ICXAsset]) {
+        [state restoreLayer]; state.loadedAsset = ICXAsset;
+        [state.media loadAsset:ICXAsset];
+    }
+    ICMediaView *media = state.media;
+    CGRect frame = ICXFrame(root,wave);
+    if (!ICXFinite(frame)) { [state clear]; return; }
+    if (!CGRectEqualToRect(media.frame,frame)) media.frame = frame;
+    CGFloat radius = fmin(8,frame.size.width*.22), opacity = [ICXSettings[@"opacity"] doubleValue];
+    double speed = [ICXSettings[@"speed"] doubleValue], rotation = [ICXSettings[@"rotationDuration"] doubleValue];
+    NSInteger fit = [ICXSettings[@"fitMode"] integerValue];
+    BOOL rotates = [ICXSettings[@"rotateArtwork"] boolValue];
+    if (media.layer.cornerRadius != radius) media.layer.cornerRadius = radius;
+    if (media.alpha != opacity) media.alpha = opacity;
+    if (media.speed != speed) media.speed = speed;
+    if (media.fitMode != fit) media.fitMode = fit;
+    if (media.rotatesImages != rotates) media.rotatesImages = rotates;
+    if (media.rotationDuration != rotation) media.rotationDuration = rotation;
+    if (media.superview != root) { [media removeFromSuperview]; [root addSubview:media]; }
+    if (media.hidden) media.hidden = NO;
+    if (!media.isActive) media.active = YES;
+    if (root.subviews.lastObject != media) [root bringSubviewToFront:media];
+    state.wave = wave;
+    if (epoch != ICXLayoutEpoch || !ICXPlaybackAllowed()) {
+        [state clear]; ICXRetryAfter = CACurrentMediaTime()+1; return;
+    }
+    if (!media.readyToPresent) { [state restoreLayer]; return; }
+    if (!state.originalLayer) {
+        state.originalLayer = wave.layer;
+        state.originalHidden = wave.layer.hidden;
+    }
+    wave.layer.hidden = YES; /* The getter-proven waveform only, never its parent. */
+    if (epoch != ICXLayoutEpoch || !ICXPlaybackAllowed() || !wave.layer.hidden) {
+        [state clear]; ICXRetryAfter = CACurrentMediaTime()+1; return;
+    }
+    media.contentVisible = YES;
+}
+static void ICXWriteStatus(void) {
+    static CFTimeInterval last;
+    static NSDictionary *previous;
+    CFTimeInterval now = CACurrentMediaTime();
+    ICExpandedState *state = ICXChosen;
+    UIView *root = state.root;
+    NSDictionary *status = @{
+        @"version":@"0.1.0-beta.7", @"diagnosticSchema":@1, @"reason":ICXReason ?: @"unknown",
+        @"enabled":@([ICXSettings[@"enabled"] boolValue]), @"assetSelected":@(ICXAsset != nil),
+        @"playbackAllowed":@(ICXPlaybackAllowed()), @"locked":@(ICXLocked),
+        @"hostCount":@(ICXStates.allObjects.count), @"ready":@(state.media.readyToPresent),
+        @"hidden":@(state.originalLayer && state.originalLayer.hidden),
+        @"outputVisible":@(state.media.contentVisible), @"bridgeFresh":@(ICXBridgeFresh()),
+        @"targetClass":state.wave ? NSStringFromClass(object_getClass(state.wave)) : @"none",
+        @"containerBounds":root ? NSStringFromCGRect(root.bounds) : @"none",
+        @"rootHook":@(ICXOriginalRootLayout != NULL), @"waveHook":@(ICXOriginalWaveLayout != NULL)
+    };
+    if (now-last < 2 || (now-last < 30 && [previous isEqualToDictionary:status])) return;
+    last = now; previous = status;
+    NSMutableDictionary *record = [status mutableCopy]; record[@"timestamp"] = @(NSDate.date.timeIntervalSince1970);
+    dispatch_async(ICXStoreQueue, ^{
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:record
+            format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
+        if (data.length && data.length <= 16384)
+            [data writeToFile:[ICRootDirectory() stringByAppendingPathComponent:@"expanded-runtime-status.plist"]
+                options:NSDataWritingAtomic error:NULL];
+    });
+}
+static void ICXRefresh(void) {
+    if (!NSThread.isMainThread) { ICXQueueRefresh(); return; }
+    if (ICXRefreshing || ICXLayoutDepth) return;
+    ICXRefreshing = YES;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    @try {
+        BOOL enabled = [ICXSettings[@"enabled"] boolValue] && ICXAsset && !ICXLocked &&
+            ICXBridgeFresh() && [ICXSettings[@"opacity"] doubleValue] > 0 && ICXPlaybackAllowed();
+        ICExpandedState *selected = nil; UIView *target = nil;
+        NSUInteger epoch = ICXLayoutEpoch;
+        ICXMatchReason = @"no-expanded-host";
+        if (enabled && CACurrentMediaTime() >= ICXRetryAfter) {
+            for (ICExpandedState *state in ICXStates.allObjects) {
+                UIView *wave = ICXWaveform(state.root,state);
+                if (!wave) continue;
+                if (ICXDeadline > 0 && (state != ICXContinuity || wave != state.wave ||
+                    state.root.window != ICXContinuityWindow || !state.media.isActive ||
+                    !state.media.readyToPresent || ![state.loadedAsset isEqualToDictionary:ICXAsset])) continue;
+                if (!selected || state == ICXChosen) { selected = state; target = wave; }
+                if (state == ICXChosen) break;
+            }
+        }
+        for (ICExpandedState *state in ICXStates.allObjects) if (state != selected) [state clear];
+        ICXChosen = selected;
+        if (selected) ICXApply(selected,target,epoch);
+        if (!ICXBridgeFresh()) ICXReason = @"bridge-unavailable-or-expired";
+        else if (![ICXSettings[@"enabled"] boolValue]) ICXReason = @"expanded-disabled";
+        else if (!ICXAsset) ICXReason = @"no-expanded-asset";
+        else if (ICXLocked) ICXReason = @"locked";
+        else if ([ICXSettings[@"opacity"] doubleValue] <= 0) ICXReason = @"transparent";
+        else if (!ICXPlaybackAllowed()) ICXReason = @"playback-unverified";
+        else if (!ICXOriginalRootLayout) ICXReason = @"expanded-hook-unavailable";
+        else if (CACurrentMediaTime() < ICXRetryAfter) ICXReason = @"expanded-layout-cooldown";
+        else if (!selected) ICXReason = ICXMatchReason;
+        else ICXReason = selected.media.contentVisible ? @"expanded-ready" : @"expanded-loading";
+    } @catch (__unused NSException *exception) {
+        for (ICExpandedState *state in ICXStates.allObjects) {
+            @try { [state clear]; } @catch (__unused NSException *ignored) { }
+        }
+        ICXChosen = nil; ICXRetryAfter = CACurrentMediaTime()+1; ICXReason = @"exception-restored";
+    } @finally {
+        [CATransaction commit]; ICXRefreshing = NO; ICXWriteStatus();
+    }
+}
+static void ICXQueueRefresh(void) {
+    if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ ICXQueueRefresh(); }); return; }
+    if (ICXQueued) return;
+    ICXQueued = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{ ICXQueued = NO; ICXRefresh(); });
+}
+
+#pragma mark - Bounded lifecycle hooks, isolated from compact integration
+
+static void ICXObserve(UIView *root) {
+    if (!root || ![root isKindOfClass:ICXRootClass]) return;
+    ICExpandedState *state = objc_getAssociatedObject(root,&ICXStateKey);
+    if (!state) {
+        state = [ICExpandedState new]; state.root = root;
+        objc_setAssociatedObject(root,&ICXStateKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [ICXStates addObject:state];
+    }
+}
+typedef struct ICXCall { const void *object; IMP hook; struct ICXCall *previous; } ICXCall;
+static __thread ICXCall *ICXStack;
+static void ICXLayout(id object, SEL selector, IMP original, IMP hook) {
+    const void *identity = (__bridge const void *)object;
+    for (ICXCall *entry = ICXStack; entry; entry = entry->previous)
+        if (entry->object == identity && entry->hook == hook) return;
+    if (!NSThread.isMainThread) {
+        if (original && original != hook) ((void (*)(id,SEL))original)(object,selector);
+        return;
+    }
+    ICXCall call = {identity,hook,ICXStack}; ICXStack = &call;
+    BOOL outer = ICXLayoutDepth++ == 0;
+    BOOL ownsTransaction = outer && !ICXRefreshing, returned = NO;
+    if (ownsTransaction) [CATransaction begin];
+    ++ICXLayoutEpoch;
+    UIView *root = ICXRootFor(object);
+    ICExpandedState *state = root ? objc_getAssociatedObject(root,&ICXStateKey) : nil;
+    @try {
+        /* Clear only this owner's record before system layout. Nested originals
+         * cannot refill it while layoutDepth is nonzero. */
+        [state restoreLayer];
+        if (original && original != hook) ((void (*)(id,SEL))original)(object,selector);
+        returned = YES;
+    } @finally {
+        ICXStack = call.previous; --ICXLayoutDepth;
+        @try {
+            if (!returned) [state clear];
+            else {
+                UIView *updated = ICXRootFor(object);
+                if (updated) ICXObserve(updated);
+                if (outer && !ICXRefreshing) ICXRefresh();
+            }
+        } @catch (__unused NSException *exception) { [state clear]; }
+        @finally { if (ownsTransaction) [CATransaction commit]; }
+    }
+}
+static void ICXRootLayout(id object, SEL selector) { ICXLayout(object,selector,ICXOriginalRootLayout,(IMP)ICXRootLayout); }
+static void ICXRootMove(id object, SEL selector) { ICXLayout(object,selector,ICXOriginalRootMove,(IMP)ICXRootMove); }
+static void ICXWaveLayout(id object, SEL selector) { ICXLayout(object,selector,ICXOriginalWaveLayout,(IMP)ICXWaveLayout); }
+static BOOL ICXHook(Class cls, SEL selector, IMP replacement, IMP *saved) {
+    if (*saved) return YES;
+    Method method = cls ? class_getInstanceMethod(cls,selector) : NULL;
+    const char *encoding = method ? method_getTypeEncoding(method) : NULL;
+    if (!encoding || encoding[0] != 'v' || method_getNumberOfArguments(method) != 2) return NO;
+    IMP original = method_getImplementation(method);
+    if (original == replacement) return NO;
+    if (!class_addMethod(cls,selector,replacement,encoding)) {
+        Method own = class_getInstanceMethod(cls,selector);
+        if (!own) return NO;
+        original = method_setImplementation(own,replacement);
+    }
+    *saved = original;
+    return original != NULL;
+}
+static void ICXInstall(void) {
+    ICXRootClass = NSClassFromString(@"MRUActivityNowPlayingView");
+    ICXWaveClass = NSClassFromString(@"MRUWaveformView");
+    ICXControllerClass = NSClassFromString(@"MRUActivityNowPlayingViewController");
+    if (![ICXRootClass isSubclassOfClass:UIView.class] || ![ICXWaveClass isSubclassOfClass:UIView.class] ||
+        ![ICXControllerClass isSubclassOfClass:UIViewController.class]) return;
+    BOOL firstRootHook = ICXOriginalRootLayout == NULL;
+    ICXHook(ICXRootClass,@selector(layoutSubviews),(IMP)ICXRootLayout,&ICXOriginalRootLayout);
+    ICXHook(ICXRootClass,@selector(didMoveToWindow),(IMP)ICXRootMove,&ICXOriginalRootMove);
+    ICXHook(ICXWaveClass,@selector(layoutSubviews),(IMP)ICXWaveLayout,&ICXOriginalWaveLayout);
+    if (firstRootHook && ICXOriginalRootLayout) ICXScan();
+}
+static void ICXScan(void) {
+    if (!ICXRootClass) return;
+    NSUInteger budget = 1200;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:window];
+            while (stack.count && budget) {
+                --budget; UIView *view = stack.lastObject; [stack removeLastObject];
+                if ([view isKindOfClass:ICMediaView.class]) continue;
+                if ([view isKindOfClass:ICXRootClass]) ICXObserve(view);
+                [stack addObjectsFromArray:view.subviews.copy];
+            }
+            if (!budget) return;
+        }
+    }
+}
+static void ICXRequestStore(BOOL renew) {
+    if (renew || !ICXRequestedID) {
+        ++ICXReadGeneration;
+        ICXRequestedID = NSUUID.UUID.UUIDString; ICXAwaitingBridge = YES;
+        ICXInvalidate(); ICXPublishedAt = 0; ICXRefresh();
+    }
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!renew && now-ICXLastBridgeRequest < 2) return;
+    ICXLastBridgeRequest = now;
+    NSString *request = ICXRequestedID;
+    dispatch_async(ICXStoreQueue, ^{ (void)ICExpandedRequestMirror(request); });
+}
+static void ICXReadStore(void) {
+    NSUInteger generation = ++ICXReadGeneration;
+    if (ICXLoading) return;
+    ICXLoading = YES;
+    dispatch_async(ICXStoreQueue, ^{
+        @autoreleasepool {
+            NSDictionary *all = nil, *asset = nil; NSString *revision = nil, *acknowledged = nil; NSTimeInterval stamp = 0;
+            BOOL valid = ICExpandedReadMirror(&all,&asset,&revision,&stamp,&acknowledged);
+            NSDictionary *settings = ICExpandedDisplaySettings(valid ? all : @{});
+            dispatch_async(dispatch_get_main_queue(), ^{
+                ICXLoading = NO;
+                if (generation != ICXReadGeneration) { ICXReadStore(); return; }
+                /* A Darwin changed event is a hint, NEVER proof of a new
+                 * settings acknowledgment. Delayed events and still-fresh old
+                 * manifests cannot unlock this process's current request. */
+                if (!valid || !ICXRequestedID || ![acknowledged isEqualToString:ICXRequestedID]) {
+                    ICXPublishedAt = 0; ICXRefresh(); return;
+                }
+                BOOL wasAwaiting = ICXAwaitingBridge; ICXAwaitingBridge = NO;
+                BOOL sameRevision = ICXRevision == revision || [ICXRevision isEqualToString:revision];
+                BOOL sameAsset = ICXAsset == asset || [ICXAsset isEqualToDictionary:asset];
+                BOOL changed = !sameRevision || ![ICXSettings isEqualToDictionary:settings] || !sameAsset;
+                ICXPublishedAt = valid ? stamp : 0;
+                if (changed) {
+                    ICXInvalidate();
+                    for (ICExpandedState *state in ICXStates.allObjects) [state clear];
+                    ICXChosen = nil;
+                    ICXRevision = revision; ICXSettings = settings; ICXAsset = valid ? asset : nil;
+                }
+                ICXUpdateLock(); ICXInstall();
+                if (changed) ICXScan();
+                if (changed || wasAwaiting) ICXPoll(YES);
+                ICXRefresh();
+            });
+        }
+    });
+}
+static void ICXStart(void) {
+    if (!ICUseExpandedRemoteStore()) return;
+    ICXStates = [NSHashTable weakObjectsHashTable]; ICXObservers = [NSMutableArray array];
+    ICXSettings = ICExpandedDisplaySettings(@{});
+    ICXStoreQueue = dispatch_queue_create("com.jsxl.islandcanvas.expanded.reader",DISPATCH_QUEUE_SERIAL);
+    if (notify_register_dispatch("com.apple.springboard.lockstate",&ICXLockToken,dispatch_get_main_queue(),^(__unused int token) {
+        ICXUpdateLock(); ICXRefresh(); if (!ICXLocked) ICXPoll(YES);
+    }) != NOTIFY_STATUS_OK) ICXLockToken = -1;
+    ICXUpdateLock(); ICXMediaRemoteStart();
+    int bridgeToken = -1, settingsToken = -1;
+    notify_register_dispatch(ICExpandedBridgeChangedNotification.UTF8String,&bridgeToken,dispatch_get_main_queue(),^(__unused int token) {
+        ICXReadStore();
+    });
+    notify_register_dispatch(ICSettingsNotification.UTF8String,&settingsToken,dispatch_get_main_queue(),^(__unused int token) {
+        /* Revoke before requesting. Only this request's manifest ack may
+         * restore eligibility; same-revision compact-only edits also work. */
+        ICXRequestStore(YES);
+    });
+    for (NSNotificationName name in @[AVAudioSessionInterruptionNotification,AVAudioSessionRouteChangeNotification,
+        UIApplicationDidReceiveMemoryWarningNotification,UISceneDidDisconnectNotification]) {
+        id observer = [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+            ICXInvalidate(); ICXRefresh(); ICXPoll(YES);
+        }];
+        [ICXObservers addObject:observer];
+    }
+    ICXInstall(); ICXScan(); ICXRequestStore(YES); ICXReadStore();
+    NSTimer *timer = [NSTimer timerWithTimeInterval:1 repeats:YES block:^(__unused NSTimer *tick) {
+        static NSUInteger count;
+        ICXUpdateLock(); ICXInstall();
+        if ((++count % 4) == 0 && [ICXSettings[@"enabled"] boolValue]) ICXScan();
+        if (ICXAwaitingBridge) ICXRequestStore(NO);
+        ICXReadStore(); ICXPoll(NO); ICXQueueRefresh();
+    }];
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+}
+__attribute__((constructor)) static void ICExpandedInitialize(void) {
+    @autoreleasepool {
+        NSString *bundle = NSBundle.mainBundle.bundleIdentifier.lowercaseString;
+        NSString *process = NSProcessInfo.processInfo.processName;
+        if (![bundle isEqualToString:@"com.apple.mediaremoteui"] || ![process isEqualToString:@"MediaRemoteUI"]) return;
+        NSInteger version = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+        if (version < 16 || version > 17) return;
+        dispatch_async(dispatch_get_main_queue(), ^{ ICXStart(); });
+    }
+}
