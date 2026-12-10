@@ -148,7 +148,8 @@
     NSString *key = [specifier propertyForKey:@"key"];
     if (!key.length || !value) return;
     NSDictionary *ranges = @{@"speed": @[@0.25, @4], @"size": @[@16, @64], @"offsetX": @[@(-120), @120],
-                             @"offsetY": @[@(-60), @160], @"opacity": @[@0, @1], @"mode": @[@0, @2], @"fitMode": @[@0, @1]};
+                             @"offsetY": @[@(-60), @160], @"opacity": @[@0, @1], @"mode": @[@0, @2], @"fitMode": @[@0, @1],
+                             @"rotationDuration": @[@2, @30]};
     NSArray *range = ranges[key];
     if (range) {
         double number = [value doubleValue];
@@ -191,19 +192,39 @@
         @"music-identity-unverified":@"宿主缺少足够的音乐身份或结构证据",
         @"no-native-match":@"原生几何匹配未通过", @"exception":@"运行时遇到异常，已保留系统界面"
     };
-    NSString *message = @"没有运行状态文件。此页面来自 beta 3，但还不能确认 SpringBoard 已加载 beta 3。请按越狱工具正常方式注销后重试。";
+    NSString *message = @"没有运行状态文件。此页面来自 beta 4，但还不能确认 SpringBoard 已加载 beta 4。请按越狱工具正常方式注销后重试。";
     if (status) {
         id stamp = status[@"timestamp"];
         NSDate *date = [stamp isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[stamp doubleValue]] : nil;
         NSString *reason = [status[@"reason"] isKindOfClass:NSString.class] ? status[@"reason"] : @"unknown";
-        message = [NSString stringWithFormat:@"运行时版本：%@\n记录时间：%@\n状态：%@\n宿主/紧凑/右附件/音乐：%@ / %@ / %@ / %@\n开关：%@  素材：%@  播放通过：%@\n\n这是最近一次诊断快照，不代表所有设备已验证。",
+        message = [NSString stringWithFormat:@"运行时版本：%@\n记录时间：%@\n状态：%@\n宿主/紧凑/右附件/音乐：%@ / %@ / %@ / %@\n开关：%@  素材：%@  播放通过：%@\n\n计数是依次门控，前项未过时后项不会检测；不代表各播放器已验证。",
             status[@"version"] ?: @"未知", date.description ?: @"未知", reasons[reason] ?: reason,
             status[@"hostCount"] ?: @0, status[@"compactCount"] ?: @0,
             status[@"attachmentCount"] ?: @0, status[@"musicCount"] ?: @0,
             status[@"enabled"] ?: @0, status[@"assetSelected"] ?: @0, status[@"playbackAllowed"] ?: @0];
     }
     if (self.presentedViewController) return;
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"IslandCanvas beta 3 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
+    NSArray *samples = [status[@"gateSamples"] isKindOfClass:NSArray.class] ? status[@"gateSamples"] : @[];
+    NSMutableString *details = [NSMutableString string];
+    NSUInteger shown = 0;
+    for (id entry in samples) {
+        if (![entry isKindOfClass:NSDictionary.class] || shown >= 3) break;
+        NSDictionary *sample = entry;
+        [details appendFormat:@"\n\n样本 %lu：%@ [%@]\n容器：%@ [%@]",
+            (unsigned long)++shown, sample[@"element"] ?: @"?", sample[@"elementBounds"] ?: @"?",
+            sample[@"containerClass"] ?: @"未匹配", sample[@"containerBounds"] ?: @"?"];
+        for (NSString *gate in @[@"container", @"attachment", @"identity"])
+            if ([sample[gate] isKindOfClass:NSDictionary.class])
+                [details appendFormat:@"\n%@：%@", gate, sample[gate]];
+        if (details.length > 2200) break;
+    }
+    if (details.length) message = [message stringByAppendingString:details];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"IslandCanvas beta 4 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
+    if (status) [alert addAction:[UIAlertAction actionWithTitle:@"复制完整诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        NSData *json = [NSJSONSerialization dataWithJSONObject:status options:NSJSONWritingPrettyPrinted error:NULL];
+        NSString *text = json.length <= 32768 ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
+        if (text.length) UIPasteboard.generalPasteboard.string = text;
+    }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }

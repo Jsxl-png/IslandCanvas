@@ -24,6 +24,7 @@ jobs:
           gh api "repos/$REPOSITORY/actions/runs/$RUN_ID" > /tmp/build.json
           test "$(jq -r .conclusion /tmp/build.json)" = success
           test "$(jq -r .path /tmp/build.json)" = .github/workflows/build.yml
+          test "$(jq -r .head_sha /tmp/build.json)" = "$GITHUB_SHA"
           printf 'BUILD_SHA=%s\n' "$(jq -r .head_sha /tmp/build.json)" >> "$GITHUB_ENV"
       - name: Download verified packages
         uses: actions/download-artifact@v4
@@ -40,7 +41,7 @@ jobs:
           for scheme in rootless roothide; do
             mapfile -t packages < <(find "dist/IslandCanvas-$scheme" -type f -name '*.deb')
             test "${#packages[@]}" -eq 1
-            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.3-$scheme.deb"
+            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.4-$scheme.deb"
             dpkg-deb --info "${packages[0]}"
           done
           (cd release && sha256sum *.deb > SHA256SUMS.txt)
@@ -48,7 +49,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh release create v0.1.0-beta.3 release/* --repo "$REPOSITORY" \
+          gh release create v0.1.0-beta.4 release/* --repo "$REPOSITORY" \
             --target "$BUILD_SHA" --prerelease \
-            --title 'IslandCanvas 0.1.0 beta 3 — Preferences stability and audio diagnostics' \
-            --notes "Avoids the unsupported PSListController tableView selector on iOS 16; adds runtime status diagnostics and bounded fail-closed portal/source-layer matching. Built from $BUILD_SHA in run $RUN_ID. Rootless and RootHide only; iOS/iPadOS 15.0–17.0 remains a target, not device certification. No device installation/runtime validation has been performed. Install only the package matching your bootstrap."
+            --title 'IslandCanvas 0.1.0 beta 4 — Measured native host compatibility and optional image rotation' \
+            --notes "Adds bounded per-gate runtime diagnostics, measured native host compatibility and opt-in image/GIF rotation. Reimplements behavior independently; no third-party dylib or artwork is bundled. Built from $BUILD_SHA in run $RUN_ID. Rootless and RootHide only; iOS/iPadOS 15.0–17.0 remains a target, not device certification. No device installation/runtime validation has been performed. Install only the package matching your bootstrap."

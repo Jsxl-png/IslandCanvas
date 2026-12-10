@@ -20,7 +20,7 @@
  *
  * Build: Objective-C ARC, arm64/arm64e, deployment iOS 15, UIKit/Foundation/
  * AVFoundation/QuartzCore. This .m deliberately implements the exact
- * SAUIElementView -layoutSubviews hook through libobjc, rather than putting
+ * SAUIElementView / _SAUIProvidedViewContainerView layout hooks through libobjc, rather than putting
  * Logos directives into a .m compilation unit. It can coexist with Logos;
  * no substrate linkage or private class symbol is required.
  *
@@ -30,7 +30,9 @@
  * local now-playing identity (or bounded remote-canvas structural evidence) +
  * a compact local ancestor + one <=64pt right attachment.
  * Opaque/unidentifiable/expanded/satellite hosts fall back in automatic mode.
- * We never hide a UIView, a generic CALayer, the left artwork, or a container.
+ * We never hide a UIView, the left artwork or an activity container. A direct
+ * generic layer is eligible only under the measured provided-container rule
+ * with explicit NowPlaying evidence, verified playback and right-side geometry.
  * showWhenPaused permits a freshly verified paused audio item; it never
  * bypasses lock, metadata freshness, media-type or native-host identity checks.
  * MediaRemote is optional, dynamically loaded, and never
@@ -51,6 +53,7 @@
 #import <stdlib.h>
 #import <string.h>
 #import "../Shared/ICShared.h"
+#import "ICMeasuredSignature.h"
 
 #if defined(__APPLE__) && TARGET_OS_IOS
 /* Declaration only; never use [SAUIElementView class], which would link it. */
@@ -62,8 +65,8 @@ static dispatch_queue_t ICStoreQueue;
 static NSUInteger ICStoreGeneration;
 static NSHashTable *ICHosts;
 static NSMutableArray *ICObservers;
-static Class ICHostClass;
-static IMP ICOriginalLayout;
+static Class ICHostClass, ICProvidedHostClass;
+static IMP ICOriginalLayout, ICOriginalProvidedLayout;
 static BOOL ICRefreshing, ICRefreshQueued;
 static int ICNotifyToken = -1;
 static int ICLockToken = -1;
@@ -139,6 +142,10 @@ static void ICRestoreSnapshots(NSArray<ICLayerSnapshot *> *records) {
     if (view.alpha != opacity) view.alpha = opacity;
     double speed = [ICSettings[@"speed"] doubleValue];
     if (view.speed != speed) view.speed = speed;
+    BOOL rotates = [ICSettings[@"rotateArtwork"] boolValue];
+    if (view.rotatesImages != rotates) view.rotatesImages = rotates;
+    double rotation = [ICSettings[@"rotationDuration"] doubleValue];
+    if (view.rotationDuration != rotation) view.rotationDuration = rotation;
     NSInteger fit = [ICSettings[@"fitMode"] integerValue];
     if (view.fitMode != fit) view.fitMode = fit;
     if (![self.loadedAsset isEqualToDictionary:ICAsset]) {
@@ -159,14 +166,18 @@ static void ICRestoreSnapshots(NSArray<ICLayerSnapshot *> *records) {
 @end
 
 @interface ICHostState : ICPresentation
-@property(nonatomic, weak) UIView *host; /* Observed SAUIElementView, not necessarily the pill. */
+@property(nonatomic, weak) UIView *host; /* Observed element/provided container, not necessarily the pill. */
 @property(nonatomic, weak) UIView *container; /* Validated compact ancestor; never retained. */
 @property(nonatomic, strong) NSMutableArray<ICLayerSnapshot *> *records;
+@property(nonatomic, strong) NSMutableDictionary *diagnostic;
 - (void)restore;
 @end
 @implementation ICHostState
 - (instancetype)init {
-    if ((self = [super init])) _records = [NSMutableArray array];
+    if ((self = [super init])) {
+        _records = [NSMutableArray array];
+        _diagnostic = [NSMutableDictionary dictionary];
+    }
     return self;
 }
 - (void)restore {
@@ -183,8 +194,12 @@ static ICLayerSnapshot *ICRecordFor(ICHostState *state, CALayer *layer) {
     for (ICLayerSnapshot *r in state.records) if (r.layer == layer) return r;
     return nil;
 }
+static BOOL ICIsObservedHost(UIView *host) {
+    return (ICHostClass && [host isKindOfClass:ICHostClass]) ||
+        (ICProvidedHostClass && [host isKindOfClass:ICProvidedHostClass]);
+}
 static void ICObserveHost(UIView *host) {
-    if (!ICHostClass || ![host isKindOfClass:ICHostClass]) return;
+    if (!ICIsObservedHost(host)) return;
     ICHostState *state = objc_getAssociatedObject(host, &ICHostStateKey);
     if (!state) {
         state = [ICHostState new];
@@ -477,8 +492,27 @@ static BOOL ICLayerVisible(CALayer *layer, ICHostState *state) {
 @interface ICAttachment : NSObject
 @property(nonatomic, strong) CALayer *layer;
 @property(nonatomic) CGRect rect;
+@property(nonatomic) BOOL measuredSignature;
 @end
 @implementation ICAttachment @end
+
+/* Bounded, non-content diagnostics: no title, artwork, raw remote IDs or
+ * unrestricted hierarchy dumps. Values are captured only on the main queue. */
+static NSString *ICClassLabel(id object) {
+    NSString *name = object ? NSStringFromClass(object_getClass(object)) : @"none";
+    return name.length > 80 ? [name substringToIndex:80] : name;
+}
+static NSString *ICRectLabel(CGRect rect) {
+    if (!ICFiniteRect(rect)) return @"invalid";
+    return [NSString stringWithFormat:@"%.1f,%.1f %.1fx%.1f", rect.origin.x,
+        rect.origin.y, rect.size.width, rect.size.height];
+}
+static void ICNote(ICHostState *state, NSString *gate, NSString *code) {
+    if (!state.diagnostic) state.diagnostic = [NSMutableDictionary dictionary];
+    NSMutableDictionary *notes = state.diagnostic[gate];
+    if (!notes) { notes = [NSMutableDictionary dictionary]; state.diagnostic[gate] = notes; }
+    if (notes.count < 16 || notes[code]) notes[code] = @([notes[code] unsignedIntegerValue] + 1);
+}
 
 static BOOL ICLargeRemoteLayer(CALayer *layer);
 static BOOL ICSubtreeHasLargeRemoteLayer(CALayer *root) {
@@ -498,12 +532,46 @@ static BOOL ICSubtreeHasLargeRemoteLayer(CALayer *root) {
     }
     return stack.count != 0; /* Budget exhaustion is not proof of safety. */
 }
+/* The user-supplied sample uses direct layers in this exact container and
+ * sizes 2x22 / 22x22 for its dance path. Size alone is never sufficient. */
+static BOOL ICIsMeasuredProvidedLayer(CALayer *layer) {
+    if (!ICProvidedHostClass || !ICMeasuredWaveformSize(layer.bounds.size.width,
+        layer.bounds.size.height)) return NO;
+    id parent = layer.superlayer.delegate;
+    if (![parent isKindOfClass:ICProvidedHostClass] || ((UIView *)parent).layer != layer.superlayer)
+        return NO;
+    /* A UIView's backing layer is not an anonymous waveform attachment. */
+    return ![layer.delegate isKindOfClass:UIView.class];
+}
+/* Generic measured layers cannot borrow the old CALayerHost-only subtree
+ * assumption. Every descendant must remain within the same small output rect. */
+static BOOL ICMeasuredSubtreeSafe(CALayer *root) {
+    if (!root || !ICFiniteRect(root.bounds)) return NO;
+    NSMutableArray<NSArray *> *stack = [NSMutableArray arrayWithObject:@[root, @0]];
+    NSUInteger budget = 96;
+    while (stack.count && budget--) {
+        NSArray *entry = stack.lastObject;
+        [stack removeLastObject];
+        CALayer *layer = entry[0];
+        NSUInteger depth = [entry[1] unsignedIntegerValue];
+        if (ICIdentityKind(layer) < 0 || ICIdentityKind(layer.delegate) < 0) return NO;
+        if (layer != root) {
+            CGRect rect = [layer convertRect:layer.bounds toLayer:root];
+            if (!ICFiniteRect(rect) || !CGRectContainsRect(CGRectInset(root.bounds, -.5, -.5), rect))
+                return NO;
+        }
+        NSArray *children = layer.sublayers.copy ?: @[];
+        if (depth >= 8 && children.count) return NO;
+        for (CALayer *child in children) [stack addObject:@[child, @(depth + 1)]];
+    }
+    return stack.count == 0;
+}
 static NSArray<ICAttachment *> *ICFindAttachments(ICHostState *state) {
     UIView *host = state.container;
-    if (!host) return @[];
+    if (!host) { ICNote(state, @"attachment", @"no-container"); return @[]; }
     NSMutableArray<ICAttachment *> *result = [NSMutableArray array];
     NSMutableArray<NSArray *> *stack = [NSMutableArray arrayWithObject:@[host.layer, @0]];
-    NSUInteger budget = 160;
+    NSUInteger budget = 160, typedCount = 0;
     BOOL incomplete = NO;
     while (stack.count && budget--) {
         NSArray *entry = stack.lastObject;
@@ -511,31 +579,54 @@ static NSArray<ICAttachment *> *ICFindAttachments(ICHostState *state) {
         CALayer *layer = entry[0];
         NSUInteger depth = [entry[1] unsignedIntegerValue];
         if (layer == state.media.layer || [layer.delegate isKindOfClass:ICMediaView.class]) continue;
-        if (!ICLayerVisible(layer, state)) continue;
-        if (layer != host.layer && ICIsAttachmentLayer(layer)) {
+        BOOL measured = layer != host.layer && ICIsMeasuredProvidedLayer(layer);
+        BOOL typed = layer != host.layer && (ICIsAttachmentLayer(layer) || measured);
+        if (typed) ++typedCount;
+        if (!ICLayerVisible(layer, state)) {
+            if (typed) ICNote(state, @"attachment", @"hidden");
+            continue;
+        }
+        if (typed) {
             CGRect bounds = layer.bounds;
             CGRect r = [layer convertRect:bounds toLayer:host.layer];
-            if (ICFiniteRect(bounds) && ICFiniteRect(r) && bounds.size.width <= 64 &&
-                bounds.size.height <= 64 && r.size.width <= 64 && r.size.height <= 64 &&
-                CGRectGetMinX(r) >= CGRectGetMidX(host.bounds) &&
-                r.size.width >= 4 && r.size.height >= 4 &&
-                CGRectContainsRect(CGRectInset(host.bounds, -.5, -.5), r)) {
-                /* Hiding a portal hides its complete render subtree. A large
-                 * remote canvas below it is not proven clipped to this tiny
-                 * right-hand rect, so never treat the parent as safe. */
-                if (ICSubtreeHasLargeRemoteLayer(layer)) return @[];
+            NSString *reject = nil;
+            if (!ICFiniteRect(bounds) || bounds.size.width > 64 || bounds.size.height > 64)
+                reject = @"raw-size";
+            else if (!ICFiniteRect(r) || r.size.width > 64 || r.size.height > 64 ||
+                r.size.width < (measured ? 1 : 4) || r.size.height < 4) reject = @"converted-size";
+            else if (CGRectGetMinX(r) < CGRectGetMidX(host.bounds)) reject = @"not-right";
+            else if (!CGRectContainsRect(CGRectInset(host.bounds, -.5, -.5), r)) reject = @"outside-container";
+            if (reject) ICNote(state, @"attachment", reject);
+            else {
+                /* Never hide a small parent containing an unbounded remote canvas. */
+                if (ICSubtreeHasLargeRemoteLayer(layer)) {
+                    ICNote(state, @"attachment", @"large-or-incomplete-descendant");
+                    return @[];
+                }
+                if (measured && !ICMeasuredSubtreeSafe(layer)) {
+                    ICNote(state, @"attachment", @"measured-subtree-unverified"); return @[];
+                }
                 ICAttachment *attachment = [ICAttachment new];
                 attachment.layer = layer;
                 attachment.rect = r;
+                attachment.measuredSignature = measured;
                 [result addObject:attachment];
-                if (result.count > 1) return @[];
-                continue; /* Portal descendants are already part of its output. */
+                if (result.count > 1) { ICNote(state, @"attachment", @"multiple-candidates"); return @[]; }
+                state.diagnostic[@"candidate"] = @{ @"class":ICClassLabel(layer),
+                    @"bounds":ICRectLabel(bounds), @"rect":ICRectLabel(r), @"depth":@(depth),
+                    @"measuredProvidedSignature":@(measured) };
+                continue;
             }
         }
         NSArray *children = layer.sublayers.copy ?: @[];
-        if (depth >= 8 && children.count) { incomplete = YES; break; }
+        if (depth >= 8 && children.count) {
+            ICNote(state, @"attachment", @"depth-limit"); incomplete = YES; break;
+        }
         for (CALayer *child in children) [stack addObject:@[child, @(depth + 1)]];
     }
+    if (stack.count && !incomplete) ICNote(state, @"attachment", @"budget-limit");
+    if (!typedCount) ICNote(state, @"attachment", @"no-typed-layer");
+    if (!stack.count && !incomplete && result.count == 1) ICNote(state, @"attachment", @"unique");
     return (stack.count || incomplete) ? @[] : result;
 }
 static CALayer *ICPortalSource(CALayer *layer) {
@@ -566,7 +657,7 @@ static BOOL ICIsInAttachmentSubtree(CALayer *layer, NSArray<ICAttachment *> *att
 }
 static BOOL ICHostHasLargeRemoteAudioLayer(ICHostState *state, NSArray<ICAttachment *> *attachments) {
     UIView *host = state.container;
-    if (!host) return NO;
+    if (!host) { ICNote(state, @"identity", @"no-container"); return NO; }
     NSMutableArray<NSArray *> *stack = [NSMutableArray arrayWithObject:@[host.layer, @0]];
     NSUInteger budget = 256;
     BOOL found = NO;
@@ -577,47 +668,58 @@ static BOOL ICHostHasLargeRemoteAudioLayer(ICHostState *state, NSArray<ICAttachm
         NSUInteger depth = [entry[1] unsignedIntegerValue];
         if (layer == state.media.layer || ICIsInAttachmentSubtree(layer, attachments) ||
             !ICLayerVisible(layer, state)) continue;
-        if (ICIdentityKind(layer) < 0 || ICIdentityKind(layer.delegate) < 0) return NO;
+        if (ICIdentityKind(layer) < 0 || ICIdentityKind(layer.delegate) < 0) {
+            ICNote(state, @"identity", @"explicit-deny"); return NO;
+        }
         if (ICLargeRemoteLayer(layer)) found = YES;
         NSArray *children = layer.sublayers.copy ?: @[];
-        if (depth >= 16 && children.count) return NO;
+        if (depth >= 16 && children.count) { ICNote(state, @"identity", @"depth-limit"); return NO; }
         for (CALayer *child in children) [stack addObject:@[child, @(depth + 1)]];
     }
-    if (stack.count) return NO; /* An incomplete tree cannot establish identity. */
-    if (found) return YES;
+    if (stack.count) { ICNote(state, @"identity", @"budget-limit"); return NO; }
+    if (found) { ICNote(state, @"identity", @"large-remote-local"); return YES; }
     /* Some iOS 16 portals expose the remote canvas only through sourceLayer,
      * outside the local sublayer tree. Treat that relationship as evidence,
      * but never as a layer to hide and never accept a source attached back to
      * the candidate portal subtree. */
     for (ICAttachment *attachment in attachments) {
         CALayer *source = ICPortalSource(attachment.layer);
+        ICNote(state, @"identity", source ? @"source-available" : @"source-unavailable");
         if (!source || source == attachment.layer ||
             ICIsInAttachmentSubtree(source, attachments)) continue;
         CALayer *cursor = source;
         for (NSUInteger depth = 0; cursor && depth < 8; ++depth, cursor = cursor.superlayer) {
-            if (ICIdentityKind(cursor) < 0 || ICIdentityKind(cursor.delegate) < 0) return NO;
-            if (ICLargeRemoteLayer(cursor)) return YES;
+            if (ICIdentityKind(cursor) < 0 || ICIdentityKind(cursor.delegate) < 0) {
+                ICNote(state, @"identity", @"explicit-deny"); return NO;
+            }
+            if (ICLargeRemoteLayer(cursor)) { ICNote(state, @"identity", @"large-remote-source"); return YES; }
             if (cursor.hidden || cursor.opacity <= .02) break;
         }
     }
+    ICNote(state, @"identity", @"no-large-remote-evidence");
     return NO;
 }
 static BOOL ICHostSaysMusic(ICHostState *state, NSArray<ICAttachment *> *attachments) {
     BOOL positive = NO;
     UIView *host = state.container;
     UIView *ancestor = host;
-    for (NSUInteger depth = 0; ancestor && depth < 1; ++depth, ancestor = ancestor.superview) {
+    for (NSUInteger depth = 0; ancestor && depth < 6; ++depth, ancestor = ancestor.superview) {
         if (ancestor == host.window) break;
-        if (ancestor != host && ancestor.bounds.size.width >= host.window.bounds.size.width * .95) break;
+        if (ancestor != host && (ancestor.bounds.size.width > 320 ||
+            ancestor.bounds.size.height > 96 ||
+            ancestor.bounds.size.width >= host.window.bounds.size.width * .95)) break;
         NSInteger kind = ICIdentityKind(ancestor);
-        if (kind < 0) return NO;
+        if (kind < 0) { ICNote(state, @"identity", @"explicit-deny"); return NO; }
         positive |= kind > 0;
         UIResponder *responder = ancestor.nextResponder;
         if ([responder isKindOfClass:UIViewController.class]) {
             kind = ICIdentityKind(responder);
-            if (kind < 0) return NO;
+            if (kind < 0) { ICNote(state, @"identity", @"explicit-deny"); return NO; }
             positive |= kind > 0;
         }
+        /* Do not inherit identity from another activity beyond this owner. */
+        if ([NSStringFromClass(object_getClass(ancestor)) isEqualToString:@"SBSystemApertureContainerView"])
+            break;
     }
     /* Only this element's descendants, never siblings or a whole window. */
     NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:host];
@@ -629,13 +731,14 @@ static BOOL ICHostSaysMusic(ICHostState *state, NSArray<ICAttachment *> *attachm
         /* A nested aperture element has its own identity, not its parent's. */
         /* Small nested SAUIElementViews are often the actual waveform hosts. */
         NSInteger kind = ICIdentityKind(view);
-        if (kind < 0) return NO;
+        if (kind < 0) { ICNote(state, @"identity", @"explicit-deny"); return NO; }
         positive |= kind > 0;
         [stack addObjectsFromArray:view.subviews.copy];
     }
-    if (stack.count) return NO;
+    if (stack.count) { ICNote(state, @"identity", @"view-budget-limit"); return NO; }
     for (ICAttachment *attachment in attachments) {
         CALayer *source = ICPortalSource(attachment.layer);
+        ICNote(state, @"identity", source ? @"source-available" : @"source-unavailable");
         for (CALayer *layer in @[attachment.layer, source ?: attachment.layer]) {
             CALayer *cursor = layer;
             for (NSUInteger depth = 0; cursor && depth < 6; ++depth, cursor = cursor.superlayer) {
@@ -645,11 +748,19 @@ static BOOL ICHostSaysMusic(ICHostState *state, NSArray<ICAttachment *> *attachm
                     cursor.bounds.size.width > 320) break;
                 NSInteger kind = ICIdentityKind(cursor);
                 NSInteger delegateKind = ICIdentityKind(cursor.delegate);
-                if (kind < 0 || delegateKind < 0) return NO;
+                if (kind < 0 || delegateKind < 0) { ICNote(state, @"identity", @"explicit-deny"); return NO; }
                 positive |= kind > 0 || delegateKind > 0;
                 if (cursor == host.layer) break;
             }
         }
+    }
+    if (positive) ICNote(state, @"identity", @"positive-local-or-source");
+    BOOL measured = NO;
+    for (ICAttachment *attachment in attachments) measured |= attachment.measuredSignature;
+    if (measured) {
+        /* Unlike the legacy sample, never infer NowPlaying from playback + size. */
+        ICNote(state, @"identity", positive ? @"measured-explicit-owner" : @"measured-owner-unverified");
+        return positive;
     }
     return positive || (ICPlaybackAllowed() && ICHostHasLargeRemoteAudioLayer(state, attachments));
 }
@@ -872,7 +983,7 @@ static void ICShowFloating(void) {
 #pragma mark - Exact-class runtime hook, discovery and coordinated updates
 
 static void ICScanExistingHosts(void) {
-    if (!ICHostClass) return;
+    if (!ICHostClass && !ICProvidedHostClass) return;
     NSUInteger budget = 1200;
     for (UIWindow *window in ICApplicationWindows()) {
         if (window == ICFloatWindow || window.hidden || window.screen != UIScreen.mainScreen) continue;
@@ -882,7 +993,7 @@ static void ICScanExistingHosts(void) {
             UIView *view = stack.lastObject;
             [stack removeLastObject];
             if ([view isKindOfClass:ICMediaView.class]) continue;
-            if ([view isKindOfClass:ICHostClass]) ICObserveHost(view);
+            if (ICIsObservedHost(view)) ICObserveHost(view);
             [stack addObjectsFromArray:view.subviews.copy];
         }
         if (!budget) break;
@@ -890,27 +1001,27 @@ static void ICScanExistingHosts(void) {
 }
 typedef struct ICLayoutCall {
     const void *object;
+    IMP hook;
     struct ICLayoutCall *previous;
 } ICLayoutCall;
 static __thread ICLayoutCall *ICLayoutStack;
-static void ICLayoutSubviews(id object, SEL selector) {
-    /* A chained hook/super implementation may redispatch layoutSubviews to
-     * the same receiver. A per-thread receiver stack prevents original-IMP
-     * recursion without suppressing legitimate layouts of other views. */
+static void ICPerformLayout(id object, SEL selector, IMP original, IMP hook) {
+    /* Reject receiver+hook recursion, not receiver alone: if both exact host
+     * classes occur in a superclass chain, each original must still execute. */
     const void *identity = (__bridge const void *)object;
     for (ICLayoutCall *call = ICLayoutStack; call; call = call->previous)
-        if (call->object == identity) return;
-    ICLayoutCall call = { identity, ICLayoutStack };
+        if (call->object == identity && call->hook == hook) return;
+    ICLayoutCall call = { identity, hook, ICLayoutStack };
     ICLayoutStack = &call;
     @try {
         if (NSThread.isMainThread && ICChosenHost.records.count &&
-            [(UIView *)object isDescendantOfView:ICChosenHost.container]) {
+            ([(UIView *)object isDescendantOfView:ICChosenHost.container] ||
+             [ICChosenHost.container isDescendantOfView:(UIView *)object])) {
             /* Let the system recompute its own visibility on every layout. */
             ICRestoreSnapshots(ICChosenHost.records.copy);
             [ICChosenHost.records removeAllObjects];
         }
-        IMP original = ICOriginalLayout;
-        if (original && original != (IMP)ICLayoutSubviews)
+        if (original && original != hook)
             ((void (*)(id, SEL))original)(object, selector);
     } @finally { ICLayoutStack = call.previous; }
     /* Preserve the original call/exception behavior; isolate only our work. */
@@ -925,6 +1036,12 @@ static void ICLayoutSubviews(id object, SEL selector) {
     @try { ICObserveHost(object); }
     @catch (__unused NSException *exception) { }
 }
+static void ICLayoutSubviews(id object, SEL selector) {
+    ICPerformLayout(object, selector, ICOriginalLayout, (IMP)ICLayoutSubviews);
+}
+static void ICProvidedLayoutSubviews(id object, SEL selector) {
+    ICPerformLayout(object, selector, ICOriginalProvidedLayout, (IMP)ICProvidedLayoutSubviews);
+}
 static Method ICOwnMethod(Class cls, SEL selector) {
     unsigned int count = 0;
     Method found = NULL;
@@ -934,30 +1051,34 @@ static Method ICOwnMethod(Class cls, SEL selector) {
     free(methods);
     return found;
 }
-static void ICInstallHook(void) {
-    if (ICOriginalLayout) return;
-    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 16) {
-        Class cls = NSClassFromString(@"SAUIElementView");
-        if (!cls || ![cls isSubclassOfClass:UIView.class]) return;
-        SEL selector = @selector(layoutSubviews);
-        Method method = class_getInstanceMethod(cls, selector);
-        const char *encoding = method ? method_getTypeEncoding(method) : NULL;
-        if (!encoding || encoding[0] != 'v' || method_getNumberOfArguments(method) != 2) return;
-        /* class_getInstanceMethod can return UIView's inherited Method. Add an
-         * owned entry first; never method_setImplementation on the superclass. */
-        Method local = ICOwnMethod(cls, selector);
-        if (!local) {
-            class_addMethod(cls, selector, method_getImplementation(method), encoding);
-            local = ICOwnMethod(cls, selector);
-        }
-        if (!local || method_getImplementation(local) == (IMP)ICLayoutSubviews) return;
-        ICHostClass = cls;
-        /* Publish a callable predecessor before another thread can enter us. */
-        ICOriginalLayout = method_getImplementation(local);
-        IMP previous = method_setImplementation(local, (IMP)ICLayoutSubviews);
-        if (previous && previous != (IMP)ICLayoutSubviews) ICOriginalLayout = previous;
-        ICScanExistingHosts();
+static BOOL ICInstallLayoutHook(NSString *name, Class *storedClass, IMP *storedOriginal, IMP replacement) {
+    if (*storedOriginal) return NO;
+    Class cls = NSClassFromString(name);
+    if (!cls || ![cls isSubclassOfClass:UIView.class]) return NO;
+    SEL selector = @selector(layoutSubviews);
+    Method method = class_getInstanceMethod(cls, selector);
+    const char *encoding = method ? method_getTypeEncoding(method) : NULL;
+    if (!encoding || encoding[0] != 'v' || method_getNumberOfArguments(method) != 2) return NO;
+    /* Never modify UIView's inherited Method in place. */
+    Method local = ICOwnMethod(cls, selector);
+    if (!local) {
+        class_addMethod(cls, selector, method_getImplementation(method), encoding);
+        local = ICOwnMethod(cls, selector);
     }
+    if (!local || method_getImplementation(local) == replacement) return NO;
+    *storedClass = cls;
+    *storedOriginal = method_getImplementation(local);
+    IMP previous = method_setImplementation(local, replacement);
+    if (previous && previous != replacement) *storedOriginal = previous;
+    return YES;
+}
+static void ICInstallHook(void) {
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 16) return;
+    BOOL added = ICInstallLayoutHook(@"SAUIElementView", &ICHostClass,
+        &ICOriginalLayout, (IMP)ICLayoutSubviews);
+    added |= ICInstallLayoutHook(@"_SAUIProvidedViewContainerView", &ICProvidedHostClass,
+        &ICOriginalProvidedLayout, (IMP)ICProvidedLayoutSubviews);
+    if (added) ICScanExistingHosts();
 }
 
 static BOOL ICDiagnosticQueued;
@@ -965,12 +1086,23 @@ static void ICWriteRuntimeStatus(NSString *reason, NSUInteger compactCount,
                                  NSUInteger attachmentCount, NSUInteger musicCount) {
     static CFTimeInterval lastWrite;
     static NSDictionary *lastState;
+    NSMutableArray *samples = [NSMutableArray array];
+    for (ICHostState *host in ICHosts.allObjects) {
+        if (!host.diagnostic.count) continue;
+        NSMutableDictionary *sample = [host.diagnostic mutableCopy];
+        for (NSString *key in @[@"attachment", @"identity", @"container"])
+            if ([sample[key] isKindOfClass:NSDictionary.class]) sample[key] = [sample[key] copy];
+        [samples addObject:[sample copy]];
+        if (samples.count >= 6) break;
+    }
     NSDictionary *state = @{
-        @"version":@"0.1.0-beta.3", @"reason":reason,
+        @"version":@"0.1.0-beta.4", @"reason":reason,
+        @"gateSamples":samples, @"diagnosticSchema":@2,
         @"enabled":@([ICSettings[@"enabled"] boolValue]),
         @"assetSelected":@(ICAsset != nil), @"locked":@(ICLocked),
         @"mode":ICSettings[@"mode"] ?: @0,
-        @"hookInstalled":@(ICOriginalLayout != NULL), @"hostCount":@(ICHosts.allObjects.count),
+        @"hookInstalled":@(ICOriginalLayout != NULL || ICOriginalProvidedLayout != NULL),
+        @"elementHook":@(ICOriginalLayout != NULL), @"providedHook":@(ICOriginalProvidedLayout != NULL), @"hostCount":@(ICHosts.allObjects.count),
         @"compactCount":@(compactCount), @"attachmentCount":@(attachmentCount),
         @"musicCount":@(musicCount), @"mediaRemoteAvailable":@(ICMRGetInfo != NULL),
         @"playbackAllowed":@(ICPlaybackAllowed())
@@ -990,7 +1122,8 @@ static void ICWriteRuntimeStatus(NSString *reason, NSUInteger compactCount,
             NSString *path = [ICRootDirectory() stringByAppendingPathComponent:@"runtime-status.plist"];
             NSData *data = [NSPropertyListSerialization dataWithPropertyList:record
                 format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
-            if (data) [data writeToFile:path options:NSDataWritingAtomic error:NULL];
+            if (data.length && data.length <= 16384)
+                [data writeToFile:path options:NSDataWritingAtomic error:NULL];
             dispatch_async(dispatch_get_main_queue(), ^{ ICDiagnosticQueued = NO; });
         }
     });
@@ -1010,17 +1143,30 @@ static void ICRefresh(void) {
         CGRect selectedFrame = CGRectZero;
         NSUInteger compactCount = 0, attachmentCount = 0, musicCount = 0;
         CGFloat bestScore = -1;
+        for (ICHostState *state in states) [state.diagnostic removeAllObjects];
         if (enabled && mode != 2) {
             for (ICHostState *state in states) {
                 UIView *element = state.host;
-                if (!element || !ICHostClass || ![element isKindOfClass:ICHostClass]) continue;
+                if (!element || !ICIsObservedHost(element)) continue;
+                state.diagnostic[@"element"] = ICClassLabel(element);
+                state.diagnostic[@"elementBounds"] = ICRectLabel(element.bounds);
                 UIView *host = ICCompactContainer(element);
+                if (host) {
+                    NSUInteger depth = 0;
+                    for (UIView *cursor = element; cursor && cursor != host && depth < 6;
+                         cursor = cursor.superview) ++depth;
+                    state.diagnostic[@"containerClass"] = ICClassLabel(host);
+                    state.diagnostic[@"containerBounds"] = ICRectLabel(host.bounds);
+                    state.diagnostic[@"containerDepth"] = @(depth);
+                } else ICNote(state, @"container", @"no-compact-ancestor");
                 if (state.container != host) { [state restore]; state.container = host; }
                 if (!host) continue;
                 ++compactCount;
                 /* Two observed leaves may resolve to one parent. Only its current
                  * owner can assess snapshots hidden by us, avoiding duplicate hides. */
-                if (ICChosenHost && ICChosenHost != state && ICChosenHost.container == host) continue;
+                if (ICChosenHost && ICChosenHost != state && ICChosenHost.container == host) {
+                    ICNote(state, @"container", @"duplicate-owner"); continue;
+                }
                 NSArray<ICAttachment *> *attachments = ICFindAttachments(state);
                 if (attachments.count) ++attachmentCount;
                 if (!attachments.count || !ICHostSaysMusic(state, attachments)) continue;
@@ -1054,7 +1200,7 @@ static void ICRefresh(void) {
         else if (!ICPlaybackAllowed()) reason = @"playback-unverified";
         else if (selected) reason = ICPresentationReady(selected) ? @"native-ready" : @"native-loading";
         else if (mode == 2) reason = @"compatibility-mode";
-        else if (!ICOriginalLayout) reason = @"hook-unavailable";
+        else if (!ICOriginalLayout && !ICOriginalProvidedLayout) reason = @"hook-unavailable";
         else if (!compactCount) reason = @"no-compact-host";
         else if (!attachmentCount) reason = @"no-unique-right-attachment";
         else if (!musicCount) reason = @"music-identity-unverified";

@@ -50,6 +50,8 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
  * Playback also pauses for hidden/detached views and inactive applications. */
 @interface ICMediaView : UIView
 @property(nonatomic) double speed; /* Clamped to .25 ... 4; default 1. */
+@property(nonatomic) BOOL rotatesImages; /* Ready images/GIFs only; default NO. Video is unchanged. */
+@property(nonatomic) double rotationDuration; /* Seconds/turn at speed 1; clamped 2 ... 30; default 8. */
 @property(nonatomic, getter=isActive) BOOL active;
 @property(nonatomic) NSInteger fitMode; /* 0 aspectFit, 1 aspectFill. */
 - (void)loadAsset:(nullable NSDictionary *)asset; /* nil cancels and clears. */

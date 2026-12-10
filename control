@@ -1,6 +1,6 @@
 Package: com.jsxl.islandcanvas
 Name: IslandCanvas
-Version: 0.1.0~beta3
+Version: 0.1.0~beta4
 Architecture: iphoneos-arm64
 Description: Custom Dynamic Island music visualizer with a GIF/image/video media library and Preferences pane.
 Maintainer: Jsxl-png

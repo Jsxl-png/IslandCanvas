@@ -35,7 +35,8 @@ class SourceContracts(unittest.TestCase):
 
     def test_slider_bounds(self):
         sliders = [x for x in PLIST['items'] if x.get('cellClass') == 'ICSliderCell']
-        self.assertEqual(len(sliders), 5)
+        self.assertEqual({x['key'] for x in sliders},
+                         {'speed', 'size', 'opacity', 'offsetX', 'offsetY', 'rotationDuration'})
         for item in sliders:
             self.assertLessEqual(item['min'], item['default'])
             self.assertLessEqual(item['default'], item['max'])
@@ -52,10 +53,22 @@ class SourceContracts(unittest.TestCase):
     def test_structural_match_remains_audio_gated(self):
         self.assertIn('positive || (ICPlaybackAllowed() && ICHostHasLargeRemoteAudioLayer(state, attachments))', TWEAK)
         self.assertIn('if (!attachments.count || !ICHostSaysMusic(state, attachments)) continue;', TWEAK)
-        self.assertIn('if (stack.count) return NO;', TWEAK)
-        self.assertIn('if (result.count > 1) return @[];', TWEAK)
-        self.assertIn('bounds.size.width <= 64', TWEAK)
-        self.assertIn('CGRectGetMinX(r) >= CGRectGetMidX(host.bounds)', TWEAK)
+        self.assertRegex(TWEAK, r'if \(stack\.count\) \{ ICNote\(state, @"identity", @"budget-limit"\); return NO; \}')
+        self.assertRegex(TWEAK, r'if \(result\.count > 1\) \{ ICNote\(state, @"attachment", @"multiple-candidates"\); return @\[\]; \}')
+        self.assertIn('bounds.size.width > 64', TWEAK)
+        self.assertIn('CGRectGetMinX(r) < CGRectGetMidX(host.bounds)', TWEAK)
+
+    def test_diagnostics_are_bounded_and_attachment_gates_remain_strict(self):
+        for token in ('raw-size', 'converted-size', 'not-right', 'outside-container',
+                      'depth-limit', 'budget-limit', 'multiple-candidates',
+                      'no-typed-layer', 'source-unavailable', 'explicit-deny'):
+            self.assertIn('@"' + token + '"', TWEAK)
+        self.assertIn('data.length <= 16384', TWEAK)
+        self.assertIn('samples.count >= 6', TWEAK)
+        self.assertIn('notes.count < 16 || notes[code]', TWEAK)
+        self.assertIn('return (stack.count || incomplete) ? @[] : result;', TWEAK)
+        apply = TWEAK.split('static void ICApplyNative(', 1)[1].split('#pragma mark', 1)[0]
+        self.assertLess(apply.index('if (!ICPresentationReady(state))'), apply.index('a.layer.hidden = YES'))
 
 
 if __name__ == '__main__':

@@ -8,7 +8,19 @@ on:
 permissions:
   contents: read
 jobs:
+  source-contracts:
+    name: Source and measured-signature regression checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check source contracts and execute measured size predicate
+        run: |
+          set -eu
+          python3 scripts/test-source-contracts.py
+          python3 scripts/test-animation-contracts.py
+          python3 scripts/test-measured-signature.py
   build:
+    needs: source-contracts
     name: Build ${{ matrix.scheme }} package
     runs-on: macos-15
     strategy:

@@ -46,6 +46,7 @@ static const NSUInteger ICMaxGIFFrames = 1000;
 static const NSUInteger ICThumbnailPixels = 192;
 static const double ICMaxGIFDuration = 3600.0;
 static const double ICMaxVideoDuration = 21600.0;
+static NSString * const ICImageRotationAnimationKey = @"com.jsxl.islandcanvas.image-rotation";
 
 static BOOL ICFail(NSError **error, NSInteger code, NSString *message) {
     if (error) *error = [NSError errorWithDomain:@"com.jsxl.islandcanvas.media"
@@ -88,7 +89,7 @@ static BOOL ICBoolean(id value, BOOL fallback) {
 static NSDictionary *ICDefaults(void) {
     return @{ @"enabled":@NO, @"mode":@0, @"selectedID":@"", @"speed":@1.0,
         @"size":@28.0, @"offsetX":@0.0, @"offsetY":@0.0, @"opacity":@1.0,
-        @"fitMode":@0, @"showWhenPaused":@NO };
+        @"fitMode":@0, @"showWhenPaused":@NO, @"rotateArtwork":@NO, @"rotationDuration":@8.0 };
 }
 static NSDictionary *ICNormalizeSettings(NSDictionary *s) {
     return @{ @"enabled":@(ICBoolean(s[@"enabled"], NO)),
@@ -100,7 +101,9 @@ static NSDictionary *ICNormalizeSettings(NSDictionary *s) {
         @"offsetY":@(ICNumber(s[@"offsetY"], 0, -60, 160)),
         @"opacity":@(ICNumber(s[@"opacity"], 1, 0, 1)),
         @"fitMode":@((NSInteger)ICNumber(s[@"fitMode"], 0, 0, 1)),
-        @"showWhenPaused":@(ICBoolean(s[@"showWhenPaused"], NO)) };
+        @"showWhenPaused":@(ICBoolean(s[@"showWhenPaused"], NO)),
+        @"rotateArtwork":@(ICBoolean(s[@"rotateArtwork"], NO)),
+        @"rotationDuration":@(ICNumber(s[@"rotationDuration"], 8, 2, 30)) };
 }
 
 /* All store operations serialize in-process, then flock across Preferences and
@@ -761,6 +764,7 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
 @property(nonatomic) double lastTimestamp;
 - (void)tick:(CADisplayLink *)link;
 - (void)updatePlayback;
+- (void)updateImageRotation:(BOOL)playing;
 @end
 @interface ICDisplayProxy : NSObject
 @property(nonatomic, weak) ICMediaView *view;
@@ -781,6 +785,7 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
 }
 - (void)configureMediaView {
     _speed = 1; _active = YES;
+    _rotatesImages = NO; _rotationDuration = 8;
     _applicationActive = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     self.clipsToBounds = YES;
     _imageView = [[UIImageView alloc] initWithFrame:self.bounds];
@@ -803,6 +808,7 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
     _ticket.cancelled = YES;
     [_decodeQueue cancelAllOperations];
     [_displayLink invalidate];
+    [_imageView.layer removeAnimationForKey:ICImageRotationAnimationKey];
     [_player pause]; [_looper disableLooping]; [_player removeAllItems];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
@@ -811,6 +817,15 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
 - (void)setSpeed:(double)speed {
     if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ self.speed = speed; }); return; }
     _speed = isfinite(speed) ? fmin(4, fmax(.25, speed)) : 1;
+    [self updatePlayback];
+}
+- (void)setRotatesImages:(BOOL)rotatesImages {
+    if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ self.rotatesImages = rotatesImages; }); return; }
+    _rotatesImages = rotatesImages; [self updatePlayback];
+}
+- (void)setRotationDuration:(double)rotationDuration {
+    if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ self.rotationDuration = rotationDuration; }); return; }
+    _rotationDuration = isfinite(rotationDuration) ? fmin(30, fmax(2, rotationDuration)) : 8;
     [self updatePlayback];
 }
 - (void)setActive:(BOOL)active {
@@ -856,9 +871,30 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
     for (UIView *v = self; v; v = v.superview) if (v.hidden || v.alpha <= .001) return NO;
     return YES;
 }
+- (void)updateImageRotation:(BOOL)playing {
+    CALayer *layer = self.imageView.layer;
+    if (!self.rotatesImages || !playing || !self.imageView.image ||
+        self.imageView.hidden || self.player || self.videoLayer) {
+        [layer removeAnimationForKey:ICImageRotationAnimationKey];
+        return;
+    }
+    /* Never change the model transform: removing our key restores the artwork.
+     * Only the content layer rotates; the container and its safety clip do not. */
+    double duration = self.rotationDuration / self.speed;
+    CAAnimation *current = [layer animationForKey:ICImageRotationAnimationKey];
+    if (current && fabs(current.duration - duration) < .0001) return;
+    CABasicAnimation *rotation = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    rotation.fromValue = @0;
+    rotation.toValue = @(2.0 * M_PI);
+    rotation.duration = duration;
+    rotation.repeatCount = HUGE_VALF;
+    rotation.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+    [layer addAnimation:rotation forKey:ICImageRotationAnimationKey];
+}
 - (void)updatePlayback {
     if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ [self updatePlayback]; }); return; }
     BOOL playing = [self shouldPlay];
+    [self updateImageRotation:playing];
     BOOL paused = !playing || !self.gif;
     if (self.displayLink.paused != paused) self.lastTimestamp = 0;
     self.displayLink.paused = paused;
@@ -875,6 +911,7 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self loadAsset:snapshot]; }); return;
     }
     self.ticket.cancelled = YES;
+    [self.imageView.layer removeAnimationForKey:ICImageRotationAnimationKey];
     [self.decodeQueue cancelAllOperations];
     self.ticket = [ICMediaTicket new];
     ICMediaTicket *ticket = self.ticket;
