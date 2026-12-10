@@ -26,8 +26,9 @@
  *
  * Scope: only SpringBoard renders. A filter may also inject MediaRemoteUI,
  * but its constructor returns without installing anything (no double render).
- * Native matching is deliberately fail-closed: audio playback + a local
- * now-playing identity + a compact local ancestor + one <=64pt right attachment.
+ * Native matching is deliberately fail-closed: verified audio playback + a
+ * local now-playing identity (or bounded remote-canvas structural evidence) +
+ * a compact local ancestor + one <=64pt right attachment.
  * Opaque/unidentifiable/expanded/satellite hosts fall back in automatic mode.
  * We never hide a UIView, a generic CALayer, the left artwork, or a container.
  * showWhenPaused permits a freshly verified paused audio item; it never
@@ -479,12 +480,31 @@ static BOOL ICLayerVisible(CALayer *layer, ICHostState *state) {
 @end
 @implementation ICAttachment @end
 
+static BOOL ICLargeRemoteLayer(CALayer *layer);
+static BOOL ICSubtreeHasLargeRemoteLayer(CALayer *root) {
+    if (!root) return YES; /* Unknown subtree safety: fail closed. */
+    NSMutableArray<NSArray *> *stack = [NSMutableArray array];
+    for (CALayer *child in root.sublayers.copy) [stack addObject:@[child, @1]];
+    NSUInteger budget = 160;
+    while (stack.count && budget--) {
+        NSArray *entry = stack.lastObject;
+        [stack removeLastObject];
+        CALayer *layer = entry[0];
+        NSUInteger depth = [entry[1] unsignedIntegerValue];
+        if (ICLargeRemoteLayer(layer)) return YES;
+        NSArray *children = layer.sublayers.copy ?: @[];
+        if (depth >= 16 && children.count) return YES; /* Uninspected descendants. */
+        for (CALayer *child in children) [stack addObject:@[child, @(depth + 1)]];
+    }
+    return stack.count != 0; /* Budget exhaustion is not proof of safety. */
+}
 static NSArray<ICAttachment *> *ICFindAttachments(ICHostState *state) {
     UIView *host = state.container;
     if (!host) return @[];
     NSMutableArray<ICAttachment *> *result = [NSMutableArray array];
     NSMutableArray<NSArray *> *stack = [NSMutableArray arrayWithObject:@[host.layer, @0]];
     NSUInteger budget = 160;
+    BOOL incomplete = NO;
     while (stack.count && budget--) {
         NSArray *entry = stack.lastObject;
         [stack removeLastObject];
@@ -500,18 +520,23 @@ static NSArray<ICAttachment *> *ICFindAttachments(ICHostState *state) {
                 CGRectGetMinX(r) >= CGRectGetMidX(host.bounds) &&
                 r.size.width >= 4 && r.size.height >= 4 &&
                 CGRectContainsRect(CGRectInset(host.bounds, -.5, -.5), r)) {
+                /* Hiding a portal hides its complete render subtree. A large
+                 * remote canvas below it is not proven clipped to this tiny
+                 * right-hand rect, so never treat the parent as safe. */
+                if (ICSubtreeHasLargeRemoteLayer(layer)) return @[];
                 ICAttachment *attachment = [ICAttachment new];
                 attachment.layer = layer;
                 attachment.rect = r;
                 [result addObject:attachment];
-                if (result.count > 1) return @[]; /* Ambiguous right attachments: never hide both. */
-                continue; /* Never touch nested layers of an accepted portal. */
+                if (result.count > 1) return @[];
+                continue; /* Portal descendants are already part of its output. */
             }
         }
-        if (depth < 8) for (CALayer *child in layer.sublayers.copy)
-            [stack addObject:@[child, @(depth + 1)]];
+        NSArray *children = layer.sublayers.copy ?: @[];
+        if (depth >= 8 && children.count) { incomplete = YES; break; }
+        for (CALayer *child in children) [stack addObject:@[child, @(depth + 1)]];
     }
-    return stack.count ? @[] : result; /* Exhausted scans cannot establish safety. */
+    return (stack.count || incomplete) ? @[] : result;
 }
 static CALayer *ICPortalSource(CALayer *layer) {
     /* No private ivars, KVC or raw remote context IDs. Optional sourceLayer
@@ -522,6 +547,60 @@ static CALayer *ICPortalSource(CALayer *layer) {
     if (!encoding || encoding[0] != '@' || method_getNumberOfArguments(method) != 2) return nil;
     id source = ((id (*)(id, SEL))objc_msgSend)(layer, selector);
     return [source isKindOfClass:CALayer.class] ? source : nil;
+}
+static BOOL ICLargeRemoteLayer(CALayer *layer) {
+    BOOL remoteHost = NO;
+    for (Class c = object_getClass(layer); c; c = class_getSuperclass(c))
+        if (!strcmp(class_getName(c), "CALayerHost")) { remoteHost = YES; break; }
+    CGRect bounds = layer.bounds;
+    return remoteHost && ICFiniteRect(bounds) && bounds.size.width >= 150 &&
+        bounds.size.width <= 1024 && bounds.size.height >= 200 && bounds.size.height <= 2048;
+}
+static BOOL ICIsInAttachmentSubtree(CALayer *layer, NSArray<ICAttachment *> *attachments) {
+    for (ICAttachment *attachment in attachments) {
+        CALayer *cursor = layer;
+        for (NSUInteger depth = 0; cursor && depth < 32; ++depth, cursor = cursor.superlayer)
+            if (cursor == attachment.layer) return YES;
+    }
+    return NO;
+}
+static BOOL ICHostHasLargeRemoteAudioLayer(ICHostState *state, NSArray<ICAttachment *> *attachments) {
+    UIView *host = state.container;
+    if (!host) return NO;
+    NSMutableArray<NSArray *> *stack = [NSMutableArray arrayWithObject:@[host.layer, @0]];
+    NSUInteger budget = 256;
+    BOOL found = NO;
+    while (stack.count && budget--) {
+        NSArray *entry = stack.lastObject;
+        [stack removeLastObject];
+        CALayer *layer = entry[0];
+        NSUInteger depth = [entry[1] unsignedIntegerValue];
+        if (layer == state.media.layer || ICIsInAttachmentSubtree(layer, attachments) ||
+            !ICLayerVisible(layer, state)) continue;
+        if (ICIdentityKind(layer) < 0 || ICIdentityKind(layer.delegate) < 0) return NO;
+        if (ICLargeRemoteLayer(layer)) found = YES;
+        NSArray *children = layer.sublayers.copy ?: @[];
+        if (depth >= 16 && children.count) return NO;
+        for (CALayer *child in children) [stack addObject:@[child, @(depth + 1)]];
+    }
+    if (stack.count) return NO; /* An incomplete tree cannot establish identity. */
+    if (found) return YES;
+    /* Some iOS 16 portals expose the remote canvas only through sourceLayer,
+     * outside the local sublayer tree. Treat that relationship as evidence,
+     * but never as a layer to hide and never accept a source attached back to
+     * the candidate portal subtree. */
+    for (ICAttachment *attachment in attachments) {
+        CALayer *source = ICPortalSource(attachment.layer);
+        if (!source || source == attachment.layer ||
+            ICIsInAttachmentSubtree(source, attachments)) continue;
+        CALayer *cursor = source;
+        for (NSUInteger depth = 0; cursor && depth < 8; ++depth, cursor = cursor.superlayer) {
+            if (ICIdentityKind(cursor) < 0 || ICIdentityKind(cursor.delegate) < 0) return NO;
+            if (ICLargeRemoteLayer(cursor)) return YES;
+            if (cursor.hidden || cursor.opacity <= .02) break;
+        }
+    }
+    return NO;
 }
 static BOOL ICHostSaysMusic(ICHostState *state, NSArray<ICAttachment *> *attachments) {
     BOOL positive = NO;
@@ -572,7 +651,7 @@ static BOOL ICHostSaysMusic(ICHostState *state, NSArray<ICAttachment *> *attachm
             }
         }
     }
-    return positive;
+    return positive || (ICPlaybackAllowed() && ICHostHasLargeRemoteAudioLayer(state, attachments));
 }
 static CGRect ICNativeFrame(UIView *host, NSArray<ICAttachment *> *attachments) {
     CGRect b = host.bounds;
@@ -857,7 +936,7 @@ static Method ICOwnMethod(Class cls, SEL selector) {
 }
 static void ICInstallHook(void) {
     if (ICOriginalLayout) return;
-    if (@available(iOS 16.0, *)) {
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 16) {
         Class cls = NSClassFromString(@"SAUIElementView");
         if (!cls || ![cls isSubclassOfClass:UIView.class]) return;
         SEL selector = @selector(layoutSubviews);
@@ -881,6 +960,42 @@ static void ICInstallHook(void) {
     }
 }
 
+static BOOL ICDiagnosticQueued;
+static void ICWriteRuntimeStatus(NSString *reason, NSUInteger compactCount,
+                                 NSUInteger attachmentCount, NSUInteger musicCount) {
+    static CFTimeInterval lastWrite;
+    static NSDictionary *lastState;
+    NSDictionary *state = @{
+        @"version":@"0.1.0-beta.3", @"reason":reason,
+        @"enabled":@([ICSettings[@"enabled"] boolValue]),
+        @"assetSelected":@(ICAsset != nil), @"locked":@(ICLocked),
+        @"mode":ICSettings[@"mode"] ?: @0,
+        @"hookInstalled":@(ICOriginalLayout != NULL), @"hostCount":@(ICHosts.allObjects.count),
+        @"compactCount":@(compactCount), @"attachmentCount":@(attachmentCount),
+        @"musicCount":@(musicCount), @"mediaRemoteAvailable":@(ICMRGetInfo != NULL),
+        @"playbackAllowed":@(ICPlaybackAllowed())
+    };
+    CFTimeInterval now = CACurrentMediaTime();
+    if (ICDiagnosticQueued || now - lastWrite < 2 ||
+        (now - lastWrite < 30 && [lastState isEqualToDictionary:state])) return;
+    lastWrite = now;
+    lastState = state;
+    ICDiagnosticQueued = YES;
+    NSMutableDictionary *record = [state mutableCopy];
+    record[@"timestamp"] = @([NSDate date].timeIntervalSince1970);
+    /* No track names, artwork, app identities or user media paths are logged.
+     * Keep one bounded atomic status file; disk work never runs in layout. */
+    dispatch_async(ICStoreQueue, ^{
+        @autoreleasepool {
+            NSString *path = [ICRootDirectory() stringByAppendingPathComponent:@"runtime-status.plist"];
+            NSData *data = [NSPropertyListSerialization dataWithPropertyList:record
+                format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
+            if (data) [data writeToFile:path options:NSDataWritingAtomic error:NULL];
+            dispatch_async(dispatch_get_main_queue(), ^{ ICDiagnosticQueued = NO; });
+        }
+    });
+}
+
 static void ICRefresh(void) {
     if (!NSThread.isMainThread) { ICQueueRefresh(); return; }
     if (ICRefreshing) return;
@@ -893,6 +1008,7 @@ static void ICRefresh(void) {
         ICHostState *selected = nil;
         NSArray<ICAttachment *> *selectedAttachments = nil;
         CGRect selectedFrame = CGRectZero;
+        NSUInteger compactCount = 0, attachmentCount = 0, musicCount = 0;
         CGFloat bestScore = -1;
         if (enabled && mode != 2) {
             for (ICHostState *state in states) {
@@ -901,11 +1017,14 @@ static void ICRefresh(void) {
                 UIView *host = ICCompactContainer(element);
                 if (state.container != host) { [state restore]; state.container = host; }
                 if (!host) continue;
+                ++compactCount;
                 /* Two observed leaves may resolve to one parent. Only its current
                  * owner can assess snapshots hidden by us, avoiding duplicate hides. */
                 if (ICChosenHost && ICChosenHost != state && ICChosenHost.container == host) continue;
                 NSArray<ICAttachment *> *attachments = ICFindAttachments(state);
+                if (attachments.count) ++attachmentCount;
                 if (!attachments.count || !ICHostSaysMusic(state, attachments)) continue;
+                ++musicCount;
                 CGRect frame = ICNativeFrame(host, attachments);
                 if (!ICFiniteRect(frame)) continue;
                 CGFloat score = host.bounds.size.width * host.bounds.size.height;
@@ -926,6 +1045,21 @@ static void ICRefresh(void) {
         } else if (enabled && mode != 1) {
             ICShowFloating(); /* mode 0 unavailable native, or mode 2 forced. */
         } else ICHideFloating();
+        NSString *reason;
+        if (![ICSettings[@"enabled"] boolValue]) reason = @"disabled";
+        else if (!ICAsset) reason = @"no-selected-asset";
+        else if (ICLocked) reason = @"locked";
+        else if ([ICSettings[@"opacity"] doubleValue] <= 0) reason = @"transparent";
+        else if (!ICMRGetInfo) reason = @"media-remote-unavailable";
+        else if (!ICPlaybackAllowed()) reason = @"playback-unverified";
+        else if (selected) reason = ICPresentationReady(selected) ? @"native-ready" : @"native-loading";
+        else if (mode == 2) reason = @"compatibility-mode";
+        else if (!ICOriginalLayout) reason = @"hook-unavailable";
+        else if (!compactCount) reason = @"no-compact-host";
+        else if (!attachmentCount) reason = @"no-unique-right-attachment";
+        else if (!musicCount) reason = @"music-identity-unverified";
+        else reason = @"no-native-match";
+        ICWriteRuntimeStatus(reason, compactCount, attachmentCount, musicCount);
     } @catch (__unused NSException *exception) {
         /* A new private implementation must not take down SpringBoard. */
         for (ICHostState *state in ICHosts.allObjects) {
@@ -933,6 +1067,7 @@ static void ICRefresh(void) {
         }
         @try { ICHideFloating(); } @catch (__unused NSException *ignored) { }
         ICChosenHost = nil;
+        ICWriteRuntimeStatus(@"exception", 0, 0, 0);
     } @finally { ICRefreshing = NO; }
 }
 static void ICQueueRefresh(void) {

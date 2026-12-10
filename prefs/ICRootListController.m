@@ -7,6 +7,7 @@
 #import <UIKit/UIKit.h>
 #import <math.h>
 #import <objc/runtime.h>
+#import <sys/stat.h>
 
 @interface ICSliderCell : PSTableCell
 @property(nonatomic, strong) UILabel *caption;
@@ -122,13 +123,22 @@
     [self reloadSpecifiers];
 }
 - (void)refreshPreferences {
-    if (self.isViewLoaded && self.view.window && !self.presentedViewController && self.navigationController.topViewController == self) {
-        // Do not destroy a slider while the user is dragging it.
-        for (UITableViewCell *cell in self.tableView.visibleCells) {
-            if ([cell isKindOfClass:ICSliderCell.class] && [(ICSliderCell *)cell slider].tracking) return;
-        }
-        [self reloadSpecifiers];
+    /* PSListController is not UITableViewController. iOS 16 does not implement
+     * -tableView even though some third-party SDK headers declare it. The
+     * notification after every write used to crash here. Inspect the public
+     * view hierarchy instead, and keep an actively dragged slider alive. */
+    if (!self.isViewLoaded || !self.view.window || self.presentedViewController ||
+        self.navigationController.topViewController != self) return;
+    NSMutableArray<UIView *> *pending = [NSMutableArray arrayWithObject:self.view];
+    NSUInteger budget = 256;
+    while (pending.count && budget--) {
+        UIView *view = pending.lastObject;
+        [pending removeLastObject];
+        if ([view isKindOfClass:UISlider.class] && ((UISlider *)view).tracking) return;
+        [pending addObjectsFromArray:view.subviews];
     }
+    if (pending.count) return;
+    [self reloadSpecifiers];
 }
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
@@ -157,6 +167,45 @@
         if (!self.presentedViewController) [self presentViewController:alert animated:YES completion:nil];
         [self reloadSpecifiers];
     }
+}
+- (void)showRuntimeStatus {
+    NSString *path = [ICRootDirectory() stringByAppendingPathComponent:@"runtime-status.plist"];
+    struct stat st;
+    NSData *data = nil;
+    if (lstat(path.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) &&
+        st.st_size > 0 && st.st_size <= 16384)
+        data = [NSData dataWithContentsOfFile:path];
+    id parsed = data ? [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL] : nil;
+    NSDictionary *status = [parsed isKindOfClass:NSDictionary.class] ? parsed : nil;
+    NSDictionary *reasons = @{
+        @"disabled":@"总开关未启用", @"no-selected-asset":@"没有有效的已选素材：请先导入并在详情页选用",
+        @"locked":@"设备已锁定", @"transparent":@"透明度为零",
+        @"media-remote-unavailable":@"无法加载系统播放状态接口",
+        @"playback-unverified":@"尚未确认正在播放的音频（或播放状态已过期）",
+        @"native-ready":@"原生右侧附件已匹配，替换素材已就绪",
+        @"native-loading":@"原生附件已匹配，素材仍在加载或解码失败",
+        @"compatibility-mode":@"当前仅兼容模式，不替换原生波形",
+        @"hook-unavailable":@"未找到可用的 SAUIElementView 加载入口",
+        @"no-compact-host":@"未发现可见的紧凑音乐岛宿主",
+        @"no-unique-right-attachment":@"找不到唯一且尺寸匹配的右侧波形门户",
+        @"music-identity-unverified":@"宿主缺少足够的音乐身份或结构证据",
+        @"no-native-match":@"原生几何匹配未通过", @"exception":@"运行时遇到异常，已保留系统界面"
+    };
+    NSString *message = @"没有运行状态文件。此页面来自 beta 3，但还不能确认 SpringBoard 已加载 beta 3。请按越狱工具正常方式注销后重试。";
+    if (status) {
+        id stamp = status[@"timestamp"];
+        NSDate *date = [stamp isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[stamp doubleValue]] : nil;
+        NSString *reason = [status[@"reason"] isKindOfClass:NSString.class] ? status[@"reason"] : @"unknown";
+        message = [NSString stringWithFormat:@"运行时版本：%@\n记录时间：%@\n状态：%@\n宿主/紧凑/右附件/音乐：%@ / %@ / %@ / %@\n开关：%@  素材：%@  播放通过：%@\n\n这是最近一次诊断快照，不代表所有设备已验证。",
+            status[@"version"] ?: @"未知", date.description ?: @"未知", reasons[reason] ?: reason,
+            status[@"hostCount"] ?: @0, status[@"compactCount"] ?: @0,
+            status[@"attachmentCount"] ?: @0, status[@"musicCount"] ?: @0,
+            status[@"enabled"] ?: @0, status[@"assetSelected"] ?: @0, status[@"playbackAllowed"] ?: @0];
+    }
+    if (self.presentedViewController) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"IslandCanvas beta 3 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)openLibrary {
     [self.navigationController pushViewController:[[ICLibraryController alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
