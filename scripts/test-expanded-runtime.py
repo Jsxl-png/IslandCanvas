@@ -13,6 +13,17 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT_STAGES = frozenset('''not-attempted path container-shape container-open container-identity
+    library-open caches-open mirror-open mirror-create mirror-stat mirror-mode mirror-owner ready'''.split())
+ROOT_ERRORS = frozenset('''none denied missing symlink not-directory invalid changed io resource
+    unsupported other'''.split())
+READ_STAGES = frozenset('''not-read thread process open-root endpoint-before shared-read endpoint-after
+    root-reopen root-identity asset-identity final-lock final-snapshot ack-format success'''.split())
+SCHEMA3_CATEGORIES = {
+    'requestRootStage': ROOT_STAGES, 'readRootStage': ROOT_STAGES,
+    'requestRootError': ROOT_ERRORS, 'readRootError': ROOT_ERRORS, 'readStage': READ_STAGES,
+}
+BRIDGE = (ROOT / 'src/ICExpandedBridge.m').read_text()
 LITERAL = r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''
 R = re.sub(LITERAL+r'|/\*[\s\S]*?\*/|//[^\n]*',
            lambda m: m[0] if m[0][0] in '\"\'' else '',
@@ -35,6 +46,19 @@ def fn(name):
     m = re.search(r'\b'+name+r'\([^;{}]*\)\s*\{', R)
     if not m: raise ValueError('Missing '+name)
     return block(R, m[0])
+
+
+def schema3_projection(raw):
+    """Abstract status-schema projection, NOT execution of the runtime consumer.
+
+    Runtime trusts the in-process bridge reporter; source contracts below pin
+    that producer's fixed literals and the five exact runtime forwarding paths.
+    Arbitrary plist inputs are independently filtered by the relay and prefs.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    return {key: value for key, allowed in SCHEMA3_CATEGORIES.items()
+            if isinstance(value := raw.get(key), str) and value in allowed}
 
 
 class Audio:
@@ -111,6 +135,11 @@ class Lease:
         self.serial = self.gen = self.loads = self.polls = 0
         self.awaiting, self.busy, self.stamp = True, False, 0
         self.ack_required, self.read_state = False, 'not-read'
+        self.request_stage = 'not-attempted'
+        self.request_root_stage = self.read_root_stage = 'not-attempted'
+        self.request_root_error = self.read_root_error = 'none'
+        self.read_stage = 'not-read'
+        self.persisted = self.notified = False
         self.last, self.sent = -math.inf, []
 
     def request(self, now, renew=False):
@@ -119,6 +148,11 @@ class Lease:
             self.serial += 1
             self.token = 'request-'+str(self.serial)
             self.awaiting, self.stamp = True, 0
+            self.request_stage = 'pending'
+            self.request_root_stage = self.read_root_stage = 'not-attempted'
+            self.request_root_error = self.read_root_error = 'none'
+            self.read_stage = self.read_state = 'not-read'
+            self.persisted = self.notified = False
         if not renew and now-self.last < 2: return
         self.last = now
         self.sent.append(self.token)
@@ -134,10 +168,19 @@ class Lease:
         self.busy = True
         return self.gen
 
-    def finish(self, gen, ack, stamp=1000, data=('r','s','a'), valid=True):
+    def finish_request(self, token, stage, root_stage, root_error, persisted=False, notified=False):
+        if token != self.token:
+            return False
+        self.request_stage, self.request_root_stage, self.request_root_error = stage, root_stage, root_error
+        self.persisted, self.notified = persisted, notified
+        return True
+
+    def finish(self, gen, ack, stamp=1000, data=('r','s','a'), valid=True,
+               status=('success', 'ready', 'none')):
         self.busy = False
         # Old reads cannot change diagnostics, publish data or release a barrier.
         if gen != self.gen: return self.read()
+        self.read_stage, self.read_root_stage, self.read_root_error = status
         if (not valid or self.token is None or
                 (ack != self.token if ack is not None else self.ack_required)):
             self.read_state = ('read-invalid' if not valid else
@@ -375,7 +418,7 @@ layer.hidden = hidden
 NSString *request = ICXRequestedID
 dispatch_async(ICXStoreQueue''')
         self.order(read,'++ICXReadGeneration','if (ICXLoading) return;',
-                   'ICExpandedReadMirror(&all,&asset,&revision,&stamp,&acknowledged)',
+                   'ICExpandedReadMirrorWithStatus(&all,&asset,&revision,&stamp,&acknowledged,&readStatus)',
                    'generation != ICXReadGeneration','!valid || !ICXRequestedID',
                    '![acknowledged isEqualToString:ICXRequestedID]','ICXAwaitingBridge = NO')
         self.need(read,'''if (generation != ICXReadGeneration) { ICXReadStore(); return; }
@@ -436,48 +479,155 @@ ICExpandedRequestMirrorWithStatus(request, &status)''')
         self.order(main,'if (![request isEqualToString:ICXRequestedID]) return;',
                    'ICXRequestStage =','ICXRequestPersisted =','ICXRequestNotified =','ICXWriteStatus()')
         self.assertCountEqual(re.findall(r'status\[@"([^"]+)"\]',main),
-                              ['requestStage','requestPersisted','requestNotified'])
+                              ['requestStage','requestPersisted','requestNotified',
+                               'requestRootStage','requestRootError'])
         self.need(main,'''ICXRequestPersisted = [status[@"requestPersisted"] boolValue]
 ICXRequestNotified = [status[@"requestNotified"] boolValue]''')
         self.assertNotRegex(worker[:worker.index(main)],
-                            r'ICXRequest(?:Stage|Persisted|Notified)\s*=')
+                            r'ICXRequest(?:Stage|Persisted|Notified|RootStage|RootError)\s*=')
         # Sending/persisting a request is not a reader or publisher ack. Do not
         # copy the status dictionary or accept arbitrary paths/errors/IDs.
         self.assertNotRegex(main,r'addEntriesFromDictionary|mutableCopy|'
                                  r'ICX(?:AwaitingBridge|PublishedAt|BridgeAckRequired)\s*=')
 
-    def test_runtime_diagnostics_schema2_sanitized_fields_only(self):
+    def test_root_diagnostics_reset_per_request_before_work_is_dispatched(self):
+        request = fn('RequestStore')
+        renewal = block(request, 'if (renew || !ICXRequestedID)')
+        for name, value in [('RequestStage', 'pending'), ('RequestRootStage', 'not-attempted'),
+                            ('RequestRootError', 'none'), ('ReadStage', 'not-read'),
+                            ('ReadRootStage', 'not-attempted'), ('ReadRootError', 'none')]:
+            self.assertIn('ICX' + name + ' = @"' + value + '"', renewal)
+        self.order(request, '++ICXReadGeneration', 'NSUUID.UUID.UUIDString',
+                   'ICXRequestRootStage =', 'ICXReadStage =', 'dispatch_async(ICXStoreQueue')
+        for name, value in [('RequestRootStage', 'not-attempted'), ('RequestRootError', 'none'),
+                            ('ReadStage', 'not-read'), ('ReadRootStage', 'not-attempted'),
+                            ('ReadRootError', 'none')]:
+            self.assertRegex(R, r'\*?ICX' + name + r'\s*=\s*@"' + value + '"')
+
+    def test_request_id_guard_precedes_every_request_diagnostic_assignment(self):
+        request = fn('RequestStore')
+        worker = block(request, 'dispatch_async(ICXStoreQueue')
+        main = block(worker, 'dispatch_async(dispatch_get_main_queue()')
+        guard = main.index('if (![request isEqualToString:ICXRequestedID]) return;')
+        for variable in ('RequestStage', 'RequestRootStage', 'RequestRootError',
+                         'RequestPersisted', 'RequestNotified'):
+            self.assertLess(guard, main.index('ICX' + variable + ' ='))
+        self.assertNotRegex(main[:guard], r'ICX\w+\s*=(?!=)|ICXWriteStatus\(')
+        self.assertNotRegex(main, r'ICX(?:ReadStage|ReadRootStage|ReadRootError)\s*=')
+
+    def test_read_generation_guard_precedes_all_read_diagnostics_and_ack_gates(self):
+        read = fn('ReadStore')
+        worker = block(read, 'dispatch_async(ICXStoreQueue')
+        main = block(worker, 'dispatch_async(dispatch_get_main_queue()')
+        self.assertIn('NSDictionary *readStatus = nil', worker)
+        self.assertIn('ICExpandedReadMirrorWithStatus(&all,&asset,&revision,&stamp,&acknowledged,&readStatus)', worker)
+        self.assertNotIn('ICExpandedReadMirror(', read)
+        guard = main.index('if (generation != ICXReadGeneration) { ICXReadStore(); return; }')
+        assignments = re.findall(r'\b(ICX(?:ReadStage|ReadRootStage|ReadRootError))\s*=', main)
+        self.assertCountEqual(assignments, ['ICXReadStage', 'ICXReadRootStage', 'ICXReadRootError'])
+        for variable in assignments:
+            self.assertLess(guard, main.index(variable + ' ='))
+            self.assertLess(main.index(variable + ' ='), main.index('if (!valid || !ICXRequestedID'))
+        self.assertNotRegex(main[:guard], r'ICX(?:ReadStage|ReadRootStage|ReadRootError|BridgeReadState)\s*=')
+        self.assertNotRegex(worker[:worker.index(main)], r'ICX(?:ReadStage|ReadRootStage|ReadRootError)\s*=')
+        self.assertCountEqual(re.findall(r'readStatus\[@"([^"]+)"\]', main),
+                              ['readStage', 'readRootStage', 'readRootError'])
+        self.assertNotRegex(main, r'ICXRequest(?:Stage|RootStage|RootError)\s*=|'
+                                 r'addEntriesFromDictionary|mutableCopy')
+
+    def test_runtime_diagnostics_schema3_sanitized_fields_only(self):
         write = fn('WriteStatus')
         status = block(write,'NSDictionary *status = @')
         keys = re.findall(r'@"([^"]+)"\s*:',status)
         self.assertCountEqual(keys,'''version diagnosticSchema reason enabled assetSelected
             playbackAllowed locked hostCount ready hidden outputVisible bridgeFresh
             targetClass containerBounds rootHook waveHook bridgeAwaitingAck bridgeAckRequired
-            bridgeReadState requestStage requestPersisted requestNotified'''.split())
-        self.assertRegex(status,r'@"diagnosticSchema"\s*:\s*@2\b')
+            bridgeReadState requestStage requestPersisted requestNotified requestRootStage
+            requestRootError readStage readRootStage readRootError'''.split())
+        self.assertRegex(status,r'@"diagnosticSchema"\s*:\s*@3\b')
+        self.assertRegex(status,r'@"version"\s*:\s*@"0\.1\.0-beta\.10"')
         for key,value in [('bridgeAwaitingAck','@(ICXAwaitingBridge)'),
                           ('bridgeAckRequired','@(ICXBridgeAckRequired)'),
                           ('bridgeReadState','ICXBridgeReadState'),
                           ('requestStage','ICXRequestStage'),
                           ('requestPersisted','@(ICXRequestPersisted)'),
-                          ('requestNotified','@(ICXRequestNotified)')]:
+                          ('requestNotified','@(ICXRequestNotified)'),
+                          ('requestRootStage','ICXRequestRootStage'),
+                          ('requestRootError','ICXRequestRootError'),
+                          ('readStage','ICXReadStage'),
+                          ('readRootStage','ICXReadRootStage'),
+                          ('readRootError','ICXReadRootError')]:
             with self.subTest(field=key):
                 self.assertRegex(status,re.escape('@"'+key+'"')+r'\s*:\s*'+re.escape(value))
         self.assertNotRegex(status,r'\bICX(?:RequestedID|Revision|Info)\b|NSUUID|'
                                    r'@"(?:path|requestID|errno|error|configuration|asset)"')
         self.assertEqual(re.findall(r'record\[@"([^"]+)"\]\s*=',write),['timestamp'])
         self.order(write,'[status mutableCopy]','record[@"timestamp"]',
-                   'dispatch_async(ICXStoreQueue','dataWithPropertyList:record',
-                   'data.length <= 16384','options:NSDataWritingAtomic')
+                   'dispatch_async(ICXStoreQueue','ICExpandedWriteRuntimeStatus(record)')
+        self.assertNotRegex(write, r'writeToFile:|ICRootDirectory\(|NSFileManager|NSDataWritingAtomic')
+        # The explicit writer owns root validation, 16KiB bound and bridge lock;
+        # a diagnostic must never get a weaker raw-path fallback than the reader.
+        start = BRIDGE.index('BOOL ICExpandedWriteRuntimeStatus(')
+        writer = block(BRIDGE, BRIDGE[start:BRIDGE.index('{', start) + 1])
+        self.order(writer, 'NSThread.isMainThread', 'ICBIsProcess(',
+                   'ICBOpenOwnMirror(YES, NULL, NULL, NULL)', 'if (root < 0) return NO',
+                   'ICBLock(root, YES)', 'ICBAtomicPlist(root, "expanded-runtime-status.plist", status, ICBMaxStatusBytes)',
+                   'ICBUnlock(lock)', 'close(root)')
+        self.assertIn('lock >= 0 && ICBAtomicPlist', writer)
+        self.assertRegex(BRIDGE, r'ICBMaxStatusBytes\s*=\s*16u\s*\*\s*1024u')
+        self.assertNotRegex(writer, r'writeToFile:|ICRootDirectory\(|stringByAppendingPathComponent')
+
+
+    def test_schema3_runtime_forwards_only_closed_producer_categories(self):
+        # This is a trusted in-process status API, not an arbitrary-plist input.
+        # Pin producer output vocabularies as well as each consumer assignment.
+        def bridge_function(name):
+            found = re.search(r'\b' + name + r'\([^;{}]*\)\s*\{', BRIDGE)
+            self.assertIsNotNone(found, name)
+            return block(BRIDGE, found[0])
+
+        request, read = fn('RequestStore'), fn('ReadStore')
+        routes = [('requestRootStage', 'RequestRootStage', request, 'status', 'not-attempted'),
+                  ('requestRootError', 'RequestRootError', request, 'status', 'none'),
+                  ('readStage', 'ReadStage', read, 'readStatus', 'not-read'),
+                  ('readRootStage', 'ReadRootStage', read, 'readStatus', 'not-attempted'),
+                  ('readRootError', 'ReadRootError', read, 'readStatus', 'none')]
+        for key, variable, source, report, fallback in routes:
+            with self.subTest(field=key):
+                self.assertIn(fallback, SCHEMA3_CATEGORIES[key])
+                assignment = 'ICX' + variable + ' = ' + report + '[@"' + key + '"] ?: @"' + fallback + '";'
+                self.assertIn(assignment, source)
+        request_report = bridge_function('ICBRequestStatus')
+        read_report = bridge_function('ICBReadStatus')
+        for key, value in [('requestRootStage', 'ICBRootStageName(root)'),
+                           ('requestRootError', 'ICBRootErrorName(root.error)')]:
+            self.assertRegex(request_report, re.escape('@"' + key + '"') + r'\s*:\s*' + re.escape(value))
+        for key, value in [('readStage', 'stage'), ('readRootStage', 'ICBRootStageName(root)'),
+                           ('readRootError', 'ICBRootErrorName(root.error)')]:
+            self.assertRegex(read_report, re.escape('@"' + key + '"') + r'\s*:\s*' + re.escape(value))
+        errors = bridge_function('ICBRootErrorName')
+        self.assertEqual(set(re.findall(r'@"([^\"]+)"', errors)), ROOT_ERRORS)
+        self.assertNotRegex(errors, r'strerror|stringWithFormat|fileSystemRepresentation')
+        reader = bridge_function('ICExpandedReadMirrorWithStatus')
+        stages = set(re.findall(r'(?:stage\s*=|ICBReadStatus\(status,)\s*@"([^\"]+)"', reader))
+        self.assertEqual(stages | {'not-read'}, READ_STAGES)
+        emitters = '\n'.join(bridge_function(name) for name in (
+            'ICBOpenOwnMirror', 'ICBDirectoryAtWithStatus', 'ICExpandedReadMirrorWithStatus',
+            'ICExpandedRequestMirrorWithStatus'))
+        root_stages = set(re.findall(r'ICBRootFailure\(detail, "([^\"]+)"', emitters))
+        root_stages.update(re.findall(r'(?:ICBRootDiagnostic\)\{|rootStatus\s*=\s*\{)\s*"([^\"]+)"', emitters))
+        root_stages.update(re.findall(r'stage\s*=\s*"(mirror-[^\"]+)"', emitters))
+        self.assertEqual(root_stages, ROOT_STAGES)
 
 
 class Compact(unittest.TestCase):
-    # Compact beta.8 baseline (743a276), SHA-256; allow only beta.8 -> beta.9.
+    # Compact beta.8 baseline (743a276), SHA-256; allow only beta.8 -> beta.10.
     # Hardcoded hashes enforce depth-1 checkout too; never skip or invoke git.
     def test_tweak_only_diagnostic_version(self):
         b = (ROOT/'src/Tweak.m').read_bytes()
-        old,new = b'@"version":@"0.1.0-beta.8"',b'@"version":@"0.1.0-beta.9"'
-        self.assertEqual(b.count(old)+b.count(new),1)
+        old,new = b'@"version":@"0.1.0-beta.8"',b'@"version":@"0.1.0-beta.10"'
+        self.assertEqual(b.count(new),1)
+        self.assertEqual(b.count(old),0)
         self.assertEqual(hashlib.sha256(b.replace(new,old)).hexdigest(),
                          '4f3ed87dc49ccc1fd08cc71751affb619c28d566b668237ba4fa5d9dde495d36')
 
@@ -718,6 +868,114 @@ class LeaseModel(unittest.TestCase):
         b.request(4.1,True)
         self.assertNotEqual(b.token,token); self.assertEqual(len(b.sent),4)
         self.assertFalse(b.fresh())
+
+
+class RuntimeSchema3Behavior(unittest.TestCase):
+    """Closed status-schema model; not an Objective-C input-fuzzing claim."""
+
+    def test_every_category_survives_the_runtime_status_schema(self):
+        self.assertEqual(sum(map(len, SCHEMA3_CATEGORIES.values())), 62)
+        for key, allowed in SCHEMA3_CATEGORIES.items():
+            for value in allowed:
+                with self.subTest(field=key, value=value):
+                    self.assertEqual(schema3_projection({key: value}), {key: value})
+        snapshot = {'requestRootStage': 'ready', 'requestRootError': 'none',
+                    'readStage': 'success', 'readRootStage': 'ready', 'readRootError': 'none'}
+        self.assertEqual(schema3_projection(snapshot), snapshot)
+
+    def test_paths_uuids_errno_error_text_and_nonstrings_are_not_categories(self):
+        invalid = ['/private/var/mobile/secret', '/var/mobile/Containers/Data/Application/'
+                   'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA', '../mirror', 'Library/Caches',
+                   'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA', '13', 'errno=13', 'EACCES',
+                   'Permission denied', 'Operation not permitted', 'container-permission',
+                   '', 'ready\n', '\x00ready', 'READY', None, True, False, 0, 13, -1,
+                   math.nan, math.inf, b'ready', [], ['ready'], {}, {'stage': 'ready'}]
+        for key in SCHEMA3_CATEGORIES:
+            for value in invalid:
+                with self.subTest(field=key, value=value):
+                    self.assertEqual(schema3_projection({key: value}), {})
+        for raw in (None, [], 'ready', 3):
+            self.assertEqual(schema3_projection(raw), {})
+        self.assertEqual(schema3_projection({'path': '/private', 'requestID': 'private',
+                                            'errno': 13, 'errorText': 'Permission denied'}), {})
+
+    def test_category_sets_cannot_be_interchanged_or_lexically_expanded(self):
+        vocabulary = ROOT_STAGES | ROOT_ERRORS | READ_STAGES
+        for key, allowed in SCHEMA3_CATEGORIES.items():
+            for value in vocabulary - allowed:
+                with self.subTest(field=key, value=value):
+                    self.assertEqual(schema3_projection({key: value}), {})
+        self.assertEqual(schema3_projection({'requestRootStage': 'path'}), {'requestRootStage': 'path'})
+
+    def test_diagnostic_projection_never_grants_a_lease_or_settings_ack(self):
+        lease = Lease(); lease.request(0, True); lease.settings(1)
+        self.assertTrue(lease.finish_request(lease.token, 'success', 'ready', 'none', True, True))
+        lease.finish(lease.read(), None, status=('success', 'ready', 'none'))
+        projected = schema3_projection({'requestRootStage': lease.request_root_stage,
+            'requestRootError': lease.request_root_error, 'readStage': lease.read_stage,
+            'readRootStage': lease.read_root_stage, 'readRootError': lease.read_root_error})
+        self.assertEqual(len(projected), 5)
+        self.assertTrue(lease.awaiting); self.assertTrue(lease.ack_required)
+        self.assertEqual(lease.read_state, 'ack-missing')
+        self.assertEqual((lease.stamp, lease.loads, lease.polls), (0, 0, 0))
+        self.assertFalse(lease.fresh())
+
+
+class RootDiagnosticsModel(unittest.TestCase):
+    """Independent generation/diagnostic model, never Objective-C execution."""
+
+    def test_stale_request_completion_cannot_touch_any_diagnostics_or_lease(self):
+        lease = Lease()
+        lease.request(0, True)
+        old = lease.token
+        lease.settings(1)
+        before = dict(lease.__dict__)
+        self.assertFalse(lease.finish_request(old, 'success', 'ready', 'none', True, True))
+        self.assertEqual(lease.__dict__, before)
+        self.assertTrue(lease.awaiting)
+        self.assertTrue(lease.ack_required)
+
+    def test_stale_read_completion_cannot_touch_new_generation_diagnostics(self):
+        lease = Lease()
+        lease.request(0, True)
+        old, token = lease.read(), lease.token
+        lease.settings(1)
+        diagnostics = (lease.read_state, lease.read_stage, lease.read_root_stage, lease.read_root_error)
+        follow = lease.finish(old, token, status=('open-root', 'mirror-open', 'denied'), valid=False)
+        self.assertIsNotNone(follow)
+        self.assertEqual((lease.read_state, lease.read_stage, lease.read_root_stage, lease.read_root_error),
+                         diagnostics)
+        self.assertEqual((lease.loads, lease.polls, lease.stamp), (0, 0, 0))
+        self.assertTrue(lease.awaiting)
+
+    def test_new_request_resets_all_root_diagnostics_and_bools(self):
+        lease = Lease()
+        lease.request(0, True)
+        lease.finish_request(lease.token, 'open-root', 'mirror-mode', 'denied')
+        lease.finish(lease.read(), None, valid=False, status=('open-root', 'mirror-open', 'missing'))
+        lease.settings(1)
+        self.assertEqual((lease.request_stage, lease.request_root_stage, lease.request_root_error,
+                          lease.read_stage, lease.read_root_stage, lease.read_root_error, lease.read_state),
+                         ('pending', 'not-attempted', 'none', 'not-read', 'not-attempted', 'none', 'not-read'))
+        self.assertEqual((lease.persisted, lease.notified, lease.stamp), (False, False, 0))
+        self.assertTrue(lease.ack_required)
+
+    def test_root_diagnostics_never_substitute_for_verified_ack(self):
+        lease = Lease()
+        lease.request(0, True)
+        lease.settings(1)
+        self.assertTrue(lease.finish_request(lease.token, 'success', 'ready', 'none', True, True))
+        self.assertTrue(lease.awaiting)
+        lease.finish(lease.read(), None, status=('success', 'ready', 'none'))
+        self.assertEqual(lease.read_state, 'ack-missing')
+        self.assertFalse(lease.fresh())
+        lease.finish(lease.read(), lease.token, valid=False,
+                     status=('root-identity', 'ready', 'none'))
+        self.assertEqual(lease.read_state, 'read-invalid')
+        self.assertFalse(lease.fresh())
+        lease.ack()
+        self.assertTrue(lease.fresh())
+        self.assertTrue(lease.ack_required)
 
 
 if __name__ == '__main__':

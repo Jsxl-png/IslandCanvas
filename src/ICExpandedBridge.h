@@ -18,9 +18,12 @@ FOUNDATION_EXPORT void ICExpandedBridgeStart(void);
 FOUNDATION_EXPORT BOOL ICExpandedRequestMirror(NSString *requestID);
 
 /* Same preconditions and BOOL semantics as ICExpandedRequestMirror. If status
- * is non-NULL, EVERY return replaces it with exactly these sanitized keys:
+ * is non-NULL, EVERY return replaces it with exactly five sanitized keys:
  *   requestStage: one of gate, thread, process, invalid-id, open-root, lock,
  *                 clock, write, notify, success (fixed strings, <= 10 chars);
+ *   requestRootStage: fixed root substage, or not-attempted/ready;
+ *   requestRootError: none/denied/missing/symlink/not-directory/invalid/changed/
+ *                    io/resource/unsupported/other (never raw errno);
  *   requestPersisted: NSNumber BOOL, atomic request write succeeded;
  *   requestNotified: NSNumber BOOL, persisted AND notify_post succeeded.
  * gate means Shared has not selected the approved remote-store path shape;
@@ -30,6 +33,11 @@ FOUNDATION_EXPORT BOOL ICExpandedRequestMirror(NSString *requestID);
  * Status is per-call diagnostics, never proof of a publisher acknowledgment. */
 FOUNDATION_EXPORT BOOL ICExpandedRequestMirrorWithStatus(NSString *requestID,
     NSDictionary * _Nullable * _Nullable status);
+
+/* Explicit diagnostic WRITE, MRUI background queue only. Bounded plist, fixed
+ * filename, same verified own root and bridge lock as requests. May create only
+ * the fixed mirror/lock; validation failure never falls back to a raw path. */
+FOUNDATION_EXPORT BOOL ICExpandedWriteRuntimeStatus(NSDictionary *status);
 
 /* MediaRemoteUI background queue only, AFTER ICUseExpandedRemoteStore().
  * Fail closed: all out parameters are cleared on failure. Successful settings
@@ -50,5 +58,17 @@ FOUNDATION_EXPORT BOOL ICExpandedReadMirror(
     NSString * _Nullable * _Nullable revision,
     NSTimeInterval * _Nullable publishedAt,
     NSString * _Nullable * _Nullable acknowledgedRequestID);
+
+/* Identical read semantics; every return replaces status with exactly three
+ * sanitized fields: readStage, readRootStage and readRootError. Stages and
+ * errors are fixed categories; no paths, UUIDs, errno numbers or text escape.
+ * A successful read does not imply current ack, host matching or visibility. */
+FOUNDATION_EXPORT BOOL ICExpandedReadMirrorWithStatus(
+    NSDictionary * _Nullable * _Nullable allSettings,
+    NSDictionary * _Nullable * _Nullable asset,
+    NSString * _Nullable * _Nullable revision,
+    NSTimeInterval * _Nullable publishedAt,
+    NSString * _Nullable * _Nullable acknowledgedRequestID,
+    NSDictionary * _Nullable * _Nullable status);
 
 NS_ASSUME_NONNULL_END

@@ -6,6 +6,7 @@ under optimization. Read local sources only; no git, iOS SDK, network or device.
 The descriptor reader is also extracted verbatim and exercised with local clang.
 """
 import ctypes
+import math
 import os
 import pathlib
 import plistlib
@@ -50,6 +51,59 @@ RANGES = {
 COMPACT_ORDER = ['enabled', 'mode', 'speed', 'size', 'opacity', 'fitMode',
                  'showWhenPaused', 'rotateArtwork', 'rotationDuration', 'offsetX', 'offsetY']
 COMPACT_DEFAULTS = [False, 0, 1, 28, 1, 0, False, False, 8, 0, 0]
+ROOT_STAGES = frozenset('''not-attempted path container-shape container-open container-identity
+    library-open caches-open mirror-open mirror-create mirror-stat mirror-mode mirror-owner ready'''.split())
+ROOT_ERRORS = frozenset('''none denied missing symlink not-directory invalid changed io resource
+    unsupported other'''.split())
+READ_STAGES = frozenset('''not-read thread process open-root endpoint-before shared-read endpoint-after
+    root-reopen root-identity asset-identity final-lock final-snapshot ack-format success'''.split())
+SCHEMA3_CATEGORIES = {
+    'requestRootStage': ROOT_STAGES, 'readRootStage': ROOT_STAGES,
+    'requestRootError': ROOT_ERRORS, 'readRootError': ROOT_ERRORS, 'readStage': READ_STAGES,
+}
+
+
+def safe_status_source():
+    return EXPANDED.split('static NSDictionary *ICExpandedSafeStatus(id parsed) {', 1)[1].split('\n}', 1)[0]
+
+
+def category_entries(source):
+    found = re.search(r'NSDictionary\s*\*categories\s*=\s*@\{([\s\S]*?)\};', source)
+    if not found:
+        raise ValueError('Missing schema3 category allowlist')
+    return [(key, re.findall(r'@"([^\"]+)"', values))
+            for key, values in re.findall(r'@"(\w+)"\s*:\s*@\[([^\]]*)\]', found[1])]
+
+
+class PrefsStatusModel:
+    """Source-derived UI projection, NOT execution of Objective-C or clipboard.
+
+    An empty projection represents the production helper's nil result.
+    """
+    def __init__(self):
+        source = safe_status_source()
+        self.characters = dict(re.findall(r'@"(\w+)": @"([^\"]*)"', source))
+        numeric = source.split('for (NSString *key in @[', 1)[1].split(']) {', 1)[0]
+        self.numbers = set(re.findall(r'@"(\w+)"', numeric))
+        self.categories = {key: set(values) for key, values in category_entries(source)}
+
+    def filter(self, raw):
+        if not isinstance(raw, dict):
+            return {}
+        safe = {}
+        for key, allowed in self.characters.items():
+            value = raw.get(key)
+            if isinstance(value, str) and 0 < len(value) <= 128 and set(value) <= set(allowed):
+                safe[key] = value
+        for key, allowed in self.categories.items():
+            value = raw.get(key)
+            if isinstance(value, str) and value in allowed:
+                safe[key] = value
+        for key in self.numbers:
+            value = raw.get(key)
+            if isinstance(value, (int, float)) and math.isfinite(value):
+                safe[key] = value
+        return safe
 
 
 class ExpandedPreferencesContracts(unittest.TestCase):
@@ -393,6 +447,29 @@ class ExpandedPreferencesContracts(unittest.TestCase):
         self.assertEqual(filtered, {'version': '0.1.0-beta.9', 'reason': 'native-ready',
                                     'bridgeReadState': 'ack-missing', 'requestStage': 'open-root'})
 
+    def test_schema3_preferences_exact_closed_tables_and_type_guarded_copy(self):
+        safe = safe_status_source()
+        entries = category_entries(safe)
+        self.assertCountEqual([key for key, _ in entries], SCHEMA3_CATEGORIES)
+        for key, values in entries:
+            with self.subTest(field=key):
+                self.assertCountEqual(values, SCHEMA3_CATEGORIES[key])
+        category_copy = re.search(r'\[categories enumerateKeysAndObjectsUsingBlock:'
+                                  r'\^\(NSString \*key, NSArray \*allowed, BOOL \*stop\)\s*\{'
+                                  r'([\s\S]*?)\}\];', safe)
+        self.assertIsNotNone(category_copy, 'Only string members may reach UI/clipboard')
+        self.assertEqual(re.sub(r'\s+', '', category_copy[1]),
+                         '(void)stop;idvalue=raw[key];'
+                         'if([valueisKindOfClass:NSString.class]&&[allowedcontainsObject:value])safe[key]=value;')
+        self.assertEqual(len(re.findall(r'safe\[key\]\s*=\s*value;', safe)), 3)
+        self.assertNotRegex(safe, r'safe\[@"|raw\.allKeys|addEntriesFromDictionary|'
+                                  r'\[raw (?:mutableCopy|copy)\]|return raw|strerror|'
+                                  r'for\s*\([^)]*\bin\s+raw\b|description\]|stringValue\]')
+        self.assertLess(safe.index('[allowed containsObject:value]'), safe.index('return safe.count'))
+        model = PrefsStatusModel()
+        self.assertTrue(set(model.categories).isdisjoint(model.characters))
+        self.assertTrue(set(model.categories).isdisjoint(model.numbers))
+
     def test_expanded_diagnostics_prints_and_copies_only_safe_json_with_bridge_hint(self):
         status = method(EXPANDED, '- (void)showExpandedRuntimeStatus')
         self.assertIn('[NSJSONSerialization isValidJSONObject:status]', status)
@@ -405,6 +482,71 @@ class ExpandedPreferencesContracts(unittest.TestCase):
         self.assertIn('等待桥同步', status)
         self.assertIn('if (diagnostics.length)', status)
         self.assertNotIn('ICWriteSettings', status)
+
+
+class Schema3PreferencesBehavior(unittest.TestCase):
+    """Independent expected vocabularies against the prefs source-derived model."""
+
+    def setUp(self):
+        self.model = PrefsStatusModel()
+
+    def test_all_62_field_category_pairs_survive_ui_projection(self):
+        self.assertEqual(self.model.categories, SCHEMA3_CATEGORIES)
+        self.assertEqual(sum(map(len, self.model.categories.values())), 62)
+        for key, allowed in SCHEMA3_CATEGORIES.items():
+            for value in allowed:
+                with self.subTest(field=key, value=value):
+                    self.assertEqual(self.model.filter({key: value}), {key: value})
+
+    def test_schema3_rejects_paths_uuids_raw_errno_error_text_and_nonstrings(self):
+        invalid = ['/private/var/mobile/secret', '/var/mobile/Containers/Data/Application/'
+                   'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA', '../Library/Caches', 'Library/Caches',
+                   'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA', '13', 'errno=13', 'EACCES',
+                   'Permission denied', 'Operation not permitted', 'container-permission',
+                   '', 'ready\n', '\x00ready', 'READY', None, True, False, 0, 13, -1,
+                   math.nan, math.inf, b'ready', [], ['ready'], {}, {'stage': 'ready'}]
+        for key in SCHEMA3_CATEGORIES:
+            for value in invalid:
+                with self.subTest(field=key, value=value):
+                    self.assertEqual(self.model.filter({key: value}), {})
+        for raw in (None, [], 'ready', 3):
+            self.assertEqual(self.model.filter(raw), {})
+
+    def test_categories_are_field_specific_not_just_legal_characters(self):
+        vocabulary = ROOT_STAGES | ROOT_ERRORS | READ_STAGES
+        for key, allowed in SCHEMA3_CATEGORIES.items():
+            for value in vocabulary - allowed:
+                with self.subTest(field=key, value=value):
+                    self.assertEqual(self.model.filter({key: value}), {})
+            for value in allowed:
+                for changed in (value.upper(), ' ' + value, value + ' ', value + '/secret'):
+                    self.assertEqual(self.model.filter({key: changed}), {})
+        self.assertEqual(self.model.filter({'readRootStage': 'path'}), {'readRootStage': 'path'})
+
+    def test_polluted_status_retains_only_safe_diagnostics_without_ack_inference(self):
+        good = {'diagnosticSchema': 3, 'version': '0.1.0-beta.10', 'requestRootStage': 'ready',
+                'requestRootError': 'none', 'readStage': 'success', 'readRootStage': 'ready',
+                'readRootError': 'none', 'bridgeReadState': 'ack-missing', 'requestStage': 'success',
+                'requestPersisted': True, 'requestNotified': True, 'bridgeAwaitingAck': True,
+                'bridgeAckRequired': True, 'bridgeFresh': False}
+        private = {'path': '/private/secret', 'requestID': 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+                   'errno': 13, 'errorText': 'Permission denied', 'songTitle': '私有曲名',
+                   'asset': {'filename': 'private.png'}, 'rootStatus': {'readRootStage': 'ready'}}
+        self.assertEqual(self.model.filter(dict(good, **private)), good)
+        for key in SCHEMA3_CATEGORIES:
+            damaged = dict(good, **private); damaged[key] = '/private/secret'
+            self.assertEqual(self.model.filter(damaged), {k: v for k, v in good.items() if k != key})
+        self.assertEqual(self.model.filter(private), {})
+
+    def test_legacy_character_bounds_and_finite_numbers_still_apply(self):
+        for key in self.model.characters:
+            for value in ('', 'a' * 129, '/private/secret', 'ready\n', ['ready'], {}, None, 13):
+                self.assertNotIn(key, self.model.filter({key: value}))
+        for key in self.model.numbers:
+            for value in (math.nan, math.inf, -math.inf, '3', [], {}, None):
+                self.assertNotIn(key, self.model.filter({key: value}))
+        self.assertEqual(self.model.filter({'diagnosticSchema': 2, 'requestPersisted': False}),
+                         {'diagnosticSchema': 2, 'requestPersisted': False})
 
 
 class ExpandedStatusReaderNativeTests(unittest.TestCase):

@@ -233,8 +233,10 @@ class ExpandedSourceContracts(unittest.TestCase):
         self.assertEqual(sha(SOURCE[SOURCE.index('/* A cancellation ticket'):]),
                          '2dd49d50d334d4bf4f44be5412298b025045c68741e20c64a0646de360f12bb7')
 
-    def test_header_only_adds_three_documented_apis(self):
+    def test_header_only_adds_four_documented_apis(self):
         additions = (
+            '/* Pure, immutable path snapshot: never opens, creates or locks the store. */\n'
+            'FOUNDATION_EXPORT NSString *ICRootDirectoryPath(void);\n',
             '/* MediaRemoteUI only: call once on the main queue before ANY shared-store\n'
             ' * operation. Failure leaves the root unchanged; no caller-supplied path. */\n'
             'FOUNDATION_EXPORT BOOL ICUseExpandedRemoteStore(void);\n',
@@ -319,28 +321,49 @@ class ExpandedSourceContracts(unittest.TestCase):
         body = block(SOURCE, 'BOOL ICUseExpandedRemoteStore(')
         steps = ['NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject',
                  'if (!cache.length) return NO;',
-                 'ICRoot = [cache stringByAppendingPathComponent:@"com.jsxl.islandcanvas.expanded"];',
+                 'ICRoot = [[cache stringByAppendingPathComponent:@"com.jsxl.islandcanvas.expanded"] copy];',
+                 'ICRemoteStore = YES;',
                  'return YES;']
         positions = [body.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(SOURCE.count(REMOTE_ROOT_DECLARATION), 1)
         self.assertEqual(len(re.findall(r'(?m)^    ICRoot\s*=', SOURCE)), 1)
+        self.assertEqual(re.findall(r'(?m)^    ICRemoteStore\s*=.*;', SOURCE), ['    ICRemoteStore = YES;'])
+        self.assertIn('static BOOL ICRemoteStore = NO;', SOURCE)
         self.assertIn('NSString * const ICSettingsPath = @"/var/mobile/Library/IslandCanvas/settings.plist";', SOURCE)
         self.assertNotRegex(body, r'mkdir|open\(|write\(|ICNotify|ICSelectedAsset')
 
+    def test_root_path_getter_is_pure_and_legacy_getter_only_ensures_compact(self):
+        self.assertEqual(block(SOURCE, 'NSString *ICRootDirectoryPath('),
+                         'NSString *ICRootDirectoryPath(void) {\n    return [ICRoot copy];\n}')
+        self.assertEqual(block(SOURCE, 'NSString *ICRootDirectory('),
+                         'NSString *ICRootDirectory(void) {\n'
+                         '    if (!ICRemoteStore)\n'
+                         '        ICWithStore(^BOOL(int root, NSError **error) { (void)root; (void)error; return YES; }, NULL);\n'
+                         '    return ICRootDirectoryPath();\n}')
+
     def test_all_other_source_is_unchanged_from_beta6(self):
+        # Root/store-only beta10 changes have dedicated source/native contracts
+        # in test-expanded-root-shared.py, not a blanket new whole-file hash.
         self.assertEqual(SOURCE.count(REMOTE_ROOT_DECLARATION), 1)
         masked = SOURCE.replace(REMOTE_ROOT_DECLARATION,
                                 'static NSString * const ICRoot = @"/var/mobile/Library/IslandCanvas";')
+        masked = masked.replace('#import <limits.h>\n', '').replace('static BOOL ICRemoteStore = NO;\n', '')
         for signature in ('static NSDictionary *ICDefaults(', 'static NSDictionary *ICNormalizeSettings(',
-                          'BOOL ICWriteSettings(', 'BOOL ICDeleteAsset('):
+                          'BOOL ICWriteSettings(', 'BOOL ICDeleteAsset(', 'static BOOL ICWithStore(',
+                          'NSString *ICRootDirectory('):
             masked = masked.replace(block(masked, signature), signature)
         for signature in ('NSDictionary *ICExpandedDisplaySettings(', 'NSDictionary *ICSelectedExpandedAsset(',
-                          'BOOL ICUseExpandedRemoteStore('):
+                          'BOOL ICUseExpandedRemoteStore(', 'NSString *ICRootDirectoryPath(',
+                          'static int ICOpenRemoteRootPath(', 'static int ICOpenRemoteRoot('):
             masked = masked.replace(block(masked, signature), '')
-        # Ignore the blank separators required when inserting the three functions.
+        masked = masked.replace(
+            '/* No path standardization or realpath: only Darwin\'s system /var alias may be\n'
+            ' * rewritten. O_NOFOLLOW_ANY rejects symlinks in EVERY component with one open,\n'
+            ' * without requiring read access to the container\'s shared ancestor directories. */\n', '')
+        # Ignore blank separators required when inserting functions.
         masked = '\n'.join(line for line in masked.splitlines() if line.strip())
-        self.assertEqual(sha(masked), 'f315dd5d9ecfe9b16232edd6572a4a729e93171ea1ca3151a1016c6bf348d0b0')
+        self.assertEqual(sha(masked), '04c881bbea365793bde394e432f8939090ddb194a9b853e8782dd6f0024b292e')
 
 
 class ExpandedIndependentModelContracts(unittest.TestCase):

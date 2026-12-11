@@ -59,10 +59,10 @@ jobs:
             mapfile -t packages < <(find "dist/IslandCanvas-$scheme" -type f -name '*.deb')
             test "${#packages[@]}" -eq 1
             python3 scripts/check-package.py "$scheme" "${packages[0]}"
-            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.9-$scheme.deb"
+            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.10-$scheme.deb"
             dpkg-deb --info "${packages[0]}"
           done
-          python3 scripts/source-archive.py release/IslandCanvas-0.1.0-beta.9-source.zip
+          python3 scripts/source-archive.py release/IslandCanvas-0.1.0-beta.10-source.zip
           printf 'Repository: %s\nBuild commit: %s\nBuild run: https://github.com/%s/actions/runs/%s\n' \
             "$REPOSITORY" "$BUILD_SHA" "$REPOSITORY" "$RUN_ID" > release/BUILD-SOURCE.txt
           (cd release && sha256sum *.deb *.zip BUILD-SOURCE.txt > SHA256SUMS.txt)
@@ -70,22 +70,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cat > /tmp/beta9-notes.md <<EOF
-          Device-untested beta 9 prerelease: expanded startup bootstrap and sanitized diagnostics, not a fully verified fix.
+          cat > /tmp/beta10-notes.md <<EOF
+          Targeted unverified beta 10 bridge-access candidate plus sanitized diagnostics. NOT a proven sandbox root cause or a verified expanded-waveform/display fix; no beta 10 device installation or injection was performed during candidate preparation.
 
-          Beta 8 device evidence shows expanded enabled in the source and the GIF present. A valid, coherent mirrored manifest lacked requestID, and the mirror directory lacked bridge-request.plist; the runtime's strict ack gate rejected it. The earlier user-misconfiguration diagnosis is withdrawn. The evidence does not establish why the request file was missing and is not a blanket iOS 16.3 no-ack claim.
+          The user still reports no expanded waveform on beta 9 (baseline 15c89c2). The supplied schema 2 snapshot 1796986506.593999 recorded requestStage=open-root, requestPersisted=false, requestNotified=false, read-invalid, ackRequired=false and hostCount=0. It was approximately 45 minutes old when analyzed and is not a per-player sample. It does not establish an errno, a sandbox diagnosis or six-player success; host/waveform matching may still need investigation after bridge access works. The earlier user-misconfiguration diagnosis remains withdrawn.
 
-          Beta 9 permits a missing ack ONLY during this process's startup phase before any settings event, after valid reader, generation and six-second lease checks. A settings event permanently latches strict current-request ack gating for the process; present mismatched acks always reject. Schema 2 diagnostics add sanitized bridgeReadState/requestStage, requestPersisted/requestNotified booleans and ack-latch status without paths, UUIDs or song metadata. Persistence/notification success is not a publisher ack or a waveform-success signal.
+          Beta 10 targets a pure Shared root-path getter, no implicit remote-reader mkdir or O_CREAT lock, and absolute all-component nofollow opens using Darwin O_NOFOLLOW_ANY instead of O_RDONLY opens of every shared ancestor. O_NOFOLLOW alone protects only the final component; unsupported O_NOFOLLOW_ANY must fail closed without an unsafe fallback. Existing mirrors are opened and verified first, mkdir is attempted only for true ENOENT, and an already exact-correct mode is not needlessly chmodded. Own identity sidecars and root device/inode checks remain; opening the sidecar may itself still be denied.
 
-          Missing-file root cause, persistent writer failures, private waveform/getter success, six-player compatibility and beta 9 device runtime remain unverified. Asset identity is id/filename/size, NOT a byte-content hash guarantee; equal-size replacement is deferred. Other matching, privacy, source validation, lease and compact beta 6 behavior are unchanged; compact diagnostic version only. Existing bounded 0.75-second unknown-media continuity remains, not a zero-video-overlap guarantee. Expanded stays independent and off by default; 29pt Settings icons and original 512px store art are unchanged.
+          Every settings event still latches strict current-request ack gating. Missing ack is permitted only for process startup before any settings event, with valid reader, generation, six-second lease and asset checks; a present mismatched ack always rejects. Schema 3 adds closed, sanitized requestRootStage/requestRootError and readStage/readRootStage/readRootError categories while preserving broad requestStage. No raw paths, UUIDs, song metadata or raw system-error strings are included. Persistence/notification success is not a publisher ack or a visual-success signal.
+
+          No certification for 汽水 / 酷狗 / QQ / 系统音乐 / 网易云 / Spotify. Local merged regression suites passed 375 tests each in normal and optimized mode, and seven production/Preferences files passed 14 strict arm64/arm64e object compiles. These include contracts, independent models and limited C helpers, not Darwin sandbox or device tests. Runtime diagnostics now use an explicit verified-root descriptor, shared bridge lock, fixed name and 16 KiB bound; if root validation itself fails, fresh diagnostics cannot be written and old timestamps must not be mistaken for current evidence. Asset identity remains id/filename/size, NOT media-byte hashing; equal-size replacement is deferred. Expanded stays independent and off by default. Compact beta 6 behavior, the bounded 0.75-second unknown-media continuity (not a zero-video-overlap guarantee), 29pt Settings icons and original 512px store art are unchanged; compact diagnostic version only.
 
           Built from $BUILD_SHA in successful build run $RUN_ID. Packages and the source ZIP are bound to that exact commit; SOURCE-MANIFEST.json records source-file hashes, BUILD-SOURCE.txt records provenance, and SHA256SUMS.txt covers the attached packages, source ZIP and provenance. Source archive hashes do not imply media byte hashing. Rootless and RootHide only; install only the package matching your bootstrap. Static build/package checks are not device runtime verification.
 
-          Full beta 9 scope and evidence: https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA9-BOOTSTRAP.md
+          Full beta 10 candidate scope and evidence: https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA10-ROOT-ACCESS.md
           EOF
-          git ls-remote --tags origin refs/tags/v0.1.0-beta.9 > /tmp/beta9-existing-tag.txt
-          test ! -s /tmp/beta9-existing-tag.txt
-          gh release create v0.1.0-beta.9 release/* --repo "$REPOSITORY" \
+          # Refuse every existing same tag, even if it already points to BUILD_SHA.
+          git ls-remote --tags origin refs/tags/v0.1.0-beta.10 'refs/tags/v0.1.0-beta.10^{}' > /tmp/beta10-existing-tag.txt
+          test ! -s /tmp/beta10-existing-tag.txt
+          gh release create v0.1.0-beta.10 release/* --repo "$REPOSITORY" \
             --target "$BUILD_SHA" --prerelease \
-            --title '鹏的灵动岛跳舞 0.1.0-beta.9 — Pgg · Expanded startup bootstrap' \
-            --notes-file /tmp/beta9-notes.md
+            --title '鹏的灵动岛跳舞 0.1.0-beta.10 — Pgg · Unverified bridge-access candidate' \
+            --notes-file /tmp/beta10-notes.md

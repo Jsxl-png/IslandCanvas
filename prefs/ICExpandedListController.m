@@ -53,6 +53,19 @@ static NSDictionary *ICExpandedSafeStatus(id parsed) {
         if ([value isKindOfClass:NSString.class] && [value length] > 0 && [value length] <= 128 &&
             [value rangeOfCharacterFromSet:invalid].location == NSNotFound) safe[key] = value;
     }
+    /* Schema 3 is a closed vocabulary, not arbitrary caller error text. */
+    NSDictionary *categories = @{
+        @"requestRootStage":@[@"not-attempted", @"path", @"container-shape", @"container-open", @"container-identity", @"library-open", @"caches-open", @"mirror-open", @"mirror-create", @"mirror-stat", @"mirror-mode", @"mirror-owner", @"ready"],
+        @"readRootStage":@[@"not-attempted", @"path", @"container-shape", @"container-open", @"container-identity", @"library-open", @"caches-open", @"mirror-open", @"mirror-create", @"mirror-stat", @"mirror-mode", @"mirror-owner", @"ready"],
+        @"requestRootError":@[@"none", @"denied", @"missing", @"symlink", @"not-directory", @"invalid", @"changed", @"io", @"resource", @"unsupported", @"other"],
+        @"readRootError":@[@"none", @"denied", @"missing", @"symlink", @"not-directory", @"invalid", @"changed", @"io", @"resource", @"unsupported", @"other"],
+        @"readStage":@[@"not-read", @"thread", @"process", @"open-root", @"endpoint-before", @"shared-read", @"endpoint-after", @"root-reopen", @"root-identity", @"asset-identity", @"final-lock", @"final-snapshot", @"ack-format", @"success"]
+    };
+    [categories enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSArray *allowed, BOOL *stop) {
+        (void)stop;
+        id value = raw[key];
+        if ([value isKindOfClass:NSString.class] && [allowed containsObject:value]) safe[key] = value;
+    }];
     for (NSString *key in @[@"diagnosticSchema", @"timestamp", @"enabled", @"assetSelected", @"playbackAllowed",
         @"locked", @"hostCount", @"ready", @"hidden", @"outputVisible", @"bridgeFresh", @"rootHook", @"waveHook",
         @"bridgeAwaitingAck", @"bridgeAckRequired", @"requestPersisted", @"requestNotified"]) {

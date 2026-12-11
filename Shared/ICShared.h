@@ -28,6 +28,8 @@ FOUNDATION_EXPORT NSString * const ICSettingsPath;
 /* MediaRemoteUI only: call once on the main queue before ANY shared-store
  * operation. Failure leaves the root unchanged; no caller-supplied path. */
 FOUNDATION_EXPORT BOOL ICUseExpandedRemoteStore(void);
+/* Pure, immutable path snapshot: never opens, creates or locks the store. */
+FOUNDATION_EXPORT NSString *ICRootDirectoryPath(void);
 FOUNDATION_EXPORT NSString *ICRootDirectory(void);
 FOUNDATION_EXPORT NSDictionary *ICReadSettings(void);
 /* Pure normalized expanded-only projection for runtime and preview. Does not

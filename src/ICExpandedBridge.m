@@ -98,30 +98,78 @@ static NSString *ICBAbsolute(NSString *path) {
         if ([part isEqualToString:@"."] || [part isEqualToString:@".."]) return nil;
     return path;
 }
-static int ICBDirectoryAt(int parent, const char *name, BOOL create, BOOL privateMode) {
+/* Only fixed stage names and coarse error classes leave this file. Save
+ * errno at the failing operation, before close/fstat can replace it. */
+typedef struct { const char *stage; int error; } ICBRootDiagnostic;
+static int ICBRootFailure(ICBRootDiagnostic *detail, const char *stage, int error) {
+    if (detail) { detail->stage = stage; detail->error = error; }
+    errno = error; return -1;
+}
+static NSString *ICBRootErrorName(int error) {
+    switch (error) {
+        case 0: return @"none";
+        case EACCES: case EPERM: return @"denied";
+        case ENOENT: return @"missing";
+        case ELOOP: return @"symlink";
+        case ENOTDIR: return @"not-directory";
+        case EINVAL: return @"invalid";
+        case ESTALE: return @"changed";
+        case EIO: return @"io";
+        case EMFILE: case ENFILE: case ENOMEM: case ENOSPC: return @"resource";
+        case ENOTSUP: case ENOSYS: return @"unsupported";
+        default: return @"other";
+    }
+}
+static NSString *ICBRootStageName(ICBRootDiagnostic detail) {
+    return [NSString stringWithUTF8String:detail.stage ?: "not-attempted"];
+}
+static int ICBDirectoryAtWithStatus(int parent, const char *name, BOOL create, BOOL privateMode,
+    ICBRootDiagnostic *detail) {
     BOOL made = NO;
-    if (create) {
-        int result = mkdirat(parent, name, 0700);
-        if (result < 0 && errno != EEXIST) return -1;
-        made = result == 0;
-    }
+    /* An existing directory needs no create syscall. In particular, a read
+     * must not probe write-create or write-mode permissions. */
     int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    struct stat st;
-    if (fd >= 0 && (fstat(fd, &st) < 0 || !S_ISDIR(st.st_mode) || ((privateMode || made) && fchmod(fd, 0700) < 0))) {
-        close(fd); fd = -1;
+    if (fd < 0) {
+        int error = errno;
+        if (!create || error != ENOENT) return ICBRootFailure(detail, "mirror-open", error);
+        int result = mkdirat(parent, name, 0700);
+        if (result < 0 && errno != EEXIST) return ICBRootFailure(detail, "mirror-create", errno);
+        made = result == 0;
+        fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) return ICBRootFailure(detail, "mirror-open", errno);
     }
+    struct stat st;
+    int error = 0;
+    const char *stage = "mirror-stat";
+    if (fstat(fd, &st) < 0) error = errno;
+    else if (!S_ISDIR(st.st_mode)) error = ENOTDIR;
+    else if ((privateMode || made) && (st.st_mode & 07777) != 0700) {
+        stage = "mirror-mode";
+        if (!create) error = EPERM;
+        else if (fchmod(fd, 0700) < 0) error = errno;
+        else if (fstat(fd, &st) < 0) error = errno;
+        else if ((st.st_mode & 07777) != 0700) error = EPERM;
+    }
+    if (error) { close(fd); return ICBRootFailure(detail, stage, error); }
     return fd;
+}
+static int ICBDirectoryAt(int parent, const char *name, BOOL create, BOOL privateMode) {
+    return ICBDirectoryAtWithStatus(parent, name, create, privateMode, NULL);
 }
 static int ICBOpenAbsolute(NSString *path) {
     path = ICBAbsolute(path);
-    if (!path) return -1;
-    int fd = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    for (NSString *part in [path componentsSeparatedByString:@"/"]) {
-        if (!part.length || fd < 0) continue;
-        int next = ICBDirectoryAt(fd, part.fileSystemRepresentation, NO, NO);
-        close(fd); fd = next;
-        if (fd < 0) break;
-    }
+    if (!path) { errno = EINVAL; return -1; }
+    /* O_NOFOLLOW alone protects only the last component. Darwin's ANY flag
+     * rejects links at EVERY component without opening shared ancestors for
+     * directory reading. Unsupported kernels fail closed; no weaker fallback. */
+    int fd = open(path.fileSystemRepresentation,
+        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOFOLLOW_ANY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    int error = 0;
+    if (fstat(fd, &st) < 0) error = errno;
+    else if (!S_ISDIR(st.st_mode)) error = ENOTDIR;
+    if (error) { close(fd); errno = error; return -1; }
     return fd;
 }
 static BOOL ICBBoundedRegular(int fd, size_t limit, struct stat *out) {
@@ -131,22 +179,43 @@ static BOOL ICBBoundedRegular(int fd, size_t limit, struct stat *out) {
     if (ok && out) *out = st;
     return ok;
 }
-static NSData *ICBDataAt(int dir, const char *name, size_t limit) {
+static NSData *ICBDataAtWithError(int dir, const char *name, size_t limit, int *failureError) {
+    if (failureError) *failureError = 0;
     int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     struct stat st;
-    if (!ICBBoundedRegular(fd, limit, &st)) { if (fd >= 0) close(fd); return nil; }
+    int error = 0;
+    if (fd < 0) error = errno;
+    else if (fstat(fd, &st) < 0) error = errno;
+    else if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size <= 0 ||
+        (uint64_t)st.st_size > limit) error = EINVAL;
+    if (error) {
+        if (fd >= 0) close(fd);
+        if (failureError) *failureError = error;
+        return nil;
+    }
     NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)st.st_size];
     size_t offset = 0;
     while (offset < data.length) {
         ssize_t n = read(fd, (uint8_t *)data.mutableBytes + offset, data.length - offset);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) { close(fd); return nil; }
+        if (n <= 0) {
+            error = n < 0 ? errno : EIO; close(fd);
+            if (failureError) *failureError = error;
+            return nil;
+        }
         offset += (size_t)n;
     }
     struct stat after;
-    BOOL stable = fstat(fd, &after) == 0 && after.st_size == st.st_size && after.st_nlink == 1 &&
-        after.st_mtimespec.tv_sec == st.st_mtimespec.tv_sec && after.st_mtimespec.tv_nsec == st.st_mtimespec.tv_nsec;
-    close(fd); return stable ? data : nil;
+    if (fstat(fd, &after) < 0) error = errno;
+    else if (after.st_size != st.st_size || after.st_nlink != 1 ||
+        after.st_mtimespec.tv_sec != st.st_mtimespec.tv_sec ||
+        after.st_mtimespec.tv_nsec != st.st_mtimespec.tv_nsec) error = ESTALE;
+    close(fd);
+    if (failureError) *failureError = error;
+    return error ? nil : data;
+}
+static NSData *ICBDataAt(int dir, const char *name, size_t limit) {
+    return ICBDataAtWithError(dir, name, limit, NULL);
 }
 static NSDictionary *ICBPlistAt(int dir, const char *name, size_t limit) {
     NSData *data = ICBDataAt(dir, name, limit);
@@ -160,11 +229,22 @@ static double ICBMonotonic(void) {
         (double)stamp.tv_sec + (double)stamp.tv_nsec / 1e9 : -1;
 }
 static int ICBLock(int root, BOOL create) {
-    int fd = openat(root, ".lock", O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | (create ? O_CREAT : 0), 0600);
+    const int flags = O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+    int fd = openat(root, ".lock", flags);
+    if (fd < 0 && create && errno == ENOENT) {
+        fd = openat(root, ".lock", flags | O_CREAT | O_EXCL, 0600);
+        if (fd < 0 && errno == EEXIST) fd = openat(root, ".lock", flags);
+    }
     struct stat st;
     if (fd < 0) return -1;
-    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 || fchmod(fd, 0600) < 0) {
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
         close(fd); return -1;
+    }
+    /* Reader lock acquisition must not require mode-write permission. */
+    if ((st.st_mode & 07777) != 0600) {
+        if (!create || fchmod(fd, 0600) < 0 || fstat(fd, &st) < 0 || (st.st_mode & 07777) != 0600) {
+            close(fd); return -1;
+        }
     }
     double start = ICBMonotonic();
     if (start < 0) { close(fd); return -1; }
@@ -245,11 +325,20 @@ static BOOL ICBContainerID(NSString *name) {
     return [name isKindOfClass:NSString.class] && name.length == 36 &&
         [[NSUUID alloc] initWithUUIDString:name] != nil;
 }
-static BOOL ICBContainerMatches(int container) {
-    NSDictionary *metadata = ICBPlistAt(container, ".com.apple.mobile_container_manager.metadata.plist", ICBMaxPlistBytes);
-    id identifier = metadata[@"MCMMetadataIdentifier"];
-    return [identifier isKindOfClass:NSString.class] &&
+static BOOL ICBContainerMatchesWithError(int container, int *failureError) {
+    int error = 0;
+    NSData *data = ICBDataAtWithError(container, ".com.apple.mobile_container_manager.metadata.plist",
+        ICBMaxPlistBytes, &error);
+    id metadata = data ? [NSPropertyListSerialization propertyListWithData:data
+        options:NSPropertyListImmutable format:NULL error:NULL] : nil;
+    id identifier = [metadata isKindOfClass:NSDictionary.class] ? metadata[@"MCMMetadataIdentifier"] : nil;
+    BOOL valid = [identifier isKindOfClass:NSString.class] &&
         [identifier caseInsensitiveCompare:@"com.apple.mediaremoteui"] == NSOrderedSame;
+    if (failureError) *failureError = valid ? 0 : (error ?: EINVAL);
+    return valid;
+}
+static BOOL ICBContainerMatches(int container) {
+    return ICBContainerMatchesWithError(container, NULL);
 }
 static NSString *ICBValidateContainer(NSString *path) {
     path = ICBAbsolute(path);
@@ -344,27 +433,49 @@ static int ICBOpenDestination(BOOL activeRetry) {
 /* MRUI only: derive the redirect from Shared, never from a caller path or
  * container search. Only the final fixed mirror may be created; the owning
  * container, Library and Caches must already exist and pass no-follow opens. */
-static int ICBOpenOwnMirror(BOOL create, NSString **resolvedPath, BOOL *gatePassed) {
+static int ICBOpenOwnMirror(BOOL create, NSString **resolvedPath, BOOL *gatePassed,
+    ICBRootDiagnostic *detail) {
     if (resolvedPath) *resolvedPath = nil;
     if (gatePassed) *gatePassed = NO;
-    NSString *path = ICBAbsolute(ICRootDirectory());
+    if (detail) *detail = (ICBRootDiagnostic){ "path", EINVAL };
+    NSString *path = ICBAbsolute(ICRootDirectoryPath());
     NSString *suffix = [@"/Library/Caches/" stringByAppendingString:ICBMirrorName];
-    if (![path hasSuffix:suffix] || ![path hasPrefix:[ICBApplicationRoot stringByAppendingString:@"/"]]) return -1;
+    if (![path hasSuffix:suffix] || ![path hasPrefix:[ICBApplicationRoot stringByAppendingString:@"/"]])
+        return ICBRootFailure(detail, "path", EINVAL);
     if (gatePassed) *gatePassed = YES; /* Diagnostic only; all validation below remains mandatory. */
     NSString *containerPath = [path substringToIndex:path.length - suffix.length];
-    if (!ICBValidateContainer(containerPath)) return -1;
+    if (!ICBContainerID(containerPath.lastPathComponent) ||
+        ![containerPath.stringByDeletingLastPathComponent isEqualToString:ICBApplicationRoot])
+        return ICBRootFailure(detail, "container-shape", EINVAL);
+    /* Validate once on the descriptor used for all subsequent relative opens.
+     * Do not close a verified container then re-open the same pathname. */
     int container = ICBOpenAbsolute(containerPath);
-    if (container < 0) return -1;
-    if (!ICBContainerMatches(container)) { close(container); return -1; }
+    if (container < 0) return ICBRootFailure(detail, "container-open", errno);
+    int error = 0;
+    if (!ICBContainerMatchesWithError(container, &error)) {
+        close(container); return ICBRootFailure(detail, "container-identity", error);
+    }
     int library = ICBDirectoryAt(container, "Library", NO, NO);
+    error = library < 0 ? errno : 0;
     close(container);
-    if (library < 0) return -1;
+    if (library < 0) return ICBRootFailure(detail, "library-open", error);
     int caches = ICBDirectoryAt(library, "Caches", NO, NO);
+    error = caches < 0 ? errno : 0;
     close(library);
-    if (caches < 0) return -1;
-    int root = ICBDirectoryAt(caches, ICBMirrorName.fileSystemRepresentation, create, create);
+    if (caches < 0) return ICBRootFailure(detail, "caches-open", error);
+    int root = ICBDirectoryAtWithStatus(caches, ICBMirrorName.fileSystemRepresentation, create, YES, detail);
+    error = root < 0 ? errno : 0;
     close(caches);
-    if (root >= 0 && resolvedPath) *resolvedPath = path;
+    if (root < 0) { errno = error; return -1; }
+    struct stat st;
+    if (fstat(root, &st) < 0) {
+        error = errno; close(root); return ICBRootFailure(detail, "mirror-stat", error);
+    }
+    if (st.st_uid != geteuid()) {
+        close(root); return ICBRootFailure(detail, "mirror-owner", EPERM);
+    }
+    if (resolvedPath) *resolvedPath = path;
+    if (detail) *detail = (ICBRootDiagnostic){ "ready", 0 };
     return root;
 }
 
@@ -449,6 +560,19 @@ static void ICBRelayStatus(int mirror, int original) {
             @"notify", @"success"] containsObject:value]) continue;
         safe[key] = value;
     }
+    /* Schema 3 is a closed vocabulary, not arbitrary caller error text. */
+    NSDictionary *categories = @{
+        @"requestRootStage":@[@"not-attempted", @"path", @"container-shape", @"container-open", @"container-identity", @"library-open", @"caches-open", @"mirror-open", @"mirror-create", @"mirror-stat", @"mirror-mode", @"mirror-owner", @"ready"],
+        @"readRootStage":@[@"not-attempted", @"path", @"container-shape", @"container-open", @"container-identity", @"library-open", @"caches-open", @"mirror-open", @"mirror-create", @"mirror-stat", @"mirror-mode", @"mirror-owner", @"ready"],
+        @"requestRootError":@[@"none", @"denied", @"missing", @"symlink", @"not-directory", @"invalid", @"changed", @"io", @"resource", @"unsupported", @"other"],
+        @"readRootError":@[@"none", @"denied", @"missing", @"symlink", @"not-directory", @"invalid", @"changed", @"io", @"resource", @"unsupported", @"other"],
+        @"readStage":@[@"not-read", @"thread", @"process", @"open-root", @"endpoint-before", @"shared-read", @"endpoint-after", @"root-reopen", @"root-identity", @"asset-identity", @"final-lock", @"final-snapshot", @"ack-format", @"success"]
+    };
+    [categories enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSArray *allowed, BOOL *stop) {
+        (void)stop;
+        id value = raw[key];
+        if ([value isKindOfClass:NSString.class] && [allowed containsObject:value]) safe[key] = value;
+    }];
     for (NSString *key in @[@"diagnosticSchema", @"timestamp", @"enabled", @"assetSelected", @"playbackAllowed",
         @"locked", @"hostCount", @"ready", @"hidden", @"outputVisible", @"bridgeFresh", @"rootHook", @"waveHook",
         @"bridgeAwaitingAck", @"bridgeAckRequired", @"requestPersisted", @"requestNotified"]) {
@@ -649,26 +773,29 @@ typedef NS_ENUM(NSUInteger, ICBRequestStage) {
     ICBRequestOpenRoot, ICBRequestLock, ICBRequestClock, ICBRequestWrite,
     ICBRequestNotify, ICBRequestSuccess
 };
-static BOOL ICBRequestStatus(NSDictionary **status, ICBRequestStage stage, BOOL written, BOOL notified) {
+static BOOL ICBRequestStatus(NSDictionary **status, ICBRequestStage stage, BOOL written, BOOL notified,
+    ICBRootDiagnostic root) {
     static NSString * const stages[] = { @"gate", @"thread", @"process", @"invalid-id", @"open-root",
         @"lock", @"clock", @"write", @"notify", @"success" };
     if ((NSUInteger)stage >= sizeof(stages) / sizeof(stages[0])) stage = ICBRequestGate;
     if (status) *status = @{ @"requestStage":stages[stage], @"requestPersisted":@(written),
-        @"requestNotified":@(notified) };
+        @"requestNotified":@(notified), @"requestRootStage":ICBRootStageName(root),
+        @"requestRootError":ICBRootErrorName(root.error) };
     return written && notified;
 }
 BOOL ICExpandedRequestMirror(NSString *requestID) {
     return ICExpandedRequestMirrorWithStatus(requestID, NULL);
 }
 BOOL ICExpandedRequestMirrorWithStatus(NSString *requestID, NSDictionary **status) {
-    if (NSThread.isMainThread) return ICBRequestStatus(status, ICBRequestThread, NO, NO);
+    ICBRootDiagnostic rootStatus = { "not-attempted", 0 };
+    if (NSThread.isMainThread) return ICBRequestStatus(status, ICBRequestThread, NO, NO, rootStatus);
     if (!ICBIsProcess(@"MediaRemoteUI", @"com.apple.mediaremoteui"))
-        return ICBRequestStatus(status, ICBRequestProcess, NO, NO);
+        return ICBRequestStatus(status, ICBRequestProcess, NO, NO, rootStatus);
     requestID = ICBUUID(requestID);
-    if (!requestID) return ICBRequestStatus(status, ICBRequestInvalidID, NO, NO);
+    if (!requestID) return ICBRequestStatus(status, ICBRequestInvalidID, NO, NO, rootStatus);
     BOOL gatePassed = NO;
-    int root = ICBOpenOwnMirror(YES, NULL, &gatePassed);
-    if (root < 0) return ICBRequestStatus(status, gatePassed ? ICBRequestOpenRoot : ICBRequestGate, NO, NO);
+    int root = ICBOpenOwnMirror(YES, NULL, &gatePassed, &rootStatus);
+    if (root < 0) return ICBRequestStatus(status, gatePassed ? ICBRequestOpenRoot : ICBRequestGate, NO, NO, rootStatus);
     int lock = ICBLock(root, YES);
     ICBRequestStage stage = ICBRequestLock;
     BOOL written = NO;
@@ -688,7 +815,7 @@ BOOL ICExpandedRequestMirrorWithStatus(NSString *requestID, NSDictionary **statu
         notified = notify_post(ICBRequestName.UTF8String) == NOTIFY_STATUS_OK;
         stage = notified ? ICBRequestSuccess : ICBRequestNotify;
     }
-    return ICBRequestStatus(status, stage, written, notified);
+    return ICBRequestStatus(status, stage, written, notified, rootStatus);
 }
 
 static BOOL ICBFreshManifest(NSDictionary *manifest) {
@@ -712,24 +839,51 @@ static NSDictionary *ICBReadEndpoint(int root) {
     ICBUnlock(lock);
     return valid ? manifest : nil;
 }
+BOOL ICExpandedWriteRuntimeStatus(NSDictionary *status) {
+    if (NSThread.isMainThread || !ICBIsProcess(@"MediaRemoteUI", @"com.apple.mediaremoteui") ||
+        ![status isKindOfClass:NSDictionary.class]) return NO;
+    int root = ICBOpenOwnMirror(YES, NULL, NULL, NULL);
+    if (root < 0) return NO;
+    int lock = ICBLock(root, YES);
+    BOOL written = lock >= 0 && ICBAtomicPlist(root, "expanded-runtime-status.plist", status, ICBMaxStatusBytes);
+    ICBUnlock(lock);
+    close(root);
+    return written;
+}
+
+static BOOL ICBReadStatus(NSDictionary **status, NSString *stage, ICBRootDiagnostic root, BOOL valid) {
+    if (status) *status = @{ @"readStage":stage, @"readRootStage":ICBRootStageName(root),
+        @"readRootError":ICBRootErrorName(root.error) };
+    return valid;
+}
 BOOL ICExpandedReadMirror(NSDictionary **allSettings, NSDictionary **asset, NSString **revision,
     NSTimeInterval *publishedAt, NSString **acknowledgedRequestID) {
+    return ICExpandedReadMirrorWithStatus(allSettings, asset, revision, publishedAt, acknowledgedRequestID, NULL);
+}
+BOOL ICExpandedReadMirrorWithStatus(NSDictionary **allSettings, NSDictionary **asset, NSString **revision,
+    NSTimeInterval *publishedAt, NSString **acknowledgedRequestID, NSDictionary **status) {
+    ICBRootDiagnostic rootStatus = { "not-attempted", 0 };
     if (allSettings) *allSettings = nil;
     if (asset) *asset = nil;
     if (revision) *revision = nil;
     if (publishedAt) *publishedAt = 0;
     if (acknowledgedRequestID) *acknowledgedRequestID = nil;
-    if (NSThread.isMainThread || !ICBIsProcess(@"MediaRemoteUI", @"com.apple.mediaremoteui")) return NO;
+    if (NSThread.isMainThread) return ICBReadStatus(status, @"thread", rootStatus, NO);
+    if (!ICBIsProcess(@"MediaRemoteUI", @"com.apple.mediaremoteui"))
+        return ICBReadStatus(status, @"process", rootStatus, NO);
     NSString *path = nil;
-    int root = ICBOpenOwnMirror(NO, &path, NULL);
-    if (root < 0) return NO;
+    int root = ICBOpenOwnMirror(NO, &path, NULL, &rootStatus);
+    if (root < 0) return ICBReadStatus(status, @"open-root", rootStatus, NO);
     BOOL valid = NO;
+    NSString *stage = @"endpoint-before";
     do {
         NSDictionary *before = ICBReadEndpoint(root);
         if (!before) break;
+        stage = @"shared-read";
         NSDictionary *all = ICReadSettings();
         NSDictionary *projected = ICBSettings(all);
         NSDictionary *chosen = [projected[@"expandedEnabled"] boolValue] ? ICSelectedExpandedAsset() : nil;
+        stage = @"endpoint-after";
         NSDictionary *after = ICBReadEndpoint(root);
         if (!after || ![before[@"revision"] isEqual:after[@"revision"]] ||
             ![before[@"configuration"] isEqual:after[@"configuration"]] ||
@@ -738,12 +892,18 @@ BOOL ICExpandedReadMirror(NSDictionary **allSettings, NSDictionary **asset, NSSt
             ![projected isEqual:after[@"configuration"]]) break;
         /* Shared may have opened the pathname between endpoint reads. Reject
          * replacement of the entire root, even if old/new revisions collide. */
+        stage = @"root-reopen";
         int currentRoot = ICBOpenAbsolute(path);
+        if (currentRoot < 0) {
+            rootStatus = (ICBRootDiagnostic){ "mirror-open", errno }; break;
+        }
+        stage = @"root-identity";
         struct stat oldRoot, newRoot;
-        BOOL sameRoot = currentRoot >= 0 && fstat(root, &oldRoot) == 0 && fstat(currentRoot, &newRoot) == 0 &&
+        BOOL sameRoot = fstat(root, &oldRoot) == 0 && fstat(currentRoot, &newRoot) == 0 &&
             oldRoot.st_dev == newRoot.st_dev && oldRoot.st_ino == newRoot.st_ino;
-        if (currentRoot >= 0) close(currentRoot);
+        close(currentRoot);
         if (!sameRoot) break;
+        stage = @"asset-identity";
         NSDictionary *identity = after[@"assetIdentity"];
         NSString *expandedID = ICBUUID(projected[@"expandedSelectedID"]);
         if (identity.count) {
@@ -755,8 +915,10 @@ BOOL ICExpandedReadMirror(NSDictionary **allSettings, NSDictionary **asset, NSSt
         }
         /* Final locked snapshot for BOTH selected and missing/disabled assets.
          * A same-revision ack-only commit must not yield a half-request read. */
+        stage = @"final-lock";
         int lock = ICBLock(root, NO);
         if (lock < 0) break;
+        stage = @"final-snapshot";
         BOOL matches = YES;
         if (identity.count) {
             int dir = -1, media = -1;
@@ -776,6 +938,7 @@ BOOL ICExpandedReadMirror(NSDictionary **allSettings, NSDictionary **asset, NSSt
         after = last;
         if (!ICBFreshManifest(after)) break;
         /* Missing is bootstrap-compatible; present-but-malformed is not. */
+        stage = @"ack-format";
         id rawAck = after[@"requestID"];
         NSString *ack = rawAck ? ICBUUID(rawAck) : nil;
         if (rawAck && !ack) break;
@@ -785,7 +948,8 @@ BOOL ICExpandedReadMirror(NSDictionary **allSettings, NSDictionary **asset, NSSt
         if (publishedAt) *publishedAt = [after[@"publishedAt"] doubleValue];
         if (acknowledgedRequestID) *acknowledgedRequestID = ack;
         valid = YES;
+        stage = @"success";
     } while (0);
     close(root);
-    return valid;
+    return ICBReadStatus(status, stage, rootStatus, valid);
 }

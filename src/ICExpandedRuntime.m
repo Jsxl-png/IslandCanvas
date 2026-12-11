@@ -31,6 +31,8 @@ static BOOL ICXLocked = YES, ICXRefreshing, ICXQueued, ICXLoading, ICXAwaitingBr
 /* A settings event permanently ends bootstrap permission for this process. */
 static BOOL ICXBridgeAckRequired, ICXRequestPersisted, ICXRequestNotified;
 static NSString *ICXBridgeReadState = @"not-read", *ICXRequestStage = @"not-attempted";
+static NSString *ICXRequestRootStage = @"not-attempted", *ICXRequestRootError = @"none";
+static NSString *ICXReadStage = @"not-read", *ICXReadRootStage = @"not-attempted", *ICXReadRootError = @"none";
 static NSUInteger ICXReadGeneration, ICXLayoutDepth, ICXLayoutEpoch;
 static CFTimeInterval ICXRetryAfter, ICXLastBridgeRequest;
 static NSString *ICXReason = @"startup", *ICXMatchReason = @"no-expanded-host";
@@ -459,7 +461,7 @@ static void ICXWriteStatus(void) {
     ICExpandedState *state = ICXChosen;
     UIView *root = state.root;
     NSDictionary *status = @{
-        @"version":@"0.1.0-beta.9", @"diagnosticSchema":@2, @"reason":ICXReason ?: @"unknown",
+        @"version":@"0.1.0-beta.10", @"diagnosticSchema":@3, @"reason":ICXReason ?: @"unknown",
         @"enabled":@([ICXSettings[@"enabled"] boolValue]), @"assetSelected":@(ICXAsset != nil),
         @"playbackAllowed":@(ICXPlaybackAllowed()), @"locked":@(ICXLocked),
         @"hostCount":@(ICXStates.allObjects.count), @"ready":@(state.media.readyToPresent),
@@ -470,17 +472,15 @@ static void ICXWriteStatus(void) {
         @"rootHook":@(ICXOriginalRootLayout != NULL), @"waveHook":@(ICXOriginalWaveLayout != NULL),
         @"bridgeAwaitingAck":@(ICXAwaitingBridge), @"bridgeAckRequired":@(ICXBridgeAckRequired),
         @"bridgeReadState":ICXBridgeReadState, @"requestStage":ICXRequestStage,
-        @"requestPersisted":@(ICXRequestPersisted), @"requestNotified":@(ICXRequestNotified)
+        @"requestPersisted":@(ICXRequestPersisted), @"requestNotified":@(ICXRequestNotified),
+        @"requestRootStage":ICXRequestRootStage, @"requestRootError":ICXRequestRootError,
+        @"readStage":ICXReadStage, @"readRootStage":ICXReadRootStage, @"readRootError":ICXReadRootError
     };
     if (now-last < 2 || (now-last < 30 && [previous isEqualToDictionary:status])) return;
     last = now; previous = status;
     NSMutableDictionary *record = [status mutableCopy]; record[@"timestamp"] = @(NSDate.date.timeIntervalSince1970);
     dispatch_async(ICXStoreQueue, ^{
-        NSData *data = [NSPropertyListSerialization dataWithPropertyList:record
-            format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
-        if (data.length && data.length <= 16384)
-            [data writeToFile:[ICRootDirectory() stringByAppendingPathComponent:@"expanded-runtime-status.plist"]
-                options:NSDataWritingAtomic error:NULL];
+        (void)ICExpandedWriteRuntimeStatus(record);
     });
 }
 static void ICXRefresh(void) {
@@ -633,6 +633,9 @@ static void ICXRequestStore(BOOL renew) {
         ++ICXReadGeneration;
         ICXRequestedID = NSUUID.UUID.UUIDString; ICXAwaitingBridge = YES;
         ICXRequestStage = @"pending"; ICXRequestPersisted = NO; ICXRequestNotified = NO;
+        ICXRequestRootStage = @"not-attempted"; ICXRequestRootError = @"none";
+        ICXReadStage = @"not-read"; ICXReadRootStage = @"not-attempted"; ICXReadRootError = @"none";
+        ICXBridgeReadState = @"not-read";
         ICXInvalidate(); ICXPublishedAt = 0; ICXRefresh();
     }
     CFTimeInterval now = CACurrentMediaTime();
@@ -645,6 +648,8 @@ static void ICXRequestStore(BOOL renew) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (![request isEqualToString:ICXRequestedID]) return;
             ICXRequestStage = status[@"requestStage"] ?: @"no-status";
+            ICXRequestRootStage = status[@"requestRootStage"] ?: @"not-attempted";
+            ICXRequestRootError = status[@"requestRootError"] ?: @"none";
             ICXRequestPersisted = [status[@"requestPersisted"] boolValue];
             ICXRequestNotified = [status[@"requestNotified"] boolValue];
             ICXWriteStatus();
@@ -658,11 +663,15 @@ static void ICXReadStore(void) {
     dispatch_async(ICXStoreQueue, ^{
         @autoreleasepool {
             NSDictionary *all = nil, *asset = nil; NSString *revision = nil, *acknowledged = nil; NSTimeInterval stamp = 0;
-            BOOL valid = ICExpandedReadMirror(&all,&asset,&revision,&stamp,&acknowledged);
+            NSDictionary *readStatus = nil;
+            BOOL valid = ICExpandedReadMirrorWithStatus(&all,&asset,&revision,&stamp,&acknowledged,&readStatus);
             NSDictionary *settings = ICExpandedDisplaySettings(valid ? all : @{});
             dispatch_async(dispatch_get_main_queue(), ^{
                 ICXLoading = NO;
                 if (generation != ICXReadGeneration) { ICXReadStore(); return; }
+                ICXReadStage = readStatus[@"readStage"] ?: @"not-read";
+                ICXReadRootStage = readStatus[@"readRootStage"] ?: @"not-attempted";
+                ICXReadRootError = readStatus[@"readRootError"] ?: @"none";
                 /* Nil acknowledgement is startup bootstrap only. A settings
                  * event permanently requires this process's current request ack.
                  * A present but mismatched ack never qualifies, even at startup.

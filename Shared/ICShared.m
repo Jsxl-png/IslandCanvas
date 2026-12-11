@@ -34,12 +34,14 @@
 #import <math.h>
 #import <stdio.h>
 #import <string.h>
+#import <limits.h>
 
 NSString * const ICSettingsNotification = @"com.jsxl.islandcanvas.changed";
 NSString * const ICSettingsPath = @"/var/mobile/Library/IslandCanvas/settings.plist";
 /* Only ICUseExpandedRemoteStore's main-thread, process-and-bundle gate may
  * switch this root to the private MediaRemoteUI cache. Other callers keep it. */
 static NSString *ICRoot = @"/var/mobile/Library/IslandCanvas";
+static BOOL ICRemoteStore = NO;
 static const NSUInteger ICMaxFileBytes = 100u * 1024u * 1024u;
 static const NSUInteger ICMaxPlistBytes = 64u * 1024u;
 static const NSUInteger ICMaxThumbnailBytes = 512u * 1024u;
@@ -143,8 +145,57 @@ BOOL ICUseExpandedRemoteStore(void) {
         ![NSBundle.mainBundle.bundleIdentifier.lowercaseString isEqualToString:@"com.apple.mediaremoteui"]) return NO;
     NSString *cache = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
     if (!cache.length) return NO;
-    ICRoot = [cache stringByAppendingPathComponent:@"com.jsxl.islandcanvas.expanded"];
+    ICRoot = [[cache stringByAppendingPathComponent:@"com.jsxl.islandcanvas.expanded"] copy];
+    ICRemoteStore = YES;
     return YES;
+}
+
+/* No path standardization or realpath: only Darwin's system /var alias may be
+ * rewritten. O_NOFOLLOW_ANY rejects symlinks in EVERY component with one open,
+ * without requiring read access to the container's shared ancestor directories. */
+static int ICOpenRemoteRootPath(const char *path, size_t length) {
+    if (!path || length < 2 || path[0] != '/' || memchr(path, '\0', length) || path[length] != '\0') {
+        errno = EINVAL; return -1;
+    }
+    size_t start = 1;
+    for (size_t end = 1; end <= length; end++) {
+        if (end != length && path[end] != '/') continue;
+        size_t count = end - start;
+        if (!count || (count == 1 && path[start] == '.') ||
+            (count == 2 && path[start] == '.' && path[start + 1] == '.')) {
+            errno = EINVAL; return -1;
+        }
+        start = end + 1;
+    }
+    char canonical[PATH_MAX];
+    if (length >= 5 && memcmp(path, "/var/", 5) == 0) {
+        if (length > sizeof(canonical) - 9) { errno = ENAMETOOLONG; return -1; }
+        memcpy(canonical, "/private", 8);
+        memcpy(canonical + 8, path, length + 1);
+        path = canonical;
+    }
+#if defined(O_NOFOLLOW_ANY)
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOFOLLOW_ANY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) < 0) { int saved = errno; close(fd); errno = saved; return -1; }
+    if (!S_ISDIR(st.st_mode)) { close(fd); errno = ENOTDIR; return -1; }
+    return fd;
+#else
+    /* Never retry with weaker flags, including when an older SDK omits ANY. */
+    errno = ENOTSUP; return -1;
+#endif
+}
+static int ICOpenRemoteRoot(NSError **error) {
+    int root = -1;
+    if (@available(iOS 15.0, *)) {
+        NSString *path = ICRootDirectoryPath();
+        root = ICOpenRemoteRootPath(path.UTF8String, [path lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+    } else {
+        errno = ENOTSUP;
+    }
+    if (root < 0) ICPosixFail(error, @"Open remote media directory");
+    return root;
 }
 
 /* All store operations serialize in-process, then flock across Preferences and
@@ -157,15 +208,25 @@ static BOOL ICWithStore(BOOL (^body)(int rootFD, NSError **error), NSError **err
     __block BOOL success = NO;
     __block NSError *failure = nil;
     dispatch_sync(queue, ^{
-        if (mkdir(ICRoot.fileSystemRepresentation, 0700) < 0 && errno != EEXIST) {
-            ICPosixFail(&failure, @"Create media directory"); return;
+        int root;
+        int lock;
+        if (ICRemoteStore) {
+            /* The bridge owns creation/publication. Reads must not create the
+             * root or its lock, even on an absent/invalid first snapshot. */
+            root = ICOpenRemoteRoot(&failure);
+            if (root < 0) return;
+            lock = openat(root, ".lock", O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        } else {
+            if (mkdir(ICRoot.fileSystemRepresentation, 0700) < 0 && errno != EEXIST) {
+                ICPosixFail(&failure, @"Create media directory"); return;
+            }
+            root = open(ICRoot.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (root < 0) { ICPosixFail(&failure, @"Open media directory"); return; }
+            lock = openat(root, ".lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
         }
-        int root = open(ICRoot.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        if (root < 0) { ICPosixFail(&failure, @"Open media directory"); return; }
-        int lock = openat(root, ".lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
         struct stat st;
         if (lock < 0) { ICPosixFail(&failure, @"Open library lock"); close(root); return; }
-        if (fstat(lock, &st) < 0 || !S_ISREG(st.st_mode)) {
+        if (fstat(lock, &st) < 0 || !S_ISREG(st.st_mode) || (ICRemoteStore && st.st_nlink != 1)) {
             ICFail(&failure, 1, @"Invalid library lock."); close(lock); close(root); return;
         }
         int result;
@@ -350,9 +411,13 @@ static NSUInteger ICImageCost(UIImage *image) {
     return image.CGImage ? CGImageGetBytesPerRow(image.CGImage) * CGImageGetHeight(image.CGImage) : 0;
 }
 
+NSString *ICRootDirectoryPath(void) {
+    return [ICRoot copy];
+}
 NSString *ICRootDirectory(void) {
-    ICWithStore(^BOOL(int root, NSError **error) { (void)root; (void)error; return YES; }, NULL);
-    return ICRoot;
+    if (!ICRemoteStore)
+        ICWithStore(^BOOL(int root, NSError **error) { (void)root; (void)error; return YES; }, NULL);
+    return ICRootDirectoryPath();
 }
 NSDictionary *ICReadSettings(void) {
     __block NSDictionary *settings = ICDefaults();

@@ -32,6 +32,16 @@ RANGES = {
 A = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'
 B = 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB'
 MAX_MEDIA = 100 * 1024 * 1024
+ROOT_STAGES = frozenset('''not-attempted path container-shape container-open container-identity
+    library-open caches-open mirror-open mirror-create mirror-stat mirror-mode mirror-owner ready'''.split())
+ROOT_ERRORS = frozenset('''none denied missing symlink not-directory invalid changed io resource
+    unsupported other'''.split())
+READ_STAGES = frozenset('''not-read thread process open-root endpoint-before shared-read endpoint-after
+    root-reopen root-identity asset-identity final-lock final-snapshot ack-format success'''.split())
+SCHEMA3_CATEGORIES = {
+    'requestRootStage': ROOT_STAGES, 'readRootStage': ROOT_STAGES,
+    'requestRootError': ROOT_ERRORS, 'readRootError': ROOT_ERRORS, 'readStage': READ_STAGES,
+}
 
 
 def body(signature):
@@ -48,6 +58,48 @@ def body(signature):
             if not depth:
                 return SOURCE[brace + 1:brace + match.start()]
     raise ValueError('Unbalanced function: ' + signature)
+
+
+def category_entries(source):
+    """Read the production literal table; tests compare it with independent sets."""
+    found = re.search(r'NSDictionary\s*\*categories\s*=\s*@\{([\s\S]*?)\};', source)
+    if not found:
+        raise ValueError('Missing schema3 category allowlist')
+    return [(key, re.findall(r'@"([^\"]+)"', values))
+            for key, values in re.findall(r'@"(\w+)"\s*:\s*@\[([^\]]*)\]', found[1])]
+
+
+class RelayStatusModel:
+    """Source-derived scalar/enum projection, NOT Objective-C or relay execution."""
+    def __init__(self):
+        relay = body('static void ICBRelayStatus(')
+        arrays = re.findall(r'for \(NSString \*key in @\[([\s\S]*?)\]\)', relay)
+        self.strings, self.numbers = [set(re.findall(r'@"([^\"]+)"', a)) for a in arrays]
+        self.enums = {key: set(re.findall(r'@"([^\"]+)"', values)) for key, values in re.findall(
+            r'\[key isEqualToString:@"([^\"]+)"\] && !\[@\[([\s\S]*?)\] containsObject:value\]', relay)}
+        self.categories = {key: set(values) for key, values in category_entries(relay)}
+
+    def filter(self, raw):
+        if not isinstance(raw, dict):
+            return {}
+        safe = {}
+        for key in self.strings:
+            value = raw.get(key)
+            if (not isinstance(value, str) or len(value) > 256 or
+                    any(ord(c) < 32 or 0x7f <= ord(c) <= 0x9f for c in value)):
+                continue
+            if key in self.enums and value not in self.enums[key]:
+                continue
+            safe[key] = value
+        for key, allowed in self.categories.items():
+            value = raw.get(key)
+            if isinstance(value, str) and value in allowed:
+                safe[key] = value
+        for key in self.numbers:
+            value = raw.get(key)
+            if isinstance(value, (int, float)) and math.isfinite(value):
+                safe[key] = value
+        return safe
 
 
 def canonical(value):
@@ -150,11 +202,14 @@ class RequestWriteModel:
         self.root_opens = self.lock_attempts = self.write_attempts = self.notify_attempts = 0
 
     def request(self, token=A, *, main_thread=False, process_ok=True, gate_ok=True,
-                root_ok=True, lock_ok=True, now=100, write_ok=True, notify_ok=True,
-                status_out=True):
+                root_ok=True, root_status=('container-open', 'denied'), lock_ok=True,
+                now=100, write_ok=True, notify_ok=True, status_out=True):
+        root_stage, root_error = 'not-attempted', 'none'
+
         def finish(stage, written=False, notified=False):
             self.status = ({'requestStage': stage, 'requestPersisted': written,
-                            'requestNotified': notified} if status_out else None)
+                            'requestNotified': notified, 'requestRootStage': root_stage,
+                            'requestRootError': root_error} if status_out else None)
             return written and notified
 
         if main_thread:
@@ -164,10 +219,13 @@ class RequestWriteModel:
         if not canonical(token):
             return finish('invalid-id')
         if not gate_ok:
+            root_stage, root_error = 'path', 'invalid'
             return finish('gate')
         self.root_opens += 1
         if not root_ok:
+            root_stage, root_error = root_status
             return finish('open-root')
+        root_stage, root_error = 'ready', 'none'
         self.lock_attempts += 1
         if not lock_ok:
             return finish('lock')
@@ -367,7 +425,8 @@ class LocatorCooldownModel:
 class SourceContracts(unittest.TestCase):
     def test_public_api_and_constants(self):
         for signature in ('void ICExpandedBridgeStart(void)', 'BOOL ICExpandedRequestMirror(NSString *requestID)',
-                          'BOOL ICExpandedRequestMirrorWithStatus(NSString *requestID,', 'BOOL ICExpandedReadMirror('):
+                          'BOOL ICExpandedRequestMirrorWithStatus(NSString *requestID,',
+                          'BOOL ICExpandedReadMirror(', 'BOOL ICExpandedReadMirrorWithStatus('):
             self.assertIn(signature, HEADER)
             self.assertIn(signature, SOURCE)
         self.assertIn('FOUNDATION_EXPORT NSString * const ICExpandedBridgeChangedNotification;', HEADER)
@@ -393,7 +452,11 @@ class SourceContracts(unittest.TestCase):
             if re.search(r'\bopen(?:at)?\(', line):
                 # Two media opens wrap their flags to the next line.
                 following = SOURCE[SOURCE.index(line):].splitlines()[:2]
-                self.assertIn('O_NOFOLLOW', '\n'.join(following))
+                if re.search(r'openat\(root, "\.lock", flags\b', line):
+                    self.assertIn('const int flags = O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;',
+                                  body('static int ICBLock('))
+                else:
+                    self.assertIn('O_NOFOLLOW', '\n'.join(following))
         self.assertIn('O_DIRECTORY | O_NOFOLLOW', SOURCE)
         self.assertIn('fchmod(fd, 0700)', SOURCE)
         self.assertIn('fchmod(fd, 0600)', SOURCE)
@@ -454,7 +517,7 @@ class SourceContracts(unittest.TestCase):
         self.assertNotIn('NSLog(', SOURCE)
 
     def test_reader_brackets_shared_without_nested_flock(self):
-        reader = body('BOOL ICExpandedReadMirror(')
+        reader = body('BOOL ICExpandedReadMirrorWithStatus(')
         self.assertLess(reader.index('ICBReadEndpoint(root)'), reader.index('ICReadSettings()'))
         self.assertGreater(reader.rindex('ICBReadEndpoint(root)'), reader.index('ICSelectedExpandedAsset()'))
         self.assertIn('ICBLock(root, NO)', body('static NSDictionary *ICBReadEndpoint('))
@@ -474,20 +537,21 @@ class SourceContracts(unittest.TestCase):
         self.assertEqual(wrapper.strip(), 'return ICExpandedRequestMirrorWithStatus(requestID, NULL);')
         request = body('BOOL ICExpandedRequestMirrorWithStatus(')
         for token in ('NSThread.isMainThread', 'ICBIsProcess(@"MediaRemoteUI", @"com.apple.mediaremoteui")',
-                      'requestID = ICBUUID(requestID)', 'ICBOpenOwnMirror(YES, NULL, &gatePassed)',
+                      'requestID = ICBUUID(requestID)', 'ICBOpenOwnMirror(YES, NULL, &gatePassed, &rootStatus)',
                       'ICBLock(root, YES)', 'isfinite(now)', 'now > 0',
                       'ICBAtomicPlist(root, "bridge-request.plist"', '@"schema":@1',
                       '@"requestID":requestID', '@"requestedAt":@(now)', 'ICBMaxRequestBytes',
                       'notified = notify_post(ICBRequestName.UTF8String) == NOTIFY_STATUS_OK',
-                      'return ICBRequestStatus(status, stage, written, notified)'):
+                      'return ICBRequestStatus(status, stage, written, notified, rootStatus)'):
             self.assertIn(token, request)
         self.assertLess(request.index('ICBLock(root, YES)'), request.index('ICBAtomicPlist('))
         self.assertLess(request.index('ICBAtomicPlist('), request.index('ICBUnlock(lock)'))
         self.assertLess(request.index('ICBUnlock(lock)'), request.index('notify_post('))
         own = body('static int ICBOpenOwnMirror(')
-        for token in ('ICRootDirectory()', 'ICBAbsolute(', 'ICBValidateContainer(containerPath)',
-                      'ICBContainerMatches(container)', '"Library", NO, NO', '"Caches", NO, NO',
-                      'ICBMirrorName.fileSystemRepresentation, create, create'):
+        for token in ('ICRootDirectoryPath()', 'ICBAbsolute(', 'ICBContainerID(containerPath.lastPathComponent)',
+                      'containerPath.stringByDeletingLastPathComponent isEqualToString:ICBApplicationRoot',
+                      'ICBContainerMatchesWithError(container, &error)', '"Library", NO, NO', '"Caches", NO, NO',
+                      'ICBMirrorName.fileSystemRepresentation, create, YES, detail'):
             self.assertIn(token, own)
         self.assertNotRegex(own + request, r'ICBFindContainer\(|ICBProxyContainer\(|ICBOpenDestination\(')
         self.assertIn('ICBMaxRequestBytes = 4u * 1024u', SOURCE)
@@ -505,7 +569,8 @@ class SourceContracts(unittest.TestCase):
         self.assertIn('sizeof(stages) / sizeof(stages[0])', helper)
         self.assertIn('if (status) *status = @{', helper)
         self.assertEqual(set(re.findall(r'@"(request\w+)"\s*:', helper)),
-                         {'requestStage', 'requestPersisted', 'requestNotified'})
+                         {'requestStage', 'requestPersisted', 'requestNotified',
+                          'requestRootStage', 'requestRootError'})
         self.assertIn('@"requestStage":stages[stage]', helper)
         self.assertIn('@"requestPersisted":@(written)', helper)
         self.assertIn('@"requestNotified":@(notified)', helper)
@@ -538,10 +603,10 @@ class SourceContracts(unittest.TestCase):
         self.assertEqual(request.count('notify_post('), 1)
         self.assertLess(request.index('if (written)'), request.index('notify_post('))
         own = body('static int ICBOpenOwnMirror(')
-        self.assertLess(own.index('*gatePassed = NO'), own.index('ICRootDirectory()'))
+        self.assertLess(own.index('*gatePassed = NO'), own.index('ICRootDirectoryPath()'))
         self.assertLess(own.index('if (![path hasSuffix:suffix]'), own.index('*gatePassed = YES'))
-        self.assertLess(own.index('*gatePassed = YES'), own.index('ICBValidateContainer(containerPath)'))
-        self.assertIn('ICBOpenOwnMirror(NO, &path, NULL)', body('BOOL ICExpandedReadMirror('))
+        self.assertLess(own.index('*gatePassed = YES'), own.index('ICBContainerID(containerPath.lastPathComponent)'))
+        self.assertIn('ICBOpenOwnMirror(NO, &path, NULL, &rootStatus)', body('BOOL ICExpandedReadMirrorWithStatus('))
 
     def test_status_relay_carries_only_whitelisted_bridge_diagnostics(self):
         relay = body('static void ICBRelayStatus(')
@@ -564,7 +629,70 @@ class SourceContracts(unittest.TestCase):
         self.assertEqual(allowed['requestStage'], {'not-attempted', 'pending', 'no-status', 'gate', 'thread',
                                                   'process', 'invalid-id', 'open-root', 'lock', 'clock',
                                                   'write', 'notify', 'success'})
-        self.assertNotRegex(relay, r'@"requestID"|@"path"|@"errno"|raw\.allKeys|addEntriesFromDictionary:raw')
+        # "path" is a legitimate root-stage CATEGORY, never a copied field.
+        self.assertNotRegex(relay, r'@"(?:requestID|path|errno)"\s*:|'
+                                   r'(?:raw|safe)\[@"(?:requestID|path|errno)"\]|'
+                                   r'raw\.allKeys|addEntriesFromDictionary:raw')
+
+    def test_schema3_relay_exact_closed_tables_and_type_guarded_copy(self):
+        relay = body('static void ICBRelayStatus(')
+        entries = category_entries(relay)
+        self.assertCountEqual([key for key, _ in entries], SCHEMA3_CATEGORIES)
+        for key, values in entries:
+            with self.subTest(field=key):
+                self.assertCountEqual(values, SCHEMA3_CATEGORIES[key])
+        category_copy = re.search(r'\[categories enumerateKeysAndObjectsUsingBlock:'
+                                  r'\^\(NSString \*key, NSArray \*allowed, BOOL \*stop\)\s*\{'
+                                  r'([\s\S]*?)\}\];', relay)
+        self.assertIsNotNone(category_copy, 'Each category must be checked before copying')
+        self.assertEqual(re.sub(r'\s+', '', category_copy[1]),
+                         '(void)stop;idvalue=raw[key];'
+                         'if([valueisKindOfClass:NSString.class]&&[allowedcontainsObject:value])safe[key]=value;')
+        # The two legacy loops remain separate, exact allowlists; no fallback
+        # can sneak these five fields through a generic string/number path.
+        self.assertEqual(len(re.findall(r'safe\[key\]\s*=\s*value;', relay)), 3)
+        self.assertNotRegex(relay, r'safe\[@"|addEntriesFromDictionary|\[raw (?:mutableCopy|copy)\]|'
+                                   r'for\s*\([^)]*\bin\s+raw\b|stringWithFormat|strerror')
+        self.assertLess(relay.index('[allowed containsObject:value]'), relay.index('ICBAtomicPlist(original'))
+
+    def test_reader_compatibility_wrapper_and_exact_three_key_status(self):
+        wrapper = body('BOOL ICExpandedReadMirror(')
+        self.assertEqual(re.sub(r'\s+', '', wrapper),
+                         'returnICExpandedReadMirrorWithStatus(allSettings,asset,revision,'
+                         'publishedAt,acknowledgedRequestID,NULL);')
+        report = body('static BOOL ICBReadStatus(')
+        self.assertEqual(set(re.findall(r'@"(\w+)"\s*:', report)),
+                         {'readStage', 'readRootStage', 'readRootError'})
+        for token in ('ICBRootStageName(root)', 'ICBRootErrorName(root.error)', 'return valid;'):
+            self.assertIn(token, report)
+        reader = body('BOOL ICExpandedReadMirrorWithStatus(')
+        for output in ('allSettings', 'asset', 'revision', 'publishedAt', 'acknowledgedRequestID'):
+            self.assertLess(reader.index('*' + output + ' ='), reader.index('NSThread.isMainThread'))
+        returns = re.findall(r'\breturn\s+([^;]+);', reader)
+        self.assertEqual(len(returns), 4)
+        self.assertTrue(all(value.startswith('ICBReadStatus(status,') for value in returns))
+        self.assertNotRegex(report, r'@"(?:path|errno|requestID|filename|name)"|strerror|NSLog')
+        self.assertRegex(HEADER, r'ICExpandedReadMirrorWithStatus\([\s\S]*?'
+                         r'NSDictionary \* _Nullable \* _Nullable status\);')
+
+    def test_read_stage_vocabulary_and_failure_order_remain_closed(self):
+        reader = body('BOOL ICExpandedReadMirrorWithStatus(')
+        expected = {'thread', 'process', 'open-root', 'endpoint-before', 'shared-read',
+                    'endpoint-after', 'root-reopen', 'root-identity', 'asset-identity',
+                    'final-lock', 'final-snapshot', 'ack-format', 'success'}
+        actual = set(re.findall(r'(?:stage\s*=|ICBReadStatus\(status,)\s*@"([^"]+)"', reader))
+        self.assertEqual(actual, expected)
+        positions = [reader.index(token) for token in (
+            '@"endpoint-before"', 'ICBReadEndpoint(root)', '@"shared-read"', 'ICReadSettings()',
+            '@"endpoint-after"', '@"root-reopen"', 'ICBOpenAbsolute(path)', '@"root-identity"',
+            'oldRoot.st_dev == newRoot.st_dev', '@"asset-identity"', '@"final-lock"',
+            'int lock = ICBLock(root, NO)', '@"final-snapshot"', 'ICBPlistAt(root, "bridge.plist"',
+            '@"ack-format"', 'if (rawAck && !ack)', '@"success"')]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('oldRoot.st_ino == newRoot.st_ino', reader)
+        self.assertIn('if (!sameRoot) break;', reader)
+        self.assertIn('if (!matches) break;', reader)
+        self.assertNotRegex(reader, r'\bmkdir(?:at)?\(|\bfchmod\(')
 
     def test_ack_binding_is_after_both_source_checks_under_target_lock(self):
         publish = body('static ICBResult ICBPublish(')
@@ -593,7 +721,7 @@ class SourceContracts(unittest.TestCase):
         self.assertIn('ICBRequestMaxAge = 60.0', SOURCE)
 
     def test_reader_checks_ack_in_all_three_snapshots_and_clears_output(self):
-        reader = body('BOOL ICExpandedReadMirror(')
+        reader = body('BOOL ICExpandedReadMirrorWithStatus(')
         clear = reader.index('if (acknowledgedRequestID) *acknowledgedRequestID = nil')
         self.assertLess(clear, reader.index('NSThread.isMainThread'))
         self.assertIn('!ICBSame(before[@"requestID"], after[@"requestID"])', reader)
@@ -841,6 +969,73 @@ class AbstractBehavior(unittest.TestCase):
         self.assertEqual('com.apple.MediaRemoteUI'.casefold(), 'com.apple.mediaremoteui'.casefold())
 
 
+class Schema3RelayBehavior(unittest.TestCase):
+    """Independent expected sets against the source-derived relay model."""
+
+    def setUp(self):
+        self.model = RelayStatusModel()
+
+    def test_every_schema3_category_is_preserved_exactly(self):
+        self.assertEqual(self.model.categories, SCHEMA3_CATEGORIES)
+        self.assertEqual(sum(map(len, self.model.categories.values())), 62)
+        for key, values in SCHEMA3_CATEGORIES.items():
+            for value in values:
+                with self.subTest(field=key, value=value):
+                    self.assertEqual(self.model.filter({key: value}), {key: value})
+
+    def test_schema3_categories_drop_paths_uuid_errno_text_and_nonstrings(self):
+        invalid = ['/private/var/mobile/secret', '/var/mobile/Containers/Data/Application/' + A,
+                   '../Library/Caches', 'Library/Caches', A, A.lower(), uuid.UUID(A),
+                   '13', 'errno=13', 'EACCES', 'Permission denied', 'Operation not permitted',
+                   'container-permission', '', 'ready\n', '\x00ready', 'READY', None,
+                   True, False, 0, 13, -1, math.nan, math.inf, b'ready', [], ['ready'], {},
+                   {'stage': 'ready'}]
+        for key in SCHEMA3_CATEGORIES:
+            for value in invalid:
+                with self.subTest(field=key, value=value):
+                    self.assertEqual(self.model.filter({key: value}), {})
+        for raw in (None, [], 'ready', 3):
+            self.assertEqual(self.model.filter(raw), {})
+
+    def test_only_field_specific_membership_is_accepted(self):
+        vocabulary = ROOT_STAGES | ROOT_ERRORS | READ_STAGES
+        for key, allowed in SCHEMA3_CATEGORIES.items():
+            for value in vocabulary - allowed:
+                with self.subTest(field=key, value=value):
+                    self.assertEqual(self.model.filter({key: value}), {})
+            for value in allowed:
+                for changed in (value.upper(), ' ' + value, value + ' ', value + '/secret'):
+                    self.assertEqual(self.model.filter({key: changed}), {})
+        # Reject paths, but do not accidentally drop the literal category path.
+        self.assertEqual(self.model.filter({'requestRootStage': 'path'}), {'requestRootStage': 'path'})
+
+    def test_one_bad_category_does_not_erase_valid_status_or_copy_unknowns(self):
+        good = {'diagnosticSchema': 3, 'version': '0.1.0-beta.10', 'requestRootStage': 'ready',
+                'requestRootError': 'none', 'readStage': 'success', 'readRootStage': 'ready',
+                'readRootError': 'none', 'bridgeReadState': 'ack-missing', 'requestStage': 'success',
+                'requestPersisted': True, 'requestNotified': True, 'bridgeAwaitingAck': True,
+                'bridgeAckRequired': True, 'bridgeFresh': False}
+        private = {'path': '/private/secret', 'requestID': A, 'revision': B, 'errno': 13,
+                   'errorText': 'Permission denied', 'asset': {'filename': 'private.png'},
+                   'rootStatus': {'requestRootStage': 'ready'}}
+        before = copy.deepcopy(good)
+        self.assertEqual(self.model.filter(dict(good, **private)), good)
+        self.assertEqual(good, before)
+        for key in SCHEMA3_CATEGORIES:
+            damaged = dict(good, **private); damaged[key] = '/private/secret'
+            self.assertEqual(self.model.filter(damaged), {k: v for k, v in good.items() if k != key})
+
+    def test_legacy_enum_and_finite_number_checks_remain_strict(self):
+        for key in ('bridgeReadState', 'requestStage'):
+            for value in ('unknown-stage', A, '/private/secret', None, 13, ['success']):
+                self.assertNotIn(key, self.model.filter({key: value}))
+        for key in self.model.numbers:
+            for value in (math.nan, math.inf, -math.inf, '3', [], {}, None):
+                self.assertNotIn(key, self.model.filter({key: value}))
+        self.assertEqual(self.model.filter({'diagnosticSchema': 2, 'requestPersisted': False}),
+                         {'diagnosticSchema': 2, 'requestPersisted': False})
+
+
 class RequestWriteDiagnosticsBehavior(unittest.TestCase):
     def test_all_failures_have_distinct_sanitized_stages_and_no_notification(self):
         cases = (
@@ -860,8 +1055,14 @@ class RequestWriteDiagnosticsBehavior(unittest.TestCase):
                 model.publisher.write_request(B)
                 previous = copy.deepcopy(model.publisher.request_file)
                 self.assertFalse(model.request(**kwargs))
+                expected_root = (('not-attempted', 'none') if stage in ('thread', 'process', 'invalid-id')
+                                 else ('path', 'invalid') if stage == 'gate'
+                                 else ('container-open', 'denied') if stage == 'open-root'
+                                 else ('ready', 'none'))
                 self.assertEqual(model.status, {'requestStage': stage, 'requestPersisted': False,
-                                               'requestNotified': False})
+                                               'requestNotified': False,
+                                               'requestRootStage': expected_root[0],
+                                               'requestRootError': expected_root[1]})
                 self.assertEqual((model.root_opens, model.lock_attempts, model.write_attempts,
                                   model.notify_attempts), counts)
                 self.assertEqual(model.publisher.request_file, previous)
@@ -873,7 +1074,8 @@ class RequestWriteDiagnosticsBehavior(unittest.TestCase):
         model = RequestWriteModel()
         self.assertFalse(model.request(notify_ok=False))
         self.assertEqual(model.status, {'requestStage': 'notify', 'requestPersisted': True,
-                                       'requestNotified': False})
+                                       'requestNotified': False, 'requestRootStage': 'ready',
+                                       'requestRootError': 'none'})
         self.assertEqual(model.publisher.request_file['requestID'], A)
         self.assertEqual(model.write_attempts, 1)
         self.assertEqual(model.notify_attempts, 1)
@@ -940,6 +1142,39 @@ class RequestWriteDiagnosticsBehavior(unittest.TestCase):
         self.assertTrue(caller.complete(caller.begin_read(), model.publisher.manifest))
         self.assertTrue(caller.active)
         self.assertFalse(model.status['requestNotified'])
+
+
+    def test_every_root_failure_blocks_lock_write_notify_and_uses_closed_status(self):
+        stages = ('path', 'container-shape', 'container-open', 'container-identity',
+                  'library-open', 'caches-open', 'mirror-open', 'mirror-create',
+                  'mirror-stat', 'mirror-mode', 'mirror-owner')
+        errors = ('denied', 'missing', 'symlink', 'not-directory', 'invalid',
+                  'changed', 'io', 'resource', 'unsupported', 'other')
+        # Independent transport model, not Darwin path/sandbox execution.
+        for stage in stages:
+            for error in errors:
+                with self.subTest(stage=stage, error=error):
+                    model = RequestWriteModel()
+                    model.publisher.write_request(B)
+                    before = copy.deepcopy(model.publisher.request_file)
+                    self.assertFalse(model.request(root_ok=False, root_status=(stage, error)))
+                    self.assertEqual(model.status['requestRootStage'], stage)
+                    self.assertEqual(model.status['requestRootError'], error)
+                    self.assertEqual(set(model.status), {'requestStage', 'requestPersisted',
+                                     'requestNotified', 'requestRootStage', 'requestRootError'})
+                    self.assertEqual((model.lock_attempts, model.write_attempts, model.notify_attempts),
+                                     (0, 0, 0))
+                    self.assertEqual(model.publisher.request_file, before)
+
+    def test_new_request_diagnostics_cannot_retain_previous_root_failure(self):
+        model = RequestWriteModel()
+        self.assertFalse(model.request(root_ok=False, root_status=('mirror-mode', 'denied')))
+        self.assertTrue(model.request())
+        self.assertEqual((model.status['requestRootStage'], model.status['requestRootError']),
+                         ('ready', 'none'))
+        self.assertFalse(model.request(main_thread=True))
+        self.assertEqual((model.status['requestRootStage'], model.status['requestRootError']),
+                         ('not-attempted', 'none'))
 
 
 class RequestAckBehavior(unittest.TestCase):

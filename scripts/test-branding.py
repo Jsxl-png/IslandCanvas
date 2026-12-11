@@ -23,7 +23,7 @@ def plist(path):
 class BrandingContracts(unittest.TestCase):
     def test_upgrade_identity_and_dependencies_stay_stable(self):
         self.assertEqual(CONTROL['Package'], 'com.jsxl.islandcanvas')
-        self.assertEqual(CONTROL['Version'], '0.1.0~beta9')
+        self.assertEqual(CONTROL['Version'], '0.1.0~beta10')
         for dependency in ('firmware (>= 15.0)', 'mobilesubstrate', 'preferenceloader'):
             self.assertIn(dependency, CONTROL['Depends'])
 
@@ -67,40 +67,88 @@ class BrandingContracts(unittest.TestCase):
         self.assertEqual(info['CFBundleIconFile'], entry['icon'])
         self.assertEqual(info['CFBundleIdentifier'], 'com.jsxl.islandcanvas.preferences')
         self.assertEqual(info['CFBundleExecutable'], 'IslandCanvasPrefs')
-        self.assertEqual(info['CFBundleShortVersionString'], '0.1.0-beta.9')
-        self.assertEqual(info['CFBundleVersion'], '9')
+        self.assertEqual(info['CFBundleShortVersionString'], '0.1.0-beta.10')
+        self.assertEqual(info['CFBundleVersion'], '10')
 
     def test_store_icon_is_same_tagged_source_not_other_asset(self):
         self.assertEqual(CONTROL['Icon'],
-                         'https://raw.githubusercontent.com/Jsxl-png/IslandCanvas/v0.1.0-beta.9/branding/icon.png')
+                         'https://raw.githubusercontent.com/Jsxl-png/IslandCanvas/v0.1.0-beta.10/branding/icon.png')
 
-    def test_beta9_display_labels_and_ci_branch(self):
+    def test_beta10_display_labels_and_ci_branch(self):
         root = plist('prefs/Resources/Root.plist')
         labels = {item.get('label') for item in root['items']}
-        self.assertIn('运行诊断 · beta 9', labels)
-        self.assertTrue(any('0.1.0-beta.9' in item.get('footerText', '') for item in root['items']))
+        self.assertIn('运行诊断 · beta 10', labels)
+        self.assertTrue(any('0.1.0-beta.10' in item.get('footerText', '') for item in root['items']))
         controller = (ROOT / 'prefs/ICRootListController.m').read_text()
-        self.assertIn('此页面来自 beta 9', controller)
-        self.assertIn(NAME + ' beta 9 运行状态', controller)
+        self.assertIn('此页面来自 beta 10', controller)
+        self.assertIn(NAME + ' beta 10 运行状态', controller)
         readme = (ROOT / 'README.md').read_text()
-        self.assertIn('0.1.0-beta.9', readme)
-        self.assertIn('branch%3Abeta9-expanded-bootstrap', readme)
-        self.assertIn('docs/BETA9-BOOTSTRAP.md', readme)
-        self.assertTrue((ROOT / 'docs/BETA9-BOOTSTRAP.md').is_file())
+        self.assertIn('0.1.0-beta.10', readme)
+        self.assertIn('branch%3Abeta10-expanded-root-access', readme)
+        self.assertIn('docs/BETA10-ROOT-ACCESS.md', readme)
+        self.assertTrue((ROOT / 'docs/BETA10-ROOT-ACCESS.md').is_file())
+        checker = (ROOT / 'scripts/check-package.py').read_text()
+        self.assertIn("version == '0.1.0~beta10'", checker)
+        self.assertIn("info['CFBundleShortVersionString'] == '0.1.0-beta.10'", checker)
+        self.assertIn("info['CFBundleVersion'] == '10'", checker)
+
+    def test_publish_keeps_exact_build_assets_and_refuses_every_existing_tag(self):
         publish = (ROOT / '.github/workflows/publish.yml').read_text()
-        self.assertIn('gh release create v0.1.0-beta.9', publish)
-        self.assertIn('IslandCanvas-0.1.0-beta.9-$scheme.deb', publish)
-        self.assertIn('IslandCanvas-0.1.0-beta.9-source.zip', publish)
+        triggers = publish.split('permissions:', 1)[0]
+        self.assertIn('  workflow_dispatch:', triggers)
+        self.assertNotIn('  push:', triggers)
+        self.assertNotIn('  pull_request', triggers)
+        self.assertIn('gh release create v0.1.0-beta.10', publish)
+        self.assertIn('IslandCanvas-0.1.0-beta.10-$scheme.deb', publish)
+        self.assertIn('IslandCanvas-0.1.0-beta.10-source.zip', publish)
         self.assertIn('push|workflow_dispatch) ;;', publish)
         self.assertIn('*) printf', publish)
-        self.assertIn('git ls-remote --tags origin refs/tags/v0.1.0-beta.9', publish)
-        self.assertIn('test ! -s /tmp/beta9-existing-tag.txt', publish)
-        self.assertLess(publish.index('test ! -s /tmp/beta9-existing-tag.txt'),
-                        publish.index('gh release create v0.1.0-beta.9'))
-        for token in ('test "$(jq -r .head_sha /tmp/build.json)" = "$GITHUB_SHA"',
+        self.assertIn('git ls-remote --tags origin refs/tags/v0.1.0-beta.10', publish)
+        self.assertIn("'refs/tags/v0.1.0-beta.10^{}'", publish)
+        self.assertIn('test ! -s /tmp/beta10-existing-tag.txt', publish)
+        self.assertLess(publish.index('test ! -s /tmp/beta10-existing-tag.txt'),
+                        publish.index('gh release create v0.1.0-beta.10'))
+        self.assertNotIn('gh release upload', publish)
+        self.assertNotIn('--clobber', publish)
+        self.assertNotIn('git tag -f', publish)
+        self.assertNotIn('git push', publish)
+        for token in ('test "$(jq -r .status /tmp/build.json)" = completed',
+                      'test "$(jq -r .conclusion /tmp/build.json)" = success',
+                      'test "$(jq -r .path /tmp/build.json)" = .github/workflows/build.yml',
+                      'test "$(jq -r .head_repository.full_name /tmp/build.json)" = "$REPOSITORY"',
+                      'test "$(jq -r .head_sha /tmp/build.json)" = "$GITHUB_SHA"',
                       'test "$(git rev-parse HEAD)" = "$BUILD_SHA"',
-                      'python3 scripts/check-package.py "$scheme" "${packages[0]}"'):
+                      'test -z "$(git status --porcelain)"',
+                      'run-id: ${{ inputs.run_id }}',
+                      'ref: ${{ github.sha }}',
+                      'python3 scripts/check-package.py "$scheme" "${packages[0]}"',
+                      'BUILD-SOURCE.txt', 'SOURCE-MANIFEST.json',
+                      'sha256sum *.deb *.zip BUILD-SOURCE.txt > SHA256SUMS.txt',
+                      '--target "$BUILD_SHA" --prerelease'):
             self.assertIn(token, publish)
+
+    def test_beta10_notes_are_an_unverified_candidate_with_bounded_evidence(self):
+        readme = (ROOT / 'README.md').read_text()
+        doc = (ROOT / 'docs/BETA10-ROOT-ACCESS.md').read_text()
+        publish = (ROOT / '.github/workflows/publish.yml').read_text()
+        for text in (readme, doc, publish):
+            for token in ('1796986506.593999', '15c89c2', 'hostCount=0',
+                          'O_NOFOLLOW_ANY', 'O_NOFOLLOW', 'ENOENT',
+                          'requestRootStage', 'requestRootError', 'readStage',
+                          'readRootStage', 'readRootError',
+                          '汽水', '酷狗', 'QQ', '系统音乐', '网易云', 'Spotify'):
+                self.assertIn(token, text)
+        self.assertIn('targeted unverified bridge-access candidate', readme)
+        self.assertIn('targeted unverified bridge-access candidate', doc)
+        self.assertIn('Targeted unverified beta 10 bridge-access candidate', publish)
+        self.assertIn('375 项通过', doc)
+        self.assertIn('14 个严格对象编译通过', doc)
+        self.assertIn('375 tests each', publish)
+        self.assertIn('14 strict arm64/arm64e object compiles', publish)
+        self.assertIn('诊断本身也不能更新', doc)
+        self.assertIn('fresh diagnostics cannot be written', publish)
+        self.assertIn('not Darwin sandbox or device tests', publish)
+        self.assertNotIn('pending the actual final run', publish)
 
     def test_editable_original_vector_and_reproducer_exist(self):
         svg = ET.fromstring((ROOT / 'branding/icon.svg').read_bytes())

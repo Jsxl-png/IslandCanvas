@@ -23,9 +23,9 @@
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>打开素材库</string><key>action</key><string>openLibrary</string></dict>
         <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>展开态</string><key>footerText</key><string>展开态拥有独立开关、素材及外观参数，不与当前小岛联动，也不需要先启用当前小岛。</string></dict>
         <dict><key>cell</key><string>PSLinkCell</string><key>label</key><string>展开态独立设置</string><key>detail</key><string>ICExpandedListController</string></dict>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>运行诊断 · beta 9</string><key>footerText</key><string>播放音乐后查看最近的运行快照，区分未选素材、播放状态未确认、原生宿主或右侧附件未匹配。可复制逐门槛拒绝原因；快照不会记录曲名或素材路径。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>运行诊断 · beta 10</string><key>footerText</key><string>播放音乐后查看最近运行快照；schema 3 增加脱敏请求/读取根目录阶段与错误类别。本版仅为未验证桥访问候选，不代表展开已修复；旧快照不代表当前或各播放器状态。可复制完整诊断，不记录曲名或素材路径。</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>查看运行状态</string><key>action</key><string>showRuntimeStatus</string></dict>
-        <dict><key>cell</key><string>PSGroupCell</string><key>footerText</key><string>鹏的灵动岛跳舞 0.1.0-beta.9 · 作者 Pgg · MIT · 仅隐藏经识别的右侧小型媒体附件。出现系统升级或显示异常时，请关闭插件并恢复系统界面。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>footerText</key><string>鹏的灵动岛跳舞 0.1.0-beta.10 · 作者 Pgg · MIT · 仅隐藏经识别的右侧小型媒体附件。出现系统升级或显示异常时，请关闭插件并恢复系统界面。</string></dict>
     </array>
 </dict>
 </plist>
