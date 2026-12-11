@@ -43,6 +43,9 @@ jobs:
           THEOS: ${{ runner.temp }}/theos-${{ matrix.scheme }}
         run: |
           set -euo pipefail
+          # Intel macOS images can retain a stale openssl@1.1 link; remove only
+          # that Homebrew-managed link before installing the required toolchain.
+          brew unlink openssl@1.1 >/dev/null 2>&1 || true
           brew install ldid xz dpkg </dev/null
           case "$PACKAGE_SCHEME" in
             rootless) theos_repository="https://github.com/theos/theos.git" ;;
