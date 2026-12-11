@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: MIT
+#import <Foundation/Foundation.h>
+NS_ASSUME_NONNULL_BEGIN
+FOUNDATION_EXPORT NSString * const ICDecorationBridgeChangedNotification;
+// Separate fixed cache mirror and request file. Never grants expanded-waveform
+// authorization, never reads MRUI's source CFPreferences, and has no bootstrap.
+FOUNDATION_EXPORT void ICDecorationBridgeStart(void);
+// MRUI background only, after the main-thread own-cache capability gate.
+FOUNDATION_EXPORT BOOL ICDecorationRequest(NSString *requestID);
+// Atomic bounded envelope: schema 1, canonical requestID, <=6s publishedAt,
+// normalized configuration, and PNG/GIF source bytes (possibly empty). nil on
+// any owner/mode/pin/request/freshness/format failure. No arbitrary path input.
+FOUNDATION_EXPORT NSDictionary * _Nullable ICDecorationReadEnvelope(NSString *requestID);
+NS_ASSUME_NONNULL_END

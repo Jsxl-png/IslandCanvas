@@ -1,0 +1,49 @@
+#!/bin/sh
+# Package configure only: one TERM per fixed host; no retry, force or music apps.
+case "${1:-}" in
+    configure) ;;
+    *) exit 0 ;;
+esac
+
+# Do not trust inherited PATH. Rootless has /var/jb; RootHide may translate the
+# system paths or provide a fixed-location jbroot resolver for its hidden root.
+PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/var/jb/usr/sbin:/usr/sbin:/sbin
+export PATH
+killall_path=$(command -v killall 2>/dev/null) || killall_path=
+case "$killall_path" in
+    /var/jb/usr/bin/killall|/var/jb/bin/killall|/usr/bin/killall|/bin/killall|/var/jb/usr/sbin/killall|/usr/sbin/killall|/sbin/killall) ;;
+    *) killall_path= ;;
+esac
+if [ -z "$killall_path" ]; then
+    jbroot_path=
+    if [ -x /usr/bin/jbroot ]; then
+        jbroot_path=/usr/bin/jbroot
+    elif [ -x /var/jb/usr/bin/jbroot ]; then
+        jbroot_path=/var/jb/usr/bin/jbroot
+    fi
+    if [ -n "$jbroot_path" ]; then
+        resolved=$("$jbroot_path" /usr/bin/killall 2>/dev/null) || resolved=
+        case "$resolved" in
+            /var/containers/Bundle/Application/.jbroot-*/usr/bin/killall|/private/var/containers/Bundle/Application/.jbroot-*/usr/bin/killall)
+                if [ -x "$resolved" ]; then killall_path=$resolved; fi ;;
+        esac
+    fi
+fi
+if [ -z "$killall_path" ]; then
+    printf '%s\n' 'IslandCanvas beta 11: killall unavailable; neither SpringBoard nor MediaRemoteUI refreshed. Use the normal bootstrap/package-manager reload action, then verify BOTH live versions.' >&2
+    exit 0
+fi
+
+refresh_host() {
+    # The only callers below supply literal names; never use package arguments.
+    if "$killall_path" -TERM "$1"; then
+        printf '%s\n' "IslandCanvas beta 11: sent TERM to $1; its next system launch can load this build. Not a live-version or visual-success check."
+    else
+        status=$?
+        printf '%s\n' "IslandCanvas beta 11: $1 TERM failed (killall status $status); host may be absent or access denied. No retry/force; installation continues. Use normal bootstrap reload and verify BOTH live versions." >&2
+    fi
+}
+# Refresh expanded host first so SpringBoard teardown cannot skip its attempt.
+refresh_host MediaRemoteUI
+refresh_host SpringBoard
+exit 0

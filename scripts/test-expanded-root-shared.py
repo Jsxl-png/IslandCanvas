@@ -49,7 +49,15 @@ class SourceContracts(unittest.TestCase):
         setter = function('BOOL ICUseExpandedRemoteStore(')
         self.assertIn('ICRemoteStore = YES;', setter)
         self.assertIn('com.jsxl.islandcanvas.expanded"] copy]', setter)
-        self.assertNotRegex(setter, r'\b(?:open|mkdir|flock|ICWithStore)\s*\(')
+        self.assertIn('ICCanonicalOwnCache(home.fileSystemRepresentation, cache.fileSystemRepresentation, canonical)', setter)
+        self.assertNotRegex(setter, r'\b(?:mkdir|flock|ICWithStore|getenv)\s*\(')
+        for token in ('NSThread.isMainThread', 'processName', 'bundleIdentifier',
+                      'NSHomeDirectory()', 'URLForDirectory:NSCachesDirectory',
+                      'create:NO error:NULL', 'url.isFileURL', 'ICOpenPinnedOwnCache(',
+                      'ICOwnCacheFD >= 0', 'ICOwnCacheFD = fd', 'ICOwnCachePin = st'):
+            self.assertIn(token, setter)
+        self.assertLess(setter.index('NSThread.isMainThread'), setter.index('pthread_mutex_lock'))
+        self.assertLess(setter.index('ICOwnCacheFD >= 0'), setter.index('NSHomeDirectory()'))
 
     def test_remote_read_opens_existing_readonly_lock_and_serializes(self):
         self.assertIn('root = ICOpenRemoteRoot(&failure);', REMOTE)
@@ -88,10 +96,22 @@ class SourceContracts(unittest.TestCase):
         self.assertIn('fstat(fd, &st)', opener)
         self.assertIn('!S_ISDIR(st.st_mode)', opener)
         wrapper = function('static int ICOpenRemoteRoot(')
-        self.assertIn('@available(iOS 15.0, *)', wrapper)
-        self.assertIn('ICRootDirectoryPath()', wrapper)
-        self.assertIn('lengthOfBytesUsingEncoding:NSUTF8StringEncoding', wrapper)
-        self.assertNotIn('ICRootDirectory()', wrapper)
+        self.assertIn('ICOpenExpandedOwnCache()', wrapper)
+        self.assertIn('openat(caches, "com.jsxl.islandcanvas.expanded"', wrapper)
+        self.assertIn('O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC', wrapper)
+        self.assertIn('st.st_uid != geteuid() || (st.st_mode & 07777) != 0700', wrapper)
+        self.assertNotRegex(wrapper, r'ICRootDirectory\(|O_CREAT|mkdir|fchmod')
+        pinned = function('static int ICOpenPinnedOwnCache(')
+        for token in ('ICOpenRemoteRootPath(path, length)', 'fstat(fd, &st)',
+                      'st.st_uid != geteuid()', 'st.st_dev != pin->st_dev',
+                      'st.st_ino != pin->st_ino', 'ESTALE'):
+            self.assertIn(token, pinned)
+        capability = function('int ICOpenExpandedOwnCache(')
+        self.assertIn('@available(iOS 15.0, *)', capability)
+        self.assertIn('ICOwnCacheFD < 0', capability)
+        self.assertIn('pthread_mutex_lock(&ICOwnCacheMutex)', capability)
+        self.assertIn('&ICOwnCachePin', capability)
+        self.assertNotIn('ICUseExpandedRemoteStore(', capability)
 
 
 C_ADAPTER = r'''
@@ -111,6 +131,9 @@ C_ADAPTER = r'''
 #undef O_NOFOLLOW_ANY
 #endif
 typedef void NSError;
+typedef int BOOL;
+#define YES 1
+#define NO 0
 static const char *test_root, *swap_backup, *swap_replacement;
 static int ICRemoteStore, success, error_value, calls_open, calls_mkdir;
 static int calls_lock, calls_unlock, lock_flags, callback_count, callback_locked;
@@ -194,7 +217,9 @@ static int body(int root, NSError **e) {
 '''
 
 C_RUNNER = r'''
+static int production_store;
 static int ICOpenRemoteRoot(NSError **e) {
+    if (production_store) return ICProductionRemoteRoot(e);
     int fd = ICOpenRemoteRootPath(test_root, strlen(test_root));
     if (fd < 0) ICPosixFail(e, "Open remote media directory");
     return fd;
@@ -206,7 +231,7 @@ static void reset(void) {
     success = 0; failure = NULL; error_value = 0;
     calls_open = calls_mkdir = calls_lock = calls_unlock = 0;
     callback_count = callback_locked = 0; lock_flags = -1;
-    last_path[0] = marker[0] = '\0'; root_dev = root_ino = 0;
+    last_path[0] = '\0'; memset(marker, 0, sizeof(marker)); root_dev = root_ino = 0;
 }
 int run_store(const char *path, int remote) {
     reset(); test_root = path; ICRemoteStore = remote;
@@ -222,6 +247,12 @@ int run_swap(const char *path, const char *backup, const char *replacement) {
     swap_backup = backup; swap_replacement = replacement;
     int result = run_store(path, 1);
     swap_backup = swap_replacement = NULL; return result;
+}
+int run_production_store(const char *path) {
+    production_store = 1;
+    int result = run_store(path, 1);
+    production_store = 0;
+    return result;
 }
 void set_unsupported(int value) { unsupported = value; }
 int metric(int key) {
@@ -241,6 +272,23 @@ const char *opened_path(void) { return last_path; }
 const char *read_marker(void) { return marker; }
 unsigned long long read_dev(void) { return root_dev; }
 unsigned long long read_ino(void) { return root_ino; }
+int canonical_cache(const char *home, const char *cache, char *result) {
+    return ICCanonicalOwnCache(home, cache, result);
+}
+static int own_pin_fd = -1;
+static struct stat own_pin;
+int pin_cache(const char *path) {
+    if (own_pin_fd >= 0) close(own_pin_fd);
+    own_pin_fd = ICOpenPinnedOwnCache(path, strlen(path), NULL);
+    return own_pin_fd >= 0 && fstat(own_pin_fd, &own_pin) == 0;
+}
+int check_cache(const char *path) {
+    int fd = ICOpenPinnedOwnCache(path, strlen(path), &own_pin);
+    int saved = errno;
+    if (fd >= 0) close(fd);
+    error_value = saved; return fd >= 0;
+}
+void unpin_cache(void) { if (own_pin_fd >= 0) close(own_pin_fd); own_pin_fd = -1; }
 '''
 
 
@@ -249,8 +297,18 @@ def native_source():
     # open flags, stat/link checks, flock logic, callback ordering or close paths.
     inner = STORE.split('dispatch_sync(queue, ^{\n', 1)[1].split('\n    });', 1)[0]
     inner = inner.replace('ICRoot.fileSystemRepresentation', 'test_root').replace('@"', '"')
+    production_root = function('static int ICOpenRemoteRoot(').replace('ICOpenRemoteRoot(', 'ICProductionRemoteRoot(').replace('@"', '"')
+    cache_adapter = 'static int ICOpenExpandedOwnCache(void);\n'
     return (C_ADAPTER + '\n' + function('static int ICOpenRemoteRootPath(') + '\n' +
-            C_RUNNER.replace('DISPATCH_BODY', inner))
+            function('static BOOL ICCanonicalOwnCache(') + '\n' +
+            function('static int ICOpenPinnedOwnCache(') + '\n' +
+            cache_adapter + production_root + '\n' +
+            C_RUNNER.replace('DISPATCH_BODY', inner) + r'''
+static int ICOpenExpandedOwnCache(void) {
+    if (own_pin_fd < 0) { errno = EPERM; return -1; }
+    return ICOpenPinnedOwnCache(test_root, strlen(test_root), &own_pin);
+}
+''')
 
 
 class NativeFilesystemContracts(unittest.TestCase):
@@ -277,9 +335,13 @@ class NativeFilesystemContracts(unittest.TestCase):
             lib = ctypes.CDLL(str(binary))
             lib.run_root.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
             lib.run_store.argtypes = [ctypes.c_char_p, ctypes.c_int]
+            lib.run_production_store.argtypes = [ctypes.c_char_p]
             lib.run_swap.argtypes = [ctypes.c_char_p] * 3
             lib.metric.argtypes = [ctypes.c_int]
             lib.set_unsupported.argtypes = [ctypes.c_int]
+            lib.canonical_cache.argtypes = [ctypes.c_char_p] * 3
+            lib.pin_cache.argtypes = lib.check_cache.argtypes = [ctypes.c_char_p]
+            lib.unpin_cache.argtypes = []
             lib.opened_path.restype = lib.read_marker.restype = ctypes.c_char_p
             lib.read_dev.restype = lib.read_ino.restype = ctypes.c_ulonglong
             cls.libraries.append(lib)
@@ -337,6 +399,117 @@ class NativeFilesystemContracts(unittest.TestCase):
             result.append((str(path.relative_to(root)), stat.st_mode, stat.st_nlink,
                            stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, content))
         return result
+
+    def test_production_home_cache_relationship_and_only_system_alias(self):
+        home = b'/var/mobile/Containers/Data/Application/12345678-1234-ABCD-abcd-123456789012'
+        for h in (home, b'/private' + home):
+            for c in (home + b'/Library/Caches', b'/private' + home + b'/Library/Caches'):
+                with self.subTest(home=h, cache=c):
+                    output = ctypes.create_string_buffer(4096)
+                    self.assertEqual(self.native.canonical_cache(h, c, output), 1)
+                    self.assertEqual(output.value, b'/private' + home + b'/Library/Caches')
+
+    def test_production_relationship_rejects_fake_home_cache_and_uuid_aliases(self):
+        home = b'/var/mobile/Containers/Data/Application/12345678-1234-ABCD-abcd-123456789012'
+        cases = [(None, None), (b'', b''), (b'/tmp/home', b'/tmp/home/Library/Caches'),
+                 (home + b'/', home + b'/Library/Caches'),
+                 (home.replace(b'Application/', b'AppGroup/'), home + b'/Library/Caches'),
+                 (home.replace(b'12345678', b'XXXXXXXX'), home + b'/Library/Caches')]
+        for suffix in (b'/Library/Caches/', b'/Library//Caches', b'/Library/./Caches',
+                       b'/Library/../Caches', b'/Caches', b'/Library/Caches/fake'):
+            cases.append((home, home + suffix))
+        other = home[:-1] + b'3'
+        cases.extend([(home, other + b'/Library/Caches'),
+                      (b'/private/private' + home, b'/private' + home + b'/Library/Caches')])
+        for h, c in cases:
+            with self.subTest(home=h, cache=c):
+                self.assertEqual(self.native.canonical_cache(h, c, ctypes.create_string_buffer(4096)), 0)
+
+    def test_real_cache_pin_rejects_replaced_inode_without_rebinding(self):
+        cache = self.fixture()
+        self.addCleanup(self.native.unpin_cache)
+        self.assertEqual(self.native.pin_cache(os.fsencode(cache)), 1)
+        self.assertEqual(self.native.check_cache(os.fsencode(cache)), 1)
+        backup = self.base / 'pinned-old'
+        cache.rename(backup)
+        cache.mkdir()
+        for _ in range(2):
+            self.assertEqual(self.native.check_cache(os.fsencode(cache)), 0)
+            self.assertEqual(self.native.metric(0), errno.ESTALE)
+        cache.rmdir()
+        backup.rename(cache)
+        self.assertEqual(self.native.check_cache(os.fsencode(cache)), 1)
+
+    def test_real_cache_pin_rejects_symlink_at_cache_and_ancestor(self):
+        cache = self.fixture()
+        self.addCleanup(self.native.unpin_cache)
+        self.assertEqual(self.native.pin_cache(os.fsencode(cache)), 1)
+        direct = self.base / 'cache-link'
+        direct.symlink_to(cache, target_is_directory=True)
+        ancestor = self.base / 'ancestor'
+        ancestor.symlink_to(self.base, target_is_directory=True)
+        for path in (direct, ancestor / cache.name):
+            with self.subTest(path=path):
+                self.assertEqual(self.native.check_cache(os.fsencode(path)), 0)
+        self.assertEqual(self.native.check_cache(os.fsencode(cache)), 1)
+
+    def test_real_cache_pin_does_not_read_sidecar_or_use_environment_home(self):
+        cache = self.fixture()
+        sidecar = cache / '.com.apple.mobile_container_manager.metadata.plist'
+        sidecar.mkdir()  # Not even readable as a regular plist.
+        self.addCleanup(self.native.unpin_cache)
+        old = os.environ.get('HOME')
+        try:
+            os.environ['HOME'] = '/tmp/not-a-process-home'
+            self.assertEqual(self.native.pin_cache(os.fsencode(cache)), 1)
+            self.assertEqual(self.native.check_cache(os.fsencode(cache)), 1)
+        finally:
+            if old is None:
+                os.environ.pop('HOME', None)
+            else:
+                os.environ['HOME'] = old
+
+    def test_production_remote_read_never_creates_root_lock_or_changes_modes(self):
+        cache = self.fixture('own-cache')
+        self.addCleanup(self.native.unpin_cache)
+        self.assertEqual(self.native.pin_cache(os.fsencode(cache)), 1)
+        mirror = cache / 'com.jsxl.islandcanvas.expanded'
+        before = self.snapshot(cache)
+        self.assertEqual(self.native.run_production_store(os.fsencode(cache)), 0)
+        self.assertEqual(self.snapshot(cache), before)
+        mirror.mkdir(mode=0o700)
+        before = self.snapshot(cache)
+        self.assertEqual(self.native.run_production_store(os.fsencode(cache)), 0)
+        self.assertEqual(self.snapshot(cache), before)
+        (mirror / '.lock').touch(mode=0o600)
+        (mirror / 'marker').write_bytes(b'production-root')
+        before = self.snapshot(cache)
+        self.assertEqual(self.native.run_production_store(os.fsencode(cache)), 1)
+        self.assertEqual(self.native.read_marker(), b'production-root')
+        self.assertEqual(self.snapshot(cache), before)
+        self.assertEqual(self.native.metric(2), 0)
+        self.assertEqual(self.native.metric(5) & (os.O_CREAT | os.O_WRONLY | os.O_RDWR), 0)
+        mirror.chmod(0o755)
+        before = self.snapshot(cache)
+        self.assertEqual(self.native.run_production_store(os.fsencode(cache)), 0)
+        self.assertEqual(self.native.metric(0), errno.EPERM)
+        self.assertEqual(self.snapshot(cache), before)
+
+    def test_production_remote_read_rejects_cache_replacement_and_mirror_symlink(self):
+        cache = self.fixture('production-cache')
+        self.addCleanup(self.native.unpin_cache)
+        self.assertEqual(self.native.pin_cache(os.fsencode(cache)), 1)
+        target = self.fixture('other-root')
+        target.chmod(0o700)
+        mirror = cache / 'com.jsxl.islandcanvas.expanded'
+        mirror.symlink_to(target, target_is_directory=True)
+        self.assertEqual(self.native.run_production_store(os.fsencode(cache)), 0)
+        self.assertEqual(self.native.metric(6), 0)
+        cache.rename(self.base / 'pinned-cache')
+        cache.mkdir()
+        self.assertEqual(self.native.run_production_store(os.fsencode(cache)), 0)
+        self.assertEqual(self.native.metric(0), errno.ESTALE)
+        self.assertEqual(self.native.metric(6), 0)
 
     def test_missing_root_and_lock_are_never_created_remotely(self):
         missing = self.base / 'missing'

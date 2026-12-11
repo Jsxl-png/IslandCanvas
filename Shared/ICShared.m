@@ -35,6 +35,7 @@
 #import <stdio.h>
 #import <string.h>
 #import <limits.h>
+#import <pthread.h>
 
 NSString * const ICSettingsNotification = @"com.jsxl.islandcanvas.changed";
 NSString * const ICSettingsPath = @"/var/mobile/Library/IslandCanvas/settings.plist";
@@ -42,6 +43,12 @@ NSString * const ICSettingsPath = @"/var/mobile/Library/IslandCanvas/settings.pl
  * switch this root to the private MediaRemoteUI cache. Other callers keep it. */
 static NSString *ICRoot = @"/var/mobile/Library/IslandCanvas";
 static BOOL ICRemoteStore = NO;
+/* Published only by the MRUI main-thread gate. Retaining the descriptor for
+ * process lifetime prevents inode reuse from impersonating the pinned cache. */
+static pthread_mutex_t ICOwnCacheMutex = PTHREAD_MUTEX_INITIALIZER;
+static NSString *ICOwnCache;
+static int ICOwnCacheFD = -1;
+static struct stat ICOwnCachePin;
 static const NSUInteger ICMaxFileBytes = 100u * 1024u * 1024u;
 static const NSUInteger ICMaxPlistBytes = 64u * 1024u;
 static const NSUInteger ICMaxThumbnailBytes = 512u * 1024u;
@@ -139,17 +146,6 @@ NSDictionary *ICExpandedDisplaySettings(NSDictionary *settings) {
         @"rotationDuration":normalized[@"expandedRotationDuration"] };
 }
 
-BOOL ICUseExpandedRemoteStore(void) {
-    if (!NSThread.isMainThread ||
-        ![NSProcessInfo.processInfo.processName isEqualToString:@"MediaRemoteUI"] ||
-        ![NSBundle.mainBundle.bundleIdentifier.lowercaseString isEqualToString:@"com.apple.mediaremoteui"]) return NO;
-    NSString *cache = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-    if (!cache.length) return NO;
-    ICRoot = [[cache stringByAppendingPathComponent:@"com.jsxl.islandcanvas.expanded"] copy];
-    ICRemoteStore = YES;
-    return YES;
-}
-
 /* No path standardization or realpath: only Darwin's system /var alias may be
  * rewritten. O_NOFOLLOW_ANY rejects symlinks in EVERY component with one open,
  * without requiring read access to the container's shared ancestor directories. */
@@ -186,15 +182,107 @@ static int ICOpenRemoteRootPath(const char *path, size_t length) {
     errno = ENOTSUP; return -1;
 #endif
 }
-static int ICOpenRemoteRoot(NSError **error) {
-    int root = -1;
-    if (@available(iOS 15.0, *)) {
-        NSString *path = ICRootDirectoryPath();
-        root = ICOpenRemoteRootPath(path.UTF8String, [path lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
-    } else {
-        errno = ENOTSUP;
+/* This shape/relationship check is NOT authorization by UUID. Its only
+ * production caller supplies Foundation's own process home and cache URL,
+ * behind the main-thread/process/bundle gate, never getenv("HOME") or a path
+ * argument. Normalize ONLY the system /var alias; reject every other spelling. */
+static BOOL ICCanonicalOwnCache(const char *home, const char *cache, char result[PATH_MAX]) {
+    if (!home || !cache) return NO;
+    if (!strncmp(home, "/private/var/", 13)) home += 8;
+    if (!strncmp(cache, "/private/var/", 13)) cache += 8;
+    const char *parent = "/var/mobile/Containers/Data/Application/";
+    size_t prefix = strlen(parent), homeLength = strlen(home);
+    if (homeLength != prefix + 36 || strncmp(home, parent, prefix)) return NO;
+    for (size_t i = 0; i < 36; i++) {
+        char c = home[prefix + i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) { if (c != '-') return NO; }
+        else if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))) return NO;
     }
-    if (root < 0) ICPosixFail(error, @"Open remote media directory");
+    if (strlen(cache) != homeLength + strlen("/Library/Caches") ||
+        strncmp(cache, home, homeLength) || strcmp(cache + homeLength, "/Library/Caches")) return NO;
+    if (strlen(cache) + 9 > PATH_MAX) return NO;
+    memcpy(result, "/private", 8);
+    strcpy(result + 8, cache);
+    return YES;
+}
+static int ICOpenPinnedOwnCache(const char *path, size_t length, const struct stat *pin) {
+    int fd = ICOpenRemoteRootPath(path, length);
+    if (fd < 0) return -1;
+    struct stat st;
+    int error = 0;
+    if (fstat(fd, &st) < 0) error = errno;
+    else if (!S_ISDIR(st.st_mode)) error = ENOTDIR;
+    else if (st.st_uid != geteuid()) error = EPERM;
+    else if (pin && (st.st_dev != pin->st_dev || st.st_ino != pin->st_ino)) error = ESTALE;
+    if (error) { close(fd); errno = error; return -1; }
+    return fd;
+}
+BOOL ICUseExpandedRemoteStore(void) {
+    if (!NSThread.isMainThread ||
+        ![NSProcessInfo.processInfo.processName isEqualToString:@"MediaRemoteUI"] ||
+        ![NSBundle.mainBundle.bundleIdentifier.lowercaseString isEqualToString:@"com.apple.mediaremoteui"]) return NO;
+    pthread_mutex_lock(&ICOwnCacheMutex);
+    if (ICOwnCacheFD >= 0) { pthread_mutex_unlock(&ICOwnCacheMutex); return YES; }
+    NSString *home = NSHomeDirectory();
+    NSURL *url = [NSFileManager.defaultManager URLForDirectory:NSCachesDirectory
+        inDomain:NSUserDomainMask appropriateForURL:nil create:NO error:NULL];
+    NSString *cache = url.isFileURL ? url.path : nil;
+    char canonical[PATH_MAX];
+    BOOL valid = home.length && cache.length &&
+        [home rangeOfString:@"\0"].location == NSNotFound &&
+        [cache rangeOfString:@"\0"].location == NSNotFound &&
+        ICCanonicalOwnCache(home.fileSystemRepresentation, cache.fileSystemRepresentation, canonical);
+    int fd = -1;
+    if (valid) {
+        if (@available(iOS 15.0, *)) fd = ICOpenPinnedOwnCache(canonical, strlen(canonical), NULL);
+    }
+    struct stat st;
+    valid = fd >= 0 && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid();
+    if (valid) {
+        ICOwnCache = [[NSString alloc] initWithUTF8String:canonical];
+        ICOwnCachePin = st;
+        ICOwnCacheFD = fd; /* Never close or re-pin this process-lifetime identity. */
+        ICRoot = [[ICOwnCache stringByAppendingPathComponent:@"com.jsxl.islandcanvas.expanded"] copy];
+        ICRemoteStore = YES;
+    } else if (fd >= 0) close(fd);
+    pthread_mutex_unlock(&ICOwnCacheMutex);
+    return valid;
+}
+NSString *ICExpandedOwnCachePath(void) {
+    pthread_mutex_lock(&ICOwnCacheMutex);
+    NSString *path = ICOwnCacheFD >= 0 ? [ICOwnCache copy] : nil;
+    pthread_mutex_unlock(&ICOwnCacheMutex);
+    return path;
+}
+int ICOpenExpandedOwnCache(void) {
+    pthread_mutex_lock(&ICOwnCacheMutex);
+    int fd = -1;
+    if (ICOwnCacheFD < 0) errno = EPERM;
+    else if (@available(iOS 15.0, *)) {
+        fd = ICOpenPinnedOwnCache(ICOwnCache.fileSystemRepresentation,
+            [ICOwnCache lengthOfBytesUsingEncoding:NSUTF8StringEncoding], &ICOwnCachePin);
+    } else errno = ENOTSUP;
+    int error = errno;
+    pthread_mutex_unlock(&ICOwnCacheMutex);
+    errno = error;
+    return fd;
+}
+static int ICOpenRemoteRoot(NSError **error) {
+    int caches = ICOpenExpandedOwnCache();
+    int root = caches < 0 ? -1 : openat(caches, "com.jsxl.islandcanvas.expanded",
+        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int saved = errno;
+    if (caches >= 0) close(caches);
+    if (root >= 0) {
+        struct stat st;
+        if (fstat(root, &st) < 0) saved = errno;
+        else if (!S_ISDIR(st.st_mode)) saved = ENOTDIR;
+        else if (st.st_uid != geteuid() || (st.st_mode & 07777) != 0700) saved = EPERM;
+        else return root;
+        close(root); root = -1;
+    }
+    errno = saved;
+    ICPosixFail(error, @"Open remote media directory");
     return root;
 }
 

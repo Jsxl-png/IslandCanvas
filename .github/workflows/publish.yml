@@ -59,36 +59,46 @@ jobs:
             mapfile -t packages < <(find "dist/IslandCanvas-$scheme" -type f -name '*.deb')
             test "${#packages[@]}" -eq 1
             python3 scripts/check-package.py "$scheme" "${packages[0]}"
-            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.10-$scheme.deb"
+            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.11-$scheme.deb"
             dpkg-deb --info "${packages[0]}"
           done
-          python3 scripts/source-archive.py release/IslandCanvas-0.1.0-beta.10-source.zip
+          python3 scripts/source-archive.py release/IslandCanvas-0.1.0-beta.11-source.zip
           printf 'Repository: %s\nBuild commit: %s\nBuild run: https://github.com/%s/actions/runs/%s\n' \
             "$REPOSITORY" "$BUILD_SHA" "$REPOSITORY" "$RUN_ID" > release/BUILD-SOURCE.txt
           (cd release && sha256sum *.deb *.zip BUILD-SOURCE.txt > SHA256SUMS.txt)
+      - name: Verify exactly five release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=(IslandCanvas-0.1.0-beta.11-rootless.deb IslandCanvas-0.1.0-beta.11-roothide.deb IslandCanvas-0.1.0-beta.11-source.zip BUILD-SOURCE.txt SHA256SUMS.txt)
+          test "$(find release -mindepth 1 -maxdepth 1 | wc -l)" -eq 5
+          for asset in "${expected[@]}"; do test -s "release/$asset"; done
+          (cd release && sha256sum --check SHA256SUMS.txt)
       - name: Publish device-untested prerelease
         shell: bash
         run: |
           set -euo pipefail
-          cat > /tmp/beta10-notes.md <<EOF
-          Targeted unverified beta 10 bridge-access candidate plus sanitized diagnostics. NOT a proven sandbox root cause or a verified expanded-waveform/display fix; no beta 10 device installation or injection was performed during candidate preparation.
+          cat > /tmp/beta11-notes.md <<EOF
+          Beta 11 live-diagnostics and dual-host upgrade candidate; device-untested. NOT a proven sandbox root cause, expanded-waveform fix or six-player certification. No device installation/injection is part of candidate preparation.
 
-          The user still reports no expanded waveform on beta 9 (baseline 15c89c2). The supplied schema 2 snapshot 1796986506.593999 recorded requestStage=open-root, requestPersisted=false, requestNotified=false, read-invalid, ackRequired=false and hostCount=0. It was approximately 45 minutes old when analyzed and is not a per-player sample. It does not establish an errno, a sandbox diagnosis or six-player success; host/waveform matching may still need investigation after bridge access works. The earlier user-misconfiguration diagnosis remains withdrawn.
+          The actual beta 10 package had no postinst. A still-running old MediaRemoteUI, or failed diagnostic-file writes, can leave a beta 9 record. beta 11 configure attempts one TERM each to the fixed MediaRemoteUI and SpringBoard hosts; no force, loops, music-app or userspace restart. Missing hosts/tool or denied signals are reported without failing installation. Successful signals do NOT prove a new live version or visual output. Rootless/system command locations and a constrained RootHide jbroot resolver are supported; unavailable tools require the normal bootstrap reload action.
 
-          Beta 10 targets a pure Shared root-path getter, no implicit remote-reader mkdir or O_CREAT lock, and absolute all-component nofollow opens using Darwin O_NOFOLLOW_ANY instead of O_RDONLY opens of every shared ancestor. O_NOFOLLOW alone protects only the final component; unsupported O_NOFOLLOW_ANY must fail closed without an unsafe fallback. Existing mirrors are opened and verified first, mkdir is attempted only for true ENOENT, and an already exact-correct mode is not needlessly chmodded. Own identity sidecars and root device/inode checks remain; opening the sidecar may itself still be denied.
+          Own-cache trusted pin is separate from foreign sidecar identity: inaccessible foreign metadata must not become an own-cache identity failure, and neither path relaxes reader/root validation. Source/config state is distinct from remote adopted state. Media identity stays id/filename/size, not media-byte hashing.
 
-          Every settings event still latches strict current-request ack gating. Missing ack is permitted only for process startup before any settings event, with valid reader, generation, six-second lease and asset checks; a present mismatched ack always rejects. Schema 3 adds closed, sanitized requestRootStage/requestRootError and readStage/readRootStage/readRootError categories while preserving broad requestStage. No raw paths, UUIDs, song metadata or raw system-error strings are included. Persistence/notification success is not a publisher ack or a visual-success signal.
+          The independent 64-bit notify request/read/health words have independent timestamps and closed diagnostic categories. They are unauthenticated hints, not process identity, publisher ack, lease, asset or display authorization. Health/capability diagnostics work independently of bridge success and cannot grant display eligibility. An old file is explicitly stale evidence and never confers display eligibility; failed file writes cannot be used to infer the new process is absent. A fresh heartbeat likewise cannot certify a host, ack or successful waveform replacement.
 
-          No certification for 汽水 / 酷狗 / QQ / 系统音乐 / 网易云 / Spotify. Local merged regression suites passed 375 tests each in normal and optimized mode, and seven production/Preferences files passed 14 strict arm64/arm64e object compiles. These include contracts, independent models and limited C helpers, not Darwin sandbox or device tests. Runtime diagnostics now use an explicit verified-root descriptor, shared bridge lock, fixed name and 16 KiB bound; if root validation itself fails, fresh diagnostics cannot be written and old timestamps must not be mistaken for current evidence. Asset identity remains id/filename/size, NOT media-byte hashing; equal-size replacement is deferred. Expanded stays independent and off by default. Compact beta 6 behavior, the bounded 0.75-second unknown-media continuity (not a zero-video-overlap guarantee), 29pt Settings icons and original 512px store art are unchanged; compact diagnostic version only.
+          Strict current-request ack after any settings event, startup-only missing-ack bootstrap, six-second lease and fail-closed root/asset checks remain. Compact beta 6 behavior, bounded 0.75-second unknown-media continuity (not a zero-video-overlap guarantee), independent/off-by-default expanded settings, 29pt Settings icons and original 512px art remain. No certification for 汽水 / 酷狗 / QQ / 系统音乐 / 网易云 / Spotify. Static/model/fake-command checks are not Darwin sandbox, notify IPC, device runtime or visual tests; this release text intentionally makes no merged test-count claim.
 
-          Built from $BUILD_SHA in successful build run $RUN_ID. Packages and the source ZIP are bound to that exact commit; SOURCE-MANIFEST.json records source-file hashes, BUILD-SOURCE.txt records provenance, and SHA256SUMS.txt covers the attached packages, source ZIP and provenance. Source archive hashes do not imply media byte hashing. Rootless and RootHide only; install only the package matching your bootstrap. Static build/package checks are not device runtime verification.
+          Independent recording-indicator and album decorations are included, off by default, with isolated configuration and separate PNG/GIF selections, bounded decoding and previews. Recording adds rotation, opacity double-pulse heartbeat, scale and offsets only for explicitly identified recording attachments. Album adds circle, front/back rotation, scale/offset and optional replacement via an independent request/snapshot bridge. These are independently implemented; no third-party binary, device identifier or authorization whitelist is included. No recording start/stop control, camera/microphone indicator suppression or playback-aware rotation is claimed. Narrow UIKit hooks and lifecycle restoration still require device verification; static checks do not certify private class availability or visible output.
 
-          Full beta 10 candidate scope and evidence: https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA10-ROOT-ACCESS.md
+          Built from $BUILD_SHA in successful build run $RUN_ID. Packages and source ZIP are bound to that exact commit; SOURCE-MANIFEST.json records source-file hashes, BUILD-SOURCE.txt records provenance, and SHA256SUMS.txt covers the two packages, source ZIP and provenance. Rootless and RootHide only; choose the package matching your bootstrap. Any existing same-name tag is refused, including a tag already targeting this commit.
+
+          Full candidate scope and evidence: https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA11-LIVE-DIAGNOSTICS.md
           EOF
           # Refuse every existing same tag, even if it already points to BUILD_SHA.
-          git ls-remote --tags origin refs/tags/v0.1.0-beta.10 'refs/tags/v0.1.0-beta.10^{}' > /tmp/beta10-existing-tag.txt
-          test ! -s /tmp/beta10-existing-tag.txt
-          gh release create v0.1.0-beta.10 release/* --repo "$REPOSITORY" \
+          git ls-remote --tags origin refs/tags/v0.1.0-beta.11 'refs/tags/v0.1.0-beta.11^{}' > /tmp/beta11-existing-tag.txt
+          test ! -s /tmp/beta11-existing-tag.txt
+          gh release create v0.1.0-beta.11 release/* --repo "$REPOSITORY" \
             --target "$BUILD_SHA" --prerelease \
-            --title '鹏的灵动岛跳舞 0.1.0-beta.10 — Pgg · Unverified bridge-access candidate' \
-            --notes-file /tmp/beta10-notes.md
+            --title '鹏的灵动岛跳舞 0.1.0-beta.11 — Pgg · Unverified live-diagnostics and upgrade candidate' \
+            --notes-file /tmp/beta11-notes.md

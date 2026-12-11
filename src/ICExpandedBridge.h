@@ -26,8 +26,10 @@ FOUNDATION_EXPORT BOOL ICExpandedRequestMirror(NSString *requestID);
  *                    io/resource/unsupported/other (never raw errno);
  *   requestPersisted: NSNumber BOOL, atomic request write succeeded;
  *   requestNotified: NSNumber BOOL, persisted AND notify_post succeeded.
- * gate means Shared has not selected the approved remote-store path shape;
- * open-root includes subsequent container/path/filesystem validation failures.
+ * gate means Shared has not initialized its own-cache capability, or the fixed
+ * mirror path does not match that capability. open-root includes subsequent
+ * no-follow/cache-pin/root validation failures; own access does not read MCM
+ * metadata. SpringBoard foreign publication still requires its MCM sidecar.
  * thread/process are rejected before gate; no I/O occurs until all guards pass.
  * No path, request UUID, errno, error text or other caller data is returned.
  * Status is per-call diagnostics, never proof of a publisher acknowledgment. */

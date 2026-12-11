@@ -17,6 +17,8 @@
 #import "../Shared/ICShared.h"
 #import "ICExpandedBridge.h"
 #import "ICExpandedGeometry.h"
+#import "../Shared/ICExpandedDiagnostics.h"
+#import "ICExpandedCapabilities.h"
 
 static Class ICXRootClass, ICXWaveClass, ICXControllerClass;
 static IMP ICXOriginalRootLayout, ICXOriginalRootMove, ICXOriginalWaveLayout;
@@ -29,7 +31,7 @@ static NSMutableArray *ICXObservers;
 static int ICXLockToken = -1;
 static BOOL ICXLocked = YES, ICXRefreshing, ICXQueued, ICXLoading, ICXAwaitingBridge;
 /* A settings event permanently ends bootstrap permission for this process. */
-static BOOL ICXBridgeAckRequired, ICXRequestPersisted, ICXRequestNotified;
+static BOOL ICXBridgeAckRequired, ICXRequestPersisted, ICXRequestNotified, ICXStoreReady;
 static NSString *ICXBridgeReadState = @"not-read", *ICXRequestStage = @"not-attempted";
 static NSString *ICXRequestRootStage = @"not-attempted", *ICXRequestRootError = @"none";
 static NSString *ICXReadStage = @"not-read", *ICXReadRootStage = @"not-attempted", *ICXReadRootError = @"none";
@@ -454,14 +456,63 @@ static void ICXApply(ICExpandedState *state, UIView *wave, NSUInteger epoch) {
     }
     media.contentVisible = YES;
 }
+/* Diagnostic state never participates in display authorization. Each operation
+ * retains its own completion timestamp; a heartbeat does not refresh it. */
+static int ICXDiagnosticTokens[4] = {-1,-1,-1,-1};
+static uint64_t ICXDiagnosticStages[2];
+static void ICXSetDiagnostic(unsigned kind, uint64_t packet) {
+    if (kind < 4 && packet && ICXDiagnosticTokens[kind] >= 0)
+        (void)notify_set_state(ICXDiagnosticTokens[kind],packet);
+}
+static uint32_t ICXDiagnosticTime(void) {
+    NSTimeInterval stamp = NSDate.date.timeIntervalSince1970;
+    return isfinite(stamp) && stamp > 0 && stamp <= UINT32_MAX ? (uint32_t)stamp : 0;
+}
+static void ICXSampleStage(unsigned kind) {
+    if (kind > 1) return;
+    NSString *stage = kind ? ICXReadStage : ICXRequestStage;
+    NSString *root = kind ? ICXReadRootStage : ICXRequestRootStage;
+    NSString *error = kind ? ICXReadRootError : ICXRequestRootError;
+    unsigned flags = (ICXRequestPersisted ? ICDPersisted : 0) | (ICXRequestNotified ? ICDNotified : 0) |
+        (ICXBridgeAckRequired ? ICDAckRequired : 0) | (ICXAwaitingBridge ? ICDAwaiting : 0) |
+        (ICXBridgeFresh() ? ICDBridgeFresh : 0);
+    uint64_t packet = ICDStagePacket(ICXDiagnosticTime(),ICD_BUILD,kind,ICDCode(kind,stage.UTF8String),
+        ICDCode(2,root.UTF8String),ICDCode(3,error.UTF8String),flags);
+    ICXDiagnosticStages[kind] = packet;
+    ICXSetDiagnostic(kind,packet);
+}
+static void ICXPublishDiagnostics(void) {
+    static CFTimeInterval last;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now-last < 2) return;
+    last = now;
+    ICExpandedState *state = ICXChosen;
+    unsigned flags = ([ICXSettings[@"enabled"] boolValue] ? ICDEnabled : 0) | (ICXAsset ? ICDAsset : 0) |
+        (ICXPlaybackAllowed() ? ICDPlayback : 0) | (ICXLocked ? ICDLocked : 0) |
+        (state.media.readyToPresent ? ICDReady : 0) | (state.originalLayer && state.originalLayer.hidden ? ICDHidden : 0) |
+        (state.media.contentVisible ? ICDVisible : 0) | (ICXBridgeFresh() ? ICDLease : 0) |
+        (ICXOriginalRootLayout ? ICDRootHook : 0) | (ICXOriginalWaveLayout ? ICDWaveHook : 0);
+    unsigned reason = ICDCode(4,ICXReason.UTF8String);
+    if (reason == 255) reason = ICDCode(4,"unknown");
+    uint32_t stamp = ICXDiagnosticTime();
+    ICXSetDiagnostic(2,ICDHealthPacket(stamp,ICD_BUILD,reason,(unsigned)ICXStates.allObjects.count,flags));
+    NSMutableArray<UIView *> *roots = [NSMutableArray array];
+    for (ICExpandedState *candidate in ICXStates.allObjects) if (candidate.root) [roots addObject:candidate.root];
+    NSDictionary *capabilities = ICExpandedCapabilities(roots,ICXRootClass,ICXWaveClass,ICXControllerClass);
+    ICXSetDiagnostic(3,ICDCapabilityPacket(stamp,ICD_BUILD,[capabilities[@"capabilityBits"] unsignedIntValue],
+        [capabilities[@"observedRootCount"] unsignedIntValue],[capabilities[@"sampleSelection"] unsignedIntValue]));
+    ICXSetDiagnostic(0,ICXDiagnosticStages[0]); ICXSetDiagnostic(1,ICXDiagnosticStages[1]);
+}
 static void ICXWriteStatus(void) {
+    ICXPublishDiagnostics();
+    if (!ICXStoreReady) return;
     static CFTimeInterval last;
     static NSDictionary *previous;
     CFTimeInterval now = CACurrentMediaTime();
     ICExpandedState *state = ICXChosen;
     UIView *root = state.root;
     NSDictionary *status = @{
-        @"version":@"0.1.0-beta.10", @"diagnosticSchema":@3, @"reason":ICXReason ?: @"unknown",
+        @"version":@"0.1.0-beta.11", @"diagnosticSchema":@4, @"reason":ICXReason ?: @"unknown",
         @"enabled":@([ICXSettings[@"enabled"] boolValue]), @"assetSelected":@(ICXAsset != nil),
         @"playbackAllowed":@(ICXPlaybackAllowed()), @"locked":@(ICXLocked),
         @"hostCount":@(ICXStates.allObjects.count), @"ready":@(state.media.readyToPresent),
@@ -508,7 +559,8 @@ static void ICXRefresh(void) {
         for (ICExpandedState *state in ICXStates.allObjects) if (state != selected) [state clear];
         ICXChosen = selected;
         if (selected) ICXApply(selected,target,epoch);
-        if (!ICXBridgeFresh()) ICXReason = @"bridge-unavailable-or-expired";
+        if (!ICXStoreReady) ICXReason = @"own-cache-unavailable";
+        else if (!ICXBridgeFresh()) ICXReason = @"bridge-unavailable-or-expired";
         else if (![ICXSettings[@"enabled"] boolValue]) ICXReason = @"expanded-disabled";
         else if (!ICXAsset) ICXReason = @"no-expanded-asset";
         else if (ICXLocked) ICXReason = @"locked";
@@ -636,7 +688,8 @@ static void ICXRequestStore(BOOL renew) {
         ICXRequestRootStage = @"not-attempted"; ICXRequestRootError = @"none";
         ICXReadStage = @"not-read"; ICXReadRootStage = @"not-attempted"; ICXReadRootError = @"none";
         ICXBridgeReadState = @"not-read";
-        ICXInvalidate(); ICXPublishedAt = 0; ICXRefresh();
+        ICXInvalidate(); ICXPublishedAt = 0;
+        ICXSampleStage(0); ICXSampleStage(1); ICXRefresh();
     }
     CFTimeInterval now = CACurrentMediaTime();
     if (!renew && now-ICXLastBridgeRequest < 2) return;
@@ -652,7 +705,7 @@ static void ICXRequestStore(BOOL renew) {
             ICXRequestRootError = status[@"requestRootError"] ?: @"none";
             ICXRequestPersisted = [status[@"requestPersisted"] boolValue];
             ICXRequestNotified = [status[@"requestNotified"] boolValue];
-            ICXWriteStatus();
+            ICXSampleStage(0); ICXWriteStatus();
         });
     });
 }
@@ -680,7 +733,7 @@ static void ICXReadStore(void) {
                     (acknowledged ? ![acknowledged isEqualToString:ICXRequestedID] : ICXBridgeAckRequired)) {
                     ICXBridgeReadState = !valid ? @"read-invalid" :
                         (acknowledged ? @"ack-mismatch" : @"ack-missing");
-                    ICXPublishedAt = 0; ICXRefresh(); return;
+                    ICXPublishedAt = 0; ICXSampleStage(1); ICXRefresh(); return;
                 }
                 ICXBridgeReadState = acknowledged ? @"acknowledged" : @"bootstrap";
                 BOOL wasAwaiting = ICXAwaitingBridge; ICXAwaitingBridge = NO;
@@ -694,7 +747,7 @@ static void ICXReadStore(void) {
                     ICXChosen = nil;
                     ICXRevision = revision; ICXSettings = settings; ICXAsset = valid ? asset : nil;
                 }
-                ICXUpdateLock(); ICXInstall();
+                ICXSampleStage(1); ICXUpdateLock(); ICXInstall();
                 if (changed) ICXScan();
                 if (changed || wasAwaiting) ICXPoll(YES);
                 ICXRefresh();
@@ -703,10 +756,27 @@ static void ICXReadStore(void) {
     });
 }
 static void ICXStart(void) {
-    if (!ICUseExpandedRemoteStore()) return;
     ICXStates = [NSHashTable weakObjectsHashTable]; ICXObservers = [NSMutableArray array];
     ICXSettings = ICExpandedDisplaySettings(@{});
     ICXStoreQueue = dispatch_queue_create("com.jsxl.islandcanvas.expanded.reader",DISPATCH_QUEUE_SERIAL);
+    const char *topics[] = {ICD_REQUEST_TOPIC,ICD_READ_TOPIC,ICD_HEALTH_TOPIC,ICD_CAPABILITY_TOPIC};
+    for (unsigned i = 0; i < 4; ++i) {
+        if (notify_register_check(topics[i],&ICXDiagnosticTokens[i]) != NOTIFY_STATUS_OK)
+            ICXDiagnosticTokens[i] = -1;
+    }
+    if (!ICUseExpandedRemoteStore()) {
+        /* Diagnostic-only mode: Shared must NEVER read the source store when
+         * own-cache initialization fails. No request/read/status-file fallback. */
+        ICXRequestStage = @"gate"; ICXReason = @"own-cache-unavailable";
+        ICXSampleStage(0); ICXSampleStage(1);
+        ICXInstall(); ICXScan(); ICXPublishDiagnostics();
+        NSTimer *diagnosticTimer = [NSTimer timerWithTimeInterval:2 repeats:YES block:^(__unused NSTimer *tick) {
+            ICXInstall(); ICXScan(); ICXReason = @"own-cache-unavailable"; ICXPublishDiagnostics();
+        }];
+        [NSRunLoop.mainRunLoop addTimer:diagnosticTimer forMode:NSRunLoopCommonModes];
+        return;
+    }
+    ICXStoreReady = YES;
     if (notify_register_dispatch("com.apple.springboard.lockstate",&ICXLockToken,dispatch_get_main_queue(),^(__unused int token) {
         ICXUpdateLock(); ICXRefresh(); if (!ICXLocked) ICXPoll(YES);
     }) != NOTIFY_STATUS_OK) ICXLockToken = -1;

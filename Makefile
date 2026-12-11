@@ -3,6 +3,10 @@ TARGET := iphone:clang:16.5:15.0
 ARCHS = arm64 arm64e
 THEOS_PACKAGE_SCHEME ?= rootless
 
+# Theos development `make install` only; packaged installs independently refresh
+# BOTH fixed hosts in layout/DEBIAN/postinst on configure (never music apps).
+INSTALL_TARGET_PROCESSES = SpringBoard MediaRemoteUI
+
 ifeq ($(filter $(THEOS_PACKAGE_SCHEME),rootless roothide),)
 $(error THEOS_PACKAGE_SCHEME must be rootless or roothide)
 endif
@@ -10,7 +14,7 @@ endif
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = IslandCanvas
-IslandCanvas_FILES = src/Tweak.m src/ICExpandedRuntime.m src/ICExpandedBridge.m Shared/ICShared.m
+IslandCanvas_FILES = src/Tweak.m src/ICExpandedRuntime.m src/ICExpandedBridge.m src/ICDecorationBridge.m src/ICRecordingDecorations.m src/ICAlbumDecorations.m Shared/ICShared.m Shared/ICDecorations.m Shared/ICDecorationMedia.m
 IslandCanvas_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-nullability-completeness
 IslandCanvas_FRAMEWORKS = UIKit Foundation AVFoundation CoreMedia CoreGraphics ImageIO QuartzCore
 
@@ -18,6 +22,11 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 
 SUBPROJECTS += prefs
 include $(THEOS_MAKE_PATH)/aggregate.mk
+
+# Source mounts can expose mode 0644; enforce the control archive's executable
+# bit explicitly in BOTH package schemes. This does not execute postinst.
+before-package::
+	chmod 0755 "$(THEOS_STAGING_DIR)/DEBIAN/postinst"
 
 .PHONY: source-archive
 source-archive:

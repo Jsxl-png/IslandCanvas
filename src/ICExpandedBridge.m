@@ -430,41 +430,28 @@ static int ICBOpenDestination(BOOL activeRetry) {
     close(caches); return root;
 }
 
-/* MRUI only: derive the redirect from Shared, never from a caller path or
- * container search. Only the final fixed mirror may be created; the owning
- * container, Library and Caches must already exist and pass no-follow opens. */
+/* MRUI only: the main-thread Shared gate establishes an own-cache capability
+ * from Foundation home/cache plus a retained descriptor pin, not MCM sidecar
+ * readability. Foreign publication above MUST still verify its MCM sidecar.
+ * Only this fixed mirror may be created; no ancestor is created or chmodded. */
 static int ICBOpenOwnMirror(BOOL create, NSString **resolvedPath, BOOL *gatePassed,
     ICBRootDiagnostic *detail) {
     if (resolvedPath) *resolvedPath = nil;
     if (gatePassed) *gatePassed = NO;
     if (detail) *detail = (ICBRootDiagnostic){ "path", EINVAL };
-    NSString *path = ICBAbsolute(ICRootDirectoryPath());
-    NSString *suffix = [@"/Library/Caches/" stringByAppendingString:ICBMirrorName];
-    if (![path hasSuffix:suffix] || ![path hasPrefix:[ICBApplicationRoot stringByAppendingString:@"/"]])
+    NSString *cachePath = ICExpandedOwnCachePath();
+    NSString *path = [cachePath stringByAppendingPathComponent:ICBMirrorName];
+    if (!cachePath || ![path isEqualToString:ICRootDirectoryPath()])
         return ICBRootFailure(detail, "path", EINVAL);
-    if (gatePassed) *gatePassed = YES; /* Diagnostic only; all validation below remains mandatory. */
-    NSString *containerPath = [path substringToIndex:path.length - suffix.length];
-    if (!ICBContainerID(containerPath.lastPathComponent) ||
-        ![containerPath.stringByDeletingLastPathComponent isEqualToString:ICBApplicationRoot])
-        return ICBRootFailure(detail, "container-shape", EINVAL);
-    /* Validate once on the descriptor used for all subsequent relative opens.
-     * Do not close a verified container then re-open the same pathname. */
-    int container = ICBOpenAbsolute(containerPath);
-    if (container < 0) return ICBRootFailure(detail, "container-open", errno);
-    int error = 0;
-    if (!ICBContainerMatchesWithError(container, &error)) {
-        close(container); return ICBRootFailure(detail, "container-identity", error);
+    if (gatePassed) *gatePassed = YES; /* Diagnostic only, never an authorization bypass. */
+    int caches = ICOpenExpandedOwnCache();
+    if (caches < 0) {
+        int error = errno;
+        if (error == ESTALE || error == EPERM) return ICBRootFailure(detail, "container-identity", error);
+        return ICBRootFailure(detail, "caches-open", error);
     }
-    int library = ICBDirectoryAt(container, "Library", NO, NO);
-    error = library < 0 ? errno : 0;
-    close(container);
-    if (library < 0) return ICBRootFailure(detail, "library-open", error);
-    int caches = ICBDirectoryAt(library, "Caches", NO, NO);
-    error = caches < 0 ? errno : 0;
-    close(library);
-    if (caches < 0) return ICBRootFailure(detail, "caches-open", error);
     int root = ICBDirectoryAtWithStatus(caches, ICBMirrorName.fileSystemRepresentation, create, YES, detail);
-    error = root < 0 ? errno : 0;
+    int error = root < 0 ? errno : 0;
     close(caches);
     if (root < 0) { errno = error; return -1; }
     struct stat st;

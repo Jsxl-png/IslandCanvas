@@ -20,7 +20,7 @@
         <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>展开态位置调整</string><key>footerText</key><string>0 为展开态默认位置。水平正值向右、垂直正值向下；与当前小岛偏移量互不影响。</string></dict>
         <dict><key>cell</key><string>PSStaticTextCell</string><key>cellClass</key><string>ICSliderCell</string><key>height</key><integer>100</integer><key>label</key><string>水平偏移</string><key>key</key><string>expandedOffsetX</string><key>default</key><real>0</real><key>min</key><real>-120</real><key>max</key><real>120</real><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
         <dict><key>cell</key><string>PSStaticTextCell</string><key>cellClass</key><string>ICSliderCell</string><key>height</key><integer>100</integer><key>label</key><string>垂直偏移</string><key>key</key><string>expandedOffsetY</string><key>default</key><real>0</real><key>min</key><real>-60</real><key>max</key><real>160</real><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>展开态运行诊断</string><key>footerText</key><string>查看展开态进程与桥同步的独立状态，可复制白名单 JSON 诊断；不会读取或改变当前小岛运行诊断，也不会记录曲名或素材路径。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>展开态运行诊断</string><key>footerText</key><string>源设置、请求、桥读取、宿主能力及输出分层显示；每层保留采样时间，旧文件不当作当前进程状态。通知心跳仅为未经认证的诊断提示，不授予覆盖资格；可复制报告，不记录曲名或素材路径。</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>查看展开态运行状态 / 复制诊断</string><key>action</key><string>showExpandedRuntimeStatus</string></dict>
     </array>
 </dict>

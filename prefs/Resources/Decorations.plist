@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>title</key>
+	<string>独立装饰设置</string>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>独立录屏点与专辑装饰</string>
+			<key>footerText</key>
+			<string>此模块使用独立配置，不读取或修改当前小岛、展开态设置。总开关、录屏点及专辑功能开关默认关闭；设置页与素材选择不代表已验证宿主效果，开关仅记录意愿。仍保留系统录屏、麦克风及摄像头隐私指示，不隐藏非录屏点。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>启用独立装饰</string>
+			<key>key</key>
+			<string>enabled</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>分别配置</string>
+			<key>footerText</key>
+			<string>两组素材及样式互不影响。选材、导入、数值调整都不会自动打开任何开关。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
+			<string>录屏点样式</string>
+			<key>detail</key>
+			<string>ICRecordingStyleListController</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
+			<string>专辑样式</string>
+			<key>detail</key>
+			<string>ICAlbumStyleListController</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>隔离与安全默认</string>
+			<key>footerText</key>
+			<string>这里仅管理独立装饰的源配置。总开关关闭时不请求装饰；不设置悬浮窗口、不修改系统隐私指示，也不读取 MediaRemoteUI 的跨容器数据。实际显示能力由后续独立宿主集成验证。</string>
+		</dict>
+	</array>
+</dict>
+</plist>

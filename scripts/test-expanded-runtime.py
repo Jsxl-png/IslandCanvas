@@ -535,7 +535,7 @@ ICXRequestNotified = [status[@"requestNotified"] boolValue]''')
         self.assertNotRegex(main, r'ICXRequest(?:Stage|RootStage|RootError)\s*=|'
                                  r'addEntriesFromDictionary|mutableCopy')
 
-    def test_runtime_diagnostics_schema3_sanitized_fields_only(self):
+    def test_runtime_diagnostics_schema4_sanitized_fields_only(self):
         write = fn('WriteStatus')
         status = block(write,'NSDictionary *status = @')
         keys = re.findall(r'@"([^"]+)"\s*:',status)
@@ -544,8 +544,8 @@ ICXRequestNotified = [status[@"requestNotified"] boolValue]''')
             targetClass containerBounds rootHook waveHook bridgeAwaitingAck bridgeAckRequired
             bridgeReadState requestStage requestPersisted requestNotified requestRootStage
             requestRootError readStage readRootStage readRootError'''.split())
-        self.assertRegex(status,r'@"diagnosticSchema"\s*:\s*@3\b')
-        self.assertRegex(status,r'@"version"\s*:\s*@"0\.1\.0-beta\.10"')
+        self.assertRegex(status,r'@"diagnosticSchema"\s*:\s*@4\b')
+        self.assertRegex(status,r'@"version"\s*:\s*@"0\.1\.0-beta\.11"')
         for key,value in [('bridgeAwaitingAck','@(ICXAwaitingBridge)'),
                           ('bridgeAckRequired','@(ICXBridgeAckRequired)'),
                           ('bridgeReadState','ICXBridgeReadState'),
@@ -617,15 +617,25 @@ ICXRequestNotified = [status[@"requestNotified"] boolValue]''')
         root_stages = set(re.findall(r'ICBRootFailure\(detail, "([^\"]+)"', emitters))
         root_stages.update(re.findall(r'(?:ICBRootDiagnostic\)\{|rootStatus\s*=\s*\{)\s*"([^\"]+)"', emitters))
         root_stages.update(re.findall(r'stage\s*=\s*"(mirror-[^\"]+)"', emitters))
-        self.assertEqual(root_stages, ROOT_STAGES)
+        # Own-cache pinning no longer walks foreign-container ancestors. The
+        # public vocabulary stays closed at 13; dormant categories remain valid
+        # for old reports without requiring unreachable failure sites today.
+        codec = (ROOT / 'Shared/ICExpandedDiagnostics.h').read_text()
+        root_table = re.search(r'\broot\[\]\s*=\s*\{([^}]+)\}', codec)
+        self.assertIsNotNone(root_table)
+        self.assertEqual(set(re.findall(r'"([^\"]+)"', root_table[1])), ROOT_STAGES)
+        self.assertEqual(len(ROOT_STAGES), 13)
+        self.assertLessEqual(root_stages, ROOT_STAGES)
+        self.assertEqual(ROOT_STAGES - root_stages,
+                         {'container-shape', 'container-open', 'library-open'})
 
 
 class Compact(unittest.TestCase):
-    # Compact beta.8 baseline (743a276), SHA-256; allow only beta.8 -> beta.10.
+    # Compact beta.8 baseline (743a276), SHA-256; allow only beta.8 -> beta.11.
     # Hardcoded hashes enforce depth-1 checkout too; never skip or invoke git.
     def test_tweak_only_diagnostic_version(self):
         b = (ROOT/'src/Tweak.m').read_bytes()
-        old,new = b'@"version":@"0.1.0-beta.8"',b'@"version":@"0.1.0-beta.10"'
+        old,new = b'@"version":@"0.1.0-beta.8"',b'@"version":@"0.1.0-beta.11"'
         self.assertEqual(b.count(new),1)
         self.assertEqual(b.count(old),0)
         self.assertEqual(hashlib.sha256(b.replace(new,old)).hexdigest(),

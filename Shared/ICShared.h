@@ -28,6 +28,14 @@ FOUNDATION_EXPORT NSString * const ICSettingsPath;
 /* MediaRemoteUI only: call once on the main queue before ANY shared-store
  * operation. Failure leaves the root unchanged; no caller-supplied path. */
 FOUNDATION_EXPORT BOOL ICUseExpandedRemoteStore(void);
+/* Own-process capability, initialized ONLY by the gate above. Before success,
+ * path is nil and open fails; neither API initializes or accepts a path.
+ * The snapshot is readonly/canonical. Open revalidates no-follow fullpath,
+ * directory/owner and process-lifetime pinned dev/inode; caller closes its fd.
+ * No MCM sidecar is needed for this own capability. Foreign-container bridge
+ * discovery/publication must continue to verify its MCM sidecar separately. */
+FOUNDATION_EXPORT NSString * _Nullable ICExpandedOwnCachePath(void);
+FOUNDATION_EXPORT int ICOpenExpandedOwnCache(void);
 /* Pure, immutable path snapshot: never opens, creates or locks the store. */
 FOUNDATION_EXPORT NSString *ICRootDirectoryPath(void);
 FOUNDATION_EXPORT NSString *ICRootDirectory(void);

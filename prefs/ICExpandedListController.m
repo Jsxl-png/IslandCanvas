@@ -2,6 +2,8 @@
 #import "ICExpandedListController.h"
 #import "ICLibraryController.h"
 #import "../Shared/ICShared.h"
+#import "../Shared/ICExpandedDiagnostics.h"
+#import <notify.h>
 #import <Preferences/PSSpecifier.h>
 #import <math.h>
 #import <sys/stat.h>
@@ -75,6 +77,65 @@ static NSDictionary *ICExpandedSafeStatus(id parsed) {
     return safe.count ? [safe copy] : nil;
 }
 
+// Unauthenticated hints: never display authorization or proof of process identity.
+static NSDictionary *ICExpandedHint(unsigned kind, NSTimeInterval now) {
+    const char *topics[] = {ICD_REQUEST_TOPIC,ICD_READ_TOPIC,ICD_HEALTH_TOPIC,ICD_CAPABILITY_TOPIC};
+    if (kind >= 4) return @{};
+    int token = -1; uint64_t packet = 0;
+    if (notify_register_check(topics[kind],&token) != NOTIFY_STATUS_OK) return @{@"state":@"unavailable"};
+    uint32_t result = notify_get_state(token,&packet);
+    notify_cancel(token);
+    if (result != NOTIFY_STATUS_OK || !ICDValid(packet,kind)) return @{@"state":@"no-valid-sample"};
+    uint32_t stamp = (uint32_t)(packet>>32);
+    unsigned build = (unsigned)((packet>>24)&255u);
+    BOOL fresh = isfinite(now) && now > 0 && now <= UINT32_MAX && ICDFresh(packet,kind,(uint32_t)now);
+    NSMutableDictionary *hint = [@{@"state":fresh ? @"recent-unverified-hint" : @"stale-or-future-hint",
+        @"fresh":@(fresh), @"timestamp":@(stamp), @"ageSeconds":@(floor(now)-(double)stamp),
+        @"reportedBuild":@(build), @"identityAuthenticated":@NO} mutableCopy];
+    if (kind < 2) {
+        hint[@"stage"] = @(ICDName(kind,(unsigned)((packet>>20)&15u)));
+        hint[@"rootStage"] = @(ICDName(2,(unsigned)((packet>>16)&15u)));
+        hint[@"rootError"] = @(ICDName(3,(unsigned)((packet>>12)&15u)));
+        unsigned flags = (unsigned)(packet&31u);
+        hint[@"requestPersistedAtSample"] = @((flags&ICDPersisted)!=0);
+        hint[@"requestNotifiedAtSample"] = @((flags&ICDNotified)!=0);
+        hint[@"ackRequiredAtSample"] = @((flags&ICDAckRequired)!=0);
+        hint[@"awaitingBridgeAtSample"] = @((flags&ICDAwaiting)!=0);
+        hint[@"bridgeFreshAtSample"] = @((flags&ICDBridgeFresh)!=0);
+    } else if (kind == 2) {
+        hint[@"reason"] = @(ICDName(4,(unsigned)((packet>>18)&63u)));
+        hint[@"hostCountCapped63"] = @((packet>>12)&63u);
+        unsigned flags = (unsigned)(packet&1023u);
+        NSArray *names = @[@"adoptedEnabled",@"adoptedAsset",@"playbackAllowed",@"locked",@"ready",@"hidden",@"outputVisible",@"bridgeFresh",@"rootHook",@"waveHook"];
+        for (unsigned i=0; i<names.count; ++i) hint[names[i]] = @((flags&(1u<<i))!=0);
+    } else {
+        hint[@"observedRootCountCapped63"] = @((packet>>16)&63u);
+        unsigned selected = (unsigned)((packet>>22)&3u);
+        hint[@"sampleSelection"] = @[@"none",@"first-observed",@"window-visible"][selected];
+        unsigned flags = ICDCapabilityFlags(packet);
+        NSArray *names = @[@"rootObserved",@"rootBoundsEligible",@"rootVisible",@"controllerGetter",@"controllerClass",@"controllerDirectOwner",@"semanticGetters",@"expanded",@"onScreen",@"waveGetter",@"waveClass",@"waveDescendant",@"waveVisible",@"waveRectEligible"];
+        for (unsigned i=0; i<names.count; ++i) hint[names[i]] = @((flags&(1u<<i))!=0);
+        hint[@"displayAuthorization"] = @"none-read-only-capabilities";
+    }
+    return hint;
+}
+static NSDictionary *ICExpandedReadStatusAt(NSString *path) {
+    uint8_t bytes[ICExpandedStatusLimit + 1];
+    ssize_t count = ICReadExpandedStatusBytes(path.fileSystemRepresentation,bytes,sizeof(bytes));
+    NSData *data = count > 0 ? [NSData dataWithBytes:bytes length:(NSUInteger)count] : nil;
+    id parsed = data ? [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL] : nil;
+    return ICExpandedSafeStatus(parsed);
+}
+static NSDictionary *ICExpandedFileEvidence(NSDictionary *status, NSTimeInterval now, NSString *installed) {
+    if (!status) return @{@"state":@"no-readable-record",@"currentProcessVersionConfirmed":@NO};
+    double stamp = [status[@"timestamp"] doubleValue], age = now-stamp;
+    BOOL recent = stamp > 0 && isfinite(age) && age >= 0 && age <= 10;
+    BOOL same = [status[@"version"] isEqualToString:installed];
+    return @{@"state":recent && same ? @"recent-file-snapshot-not-live" : @"old-or-version-different-record",
+        @"ageSeconds":@(isfinite(age) ? age : -1), @"matchesInstalledVersion":@(same),
+        @"currentProcessVersionConfirmed":@NO, @"snapshot":status};
+}
+
 static NSDictionary *ICExpandedPreferenceDefaults(void) {
     return @{@"expandedEnabled": @NO, @"expandedSelectedID": @"", @"expandedSpeed": @1,
              @"expandedSize": @28, @"expandedOffsetX": @0, @"expandedOffsetY": @0,
@@ -125,17 +186,31 @@ static NSDictionary *ICExpandedPreferenceDefaults(void) {
 }
 - (void)showExpandedRuntimeStatus {
     if (self.presentedViewController) return;
-    NSString *path = [ICRootDirectory() stringByAppendingPathComponent:@"expanded-runtime-status.plist"];
-    uint8_t bytes[ICExpandedStatusLimit + 1];
-    ssize_t count = ICReadExpandedStatusBytes(path.fileSystemRepresentation, bytes, sizeof(bytes));
-    NSData *data = count > 0 ? [NSData dataWithBytes:bytes length:(NSUInteger)count] : nil;
-    id parsed = data ? [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL] : nil;
-    NSDictionary *status = ICExpandedSafeStatus(parsed);
-    NSData *json = status && [NSJSONSerialization isValidJSONObject:status] ?
-        [NSJSONSerialization dataWithJSONObject:status options:NSJSONWritingPrettyPrinted error:NULL] : nil;
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    NSString *installed = [[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"unknown";
+    NSDictionary *settings = ICReadSettings();
+    NSString *source = ICRootDirectory();
+    NSDictionary *lastExpanded = ICExpandedReadStatusAt([source stringByAppendingPathComponent:@"expanded-runtime-status.plist"]);
+    NSDictionary *lastCompact = ICExpandedReadStatusAt([source stringByAppendingPathComponent:@"runtime-status.plist"]);
+    NSDictionary *request = ICExpandedHint(0,now), *read = ICExpandedHint(1,now);
+    NSDictionary *health = ICExpandedHint(2,now), *capability = ICExpandedHint(3,now);
+    NSDictionary *report = @{@"reportSchema":@1, @"generatedAt":@(now), @"installedPreferencesVersion":installed,
+        @"sourceConfiguration":@{@"expandedEnabled":@([settings[@"expandedEnabled"] boolValue]),
+            @"expandedSelectionPresent":@([settings[@"expandedSelectedID"] length] > 0)},
+        @"liveDiagnosticHints":@{@"request":request,@"read":read,@"health":health,@"hostCapabilities":capability},
+        @"lastRelayedExpandedFile":ICExpandedFileEvidence(lastExpanded,now,installed),
+        @"lastCompactFile":ICExpandedFileEvidence(lastCompact,now,installed),
+        @"limits":@"Notify hints are unauthenticated and sampled separately; files are snapshots, not current process identity. No diagnostic grants display permission."};
+    NSData *json = [NSJSONSerialization isValidJSONObject:report] ?
+        [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:NULL] : nil;
     NSString *diagnostics = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
-    NSString *message = diagnostics ?: @"尚未载入展开态进程，或正在等待桥同步。请先播放音乐并展开展示音乐岛后重试。";
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"展开态运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
+    NSString *live = [health[@"fresh"] boolValue] ? [NSString stringWithFormat:@"最近提示：build %@，%@（未认证）",health[@"reportedBuild"],health[@"reason"]] :
+        @"当前展开宿主版本未确认：没有近期有效提示；可能尚未加载、通知访问受限，或宿主需要刷新。";
+    NSString *message = [NSString stringWithFormat:@"设置组件：%@\n源设置：展开%@／%@\n%@\n请求：%@ / %@ / %@\n读取：%@ / %@ / %@\n旧文件：%@\n\n源设置与宿主已采用状态分开记录；旧文件不代表当前进程。复制报告可查看每层采样时间及只读宿主能力。",installed,
+        [settings[@"expandedEnabled"] boolValue] ? @"已开" : @"未开",[settings[@"expandedSelectedID"] length] ? @"已选素材" : @"未选素材",live,
+        request[@"stage"] ?: request[@"state"],request[@"rootStage"] ?: @"unknown",request[@"rootError"] ?: @"unknown",
+        read[@"stage"] ?: read[@"state"],read[@"rootStage"] ?: @"unknown",read[@"rootError"] ?: @"unknown",lastExpanded[@"version"] ?: @"无记录"];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"展开右侧·分层诊断" message:message preferredStyle:UIAlertControllerStyleAlert];
     if (diagnostics.length) [alert addAction:[UIAlertAction actionWithTitle:@"复制展开态诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         UIPasteboard.generalPasteboard.string = diagnostics;
     }]];

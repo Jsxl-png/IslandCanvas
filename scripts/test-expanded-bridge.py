@@ -548,11 +548,13 @@ class SourceContracts(unittest.TestCase):
         self.assertLess(request.index('ICBAtomicPlist('), request.index('ICBUnlock(lock)'))
         self.assertLess(request.index('ICBUnlock(lock)'), request.index('notify_post('))
         own = body('static int ICBOpenOwnMirror(')
-        for token in ('ICRootDirectoryPath()', 'ICBAbsolute(', 'ICBContainerID(containerPath.lastPathComponent)',
-                      'containerPath.stringByDeletingLastPathComponent isEqualToString:ICBApplicationRoot',
-                      'ICBContainerMatchesWithError(container, &error)', '"Library", NO, NO', '"Caches", NO, NO',
+        for token in ('ICRootDirectoryPath()', 'ICExpandedOwnCachePath()',
+                      'path isEqualToString:ICRootDirectoryPath()', 'ICOpenExpandedOwnCache()',
+                      'error == ESTALE || error == EPERM',
                       'ICBMirrorName.fileSystemRepresentation, create, YES, detail'):
             self.assertIn(token, own)
+        self.assertNotIn('ICBContainerMatches', own)
+        self.assertIn('ICBContainerMatches(container)', body('static int ICBOpenDestination('))
         self.assertNotRegex(own + request, r'ICBFindContainer\(|ICBProxyContainer\(|ICBOpenDestination\(')
         self.assertIn('ICBMaxRequestBytes = 4u * 1024u', SOURCE)
         self.assertEqual(SOURCE.count('"bridge-request.plist"'), 2)
@@ -604,8 +606,8 @@ class SourceContracts(unittest.TestCase):
         self.assertLess(request.index('if (written)'), request.index('notify_post('))
         own = body('static int ICBOpenOwnMirror(')
         self.assertLess(own.index('*gatePassed = NO'), own.index('ICRootDirectoryPath()'))
-        self.assertLess(own.index('if (![path hasSuffix:suffix]'), own.index('*gatePassed = YES'))
-        self.assertLess(own.index('*gatePassed = YES'), own.index('ICBContainerID(containerPath.lastPathComponent)'))
+        self.assertLess(own.index('if (!cachePath'), own.index('*gatePassed = YES'))
+        self.assertLess(own.index('*gatePassed = YES'), own.index('ICOpenExpandedOwnCache()'))
         self.assertIn('ICBOpenOwnMirror(NO, &path, NULL, &rootStatus)', body('BOOL ICExpandedReadMirrorWithStatus('))
 
     def test_status_relay_carries_only_whitelisted_bridge_diagnostics(self):

@@ -233,8 +233,16 @@ class ExpandedSourceContracts(unittest.TestCase):
         self.assertEqual(sha(SOURCE[SOURCE.index('/* A cancellation ticket'):]),
                          '2dd49d50d334d4bf4f44be5412298b025045c68741e20c64a0646de360f12bb7')
 
-    def test_header_only_adds_four_documented_apis(self):
+    def test_header_only_adds_documented_expanded_apis(self):
         additions = (
+            '/* Own-process capability, initialized ONLY by the gate above. Before success,\n'
+            ' * path is nil and open fails; neither API initializes or accepts a path.\n'
+            ' * The snapshot is readonly/canonical. Open revalidates no-follow fullpath,\n'
+            ' * directory/owner and process-lifetime pinned dev/inode; caller closes its fd.\n'
+            ' * No MCM sidecar is needed for this own capability. Foreign-container bridge\n'
+            ' * discovery/publication must continue to verify its MCM sidecar separately. */\n'
+            'FOUNDATION_EXPORT NSString * _Nullable ICExpandedOwnCachePath(void);\n'
+            'FOUNDATION_EXPORT int ICOpenExpandedOwnCache(void);\n',
             '/* Pure, immutable path snapshot: never opens, creates or locks the store. */\n'
             'FOUNDATION_EXPORT NSString *ICRootDirectoryPath(void);\n',
             '/* MediaRemoteUI only: call once on the main queue before ANY shared-store\n'
@@ -314,24 +322,63 @@ class ExpandedSourceContracts(unittest.TestCase):
                  'isEqualToString:@"com.apple.mediaremoteui"]) return NO;')
         self.assertIn(guard, body)
         self.assertIn('BOOL ICUseExpandedRemoteStore(void)', body)
-        self.assertLess(body.index(guard), body.index('NSSearchPathForDirectoriesInDomains('))
+        self.assertLess(body.index(guard), body.index('pthread_mutex_lock(&ICOwnCacheMutex)'))
+        self.assertLess(body.index(guard), body.index('NSHomeDirectory()'))
         self.assertNotRegex(body, r'ICReadSettings|ICSettingsLocked|ICWriteSettings|ICWithStore|ICPlistAt|NSUserDefaults|ICDefaults')
 
     def test_remote_store_has_fixed_cache_destination_and_other_paths_unchanged(self):
         body = block(SOURCE, 'BOOL ICUseExpandedRemoteStore(')
-        steps = ['NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject',
-                 'if (!cache.length) return NO;',
-                 'ICRoot = [[cache stringByAppendingPathComponent:@"com.jsxl.islandcanvas.expanded"] copy];',
-                 'ICRemoteStore = YES;',
-                 'return YES;']
+        steps = ['NSHomeDirectory()', 'URLForDirectory:NSCachesDirectory',
+                 'inDomain:NSUserDomainMask appropriateForURL:nil create:NO error:NULL',
+                 'ICCanonicalOwnCache(home.fileSystemRepresentation, cache.fileSystemRepresentation, canonical)',
+                 'ICOpenPinnedOwnCache(canonical, strlen(canonical), NULL)',
+                 'ICOwnCachePin = st;', 'ICOwnCacheFD = fd;',
+                 'ICRoot = [[ICOwnCache stringByAppendingPathComponent:@"com.jsxl.islandcanvas.expanded"] copy];',
+                 'ICRemoteStore = YES;', 'return valid;']
         positions = [body.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(SOURCE.count(REMOTE_ROOT_DECLARATION), 1)
-        self.assertEqual(len(re.findall(r'(?m)^    ICRoot\s*=', SOURCE)), 1)
-        self.assertEqual(re.findall(r'(?m)^    ICRemoteStore\s*=.*;', SOURCE), ['    ICRemoteStore = YES;'])
+        self.assertEqual(len(re.findall(r'(?m)^\s+ICRoot\s*=', SOURCE)), 1)
+        self.assertEqual(re.findall(r'(?m)^\s+ICRemoteStore\s*=\s*(YES|NO);', SOURCE), ['YES'])
         self.assertIn('static BOOL ICRemoteStore = NO;', SOURCE)
         self.assertIn('NSString * const ICSettingsPath = @"/var/mobile/Library/IslandCanvas/settings.plist";', SOURCE)
         self.assertNotRegex(body, r'mkdir|open\(|write\(|ICNotify|ICSelectedAsset')
+
+    def test_own_cache_read_source_is_pinned_readonly_and_separate_from_foreign_sidecar(self):
+        gate = block(SOURCE, 'BOOL ICUseExpandedRemoteStore(')
+        getter = block(SOURCE, 'NSString *ICExpandedOwnCachePath(')
+        capability = block(SOURCE, 'int ICOpenExpandedOwnCache(')
+        pin = block(SOURCE, 'static int ICOpenPinnedOwnCache(')
+        root = block(SOURCE, 'static int ICOpenRemoteRoot(')
+        fullpath = block(SOURCE, 'static int ICOpenRemoteRootPath(')
+        for body in (getter, capability):
+            self.assertIn('pthread_mutex_lock(&ICOwnCacheMutex)', body)
+            self.assertIn('pthread_mutex_unlock(&ICOwnCacheMutex)', body)
+            self.assertNotRegex(body, r'ICUseExpandedRemoteStore\(|NSHomeDirectory\(|URLForDirectory:')
+        self.assertIn('ICOwnCacheFD >= 0 ? [ICOwnCache copy] : nil', getter)
+        self.assertNotRegex(getter, r'\b(?:open|openat|fstat|write|mkdir|flock)\s*\(')
+        self.assertIn('if (ICOwnCacheFD < 0) errno = EPERM;', capability)
+        self.assertIn('&ICOwnCachePin', capability)
+        self.assertIn('ICOwnCacheFD >= 0', gate)
+        self.assertLess(gate.index('ICOwnCacheFD >= 0'), gate.index('NSHomeDirectory()'))
+        for token in ('ICOpenRemoteRootPath(path, length)', 'fstat(fd, &st)',
+                      '!S_ISDIR(st.st_mode)', 'st.st_uid != geteuid()',
+                      'st.st_dev != pin->st_dev', 'st.st_ino != pin->st_ino', 'ESTALE'):
+            self.assertIn(token, pin)
+        self.assertIn('O_NOFOLLOW_ANY', fullpath)
+        self.assertIn('ICOpenExpandedOwnCache()', root)
+        self.assertIn('openat(caches, "com.jsxl.islandcanvas.expanded",', root)
+        self.assertIn('O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC', root)
+        self.assertIn('st.st_uid != geteuid() || (st.st_mode & 07777) != 0700', root)
+        self.assertNotRegex(getter + capability + pin + root + fullpath,
+                            r'\b(?:mkdir|mkdirat|fchmod|write|pwrite)\s*\(|O_CREAT|O_RDWR|O_WRONLY|'
+                            r'ICRootDirectory\(|ICBVerifyContainer|MCMMetadata')
+        bridge = (ROOT / 'src/ICExpandedBridge.m').read_text()
+        foreign = block(bridge, 'static int ICBOpenDestination(')
+        self.assertIn('ICBContainerMatches(container)', foreign)
+        verifier = block(bridge, 'static BOOL ICBContainerMatchesWithError(')
+        self.assertIn('ICBDataAtWithError(container, ".com.apple.mobile_container_manager.metadata.plist"', verifier)
+        self.assertLess(foreign.index('ICBContainerMatches(container)'), foreign.index('ICBDirectoryAt(container'))
 
     def test_root_path_getter_is_pure_and_legacy_getter_only_ensures_compact(self):
         self.assertEqual(block(SOURCE, 'NSString *ICRootDirectoryPath('),
@@ -349,18 +396,35 @@ class ExpandedSourceContracts(unittest.TestCase):
         masked = SOURCE.replace(REMOTE_ROOT_DECLARATION,
                                 'static NSString * const ICRoot = @"/var/mobile/Library/IslandCanvas";')
         masked = masked.replace('#import <limits.h>\n', '').replace('static BOOL ICRemoteStore = NO;\n', '')
+        masked = masked.replace('#import <pthread.h>\n', '')
+        own_statics = (
+            '/* Published only by the MRUI main-thread gate. Retaining the descriptor for\n'
+            ' * process lifetime prevents inode reuse from impersonating the pinned cache. */\n'
+            'static pthread_mutex_t ICOwnCacheMutex = PTHREAD_MUTEX_INITIALIZER;\n'
+            'static NSString *ICOwnCache;\n'
+            'static int ICOwnCacheFD = -1;\n'
+            'static struct stat ICOwnCachePin;\n')
+        self.assertEqual(masked.count(own_statics), 1)
+        masked = masked.replace(own_statics, '')
         for signature in ('static NSDictionary *ICDefaults(', 'static NSDictionary *ICNormalizeSettings(',
                           'BOOL ICWriteSettings(', 'BOOL ICDeleteAsset(', 'static BOOL ICWithStore(',
                           'NSString *ICRootDirectory('):
             masked = masked.replace(block(masked, signature), signature)
         for signature in ('NSDictionary *ICExpandedDisplaySettings(', 'NSDictionary *ICSelectedExpandedAsset(',
                           'BOOL ICUseExpandedRemoteStore(', 'NSString *ICRootDirectoryPath(',
-                          'static int ICOpenRemoteRootPath(', 'static int ICOpenRemoteRoot('):
+                          'static int ICOpenRemoteRootPath(', 'static int ICOpenRemoteRoot(',
+                          'static BOOL ICCanonicalOwnCache(', 'static int ICOpenPinnedOwnCache(',
+                          'NSString *ICExpandedOwnCachePath(', 'int ICOpenExpandedOwnCache('):
             masked = masked.replace(block(masked, signature), '')
         masked = masked.replace(
             '/* No path standardization or realpath: only Darwin\'s system /var alias may be\n'
             ' * rewritten. O_NOFOLLOW_ANY rejects symlinks in EVERY component with one open,\n'
             ' * without requiring read access to the container\'s shared ancestor directories. */\n', '')
+        masked = masked.replace(
+            '/* This shape/relationship check is NOT authorization by UUID. Its only\n'
+            ' * production caller supplies Foundation\'s own process home and cache URL,\n'
+            ' * behind the main-thread/process/bundle gate, never getenv("HOME") or a path\n'
+            ' * argument. Normalize ONLY the system /var alias; reject every other spelling. */\n', '')
         # Ignore blank separators required when inserting functions.
         masked = '\n'.join(line for line in masked.splitlines() if line.strip())
         self.assertEqual(sha(masked), '04c881bbea365793bde394e432f8939090ddb194a9b853e8782dd6f0024b292e')

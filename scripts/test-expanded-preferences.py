@@ -407,11 +407,15 @@ class ExpandedPreferencesContracts(unittest.TestCase):
             self.assertIn(token, reader)
         self.assertLess(reader.index('open('), reader.index('fstat('))
         self.assertLess(reader.index('fstat('), reader.index('read('))
-        for token in ('ICRootDirectory()', 'uint8_t bytes[ICExpandedStatusLimit + 1]',
-                      'ICReadExpandedStatusBytes(path.fileSystemRepresentation, bytes, sizeof(bytes))',
+        self.assertIn('ICRootDirectory()', status)
+        for name in ('expanded-runtime-status.plist', 'runtime-status.plist'):
+            self.assertIn('ICExpandedReadStatusAt([source stringByAppendingPathComponent:@"'+name+'"]);', status)
+        wrapper = EXPANDED.split('static NSDictionary *ICExpandedReadStatusAt(', 1)[1].split('\n}', 1)[0]
+        for token in ('uint8_t bytes[ICExpandedStatusLimit + 1]',
+                      'ICReadExpandedStatusBytes(path.fileSystemRepresentation,bytes,sizeof(bytes))',
                       'NSPropertyListSerialization propertyListWithData:data',
-                      'NSDictionary *status = ICExpandedSafeStatus(parsed);'):
-            self.assertIn(token, status)
+                      'return ICExpandedSafeStatus(parsed);'):
+            self.assertIn(token, wrapper)
         self.assertNotIn('lstat(', EXPANDED)
         self.assertNotIn('dataWithContentsOfFile:', EXPANDED)
         self.assertNotIn('/var/jb', status)
@@ -472,16 +476,40 @@ class ExpandedPreferencesContracts(unittest.TestCase):
 
     def test_expanded_diagnostics_prints_and_copies_only_safe_json_with_bridge_hint(self):
         status = method(EXPANDED, '- (void)showExpandedRuntimeStatus')
-        self.assertIn('[NSJSONSerialization isValidJSONObject:status]', status)
-        self.assertIn('dataWithJSONObject:status options:NSJSONWritingPrettyPrinted', status)
+        self.assertIn('[NSJSONSerialization isValidJSONObject:report]', status)
+        self.assertIn('dataWithJSONObject:report options:NSJSONWritingPrettyPrinted', status)
         self.assertNotIn('dataWithJSONObject:parsed', status)
         self.assertIn('message:message', status)
         self.assertIn('@"复制展开态诊断"', status)
         self.assertIn('UIPasteboard.generalPasteboard.string = diagnostics;', status)
-        self.assertIn('尚未载入展开态进程', status)
-        self.assertIn('等待桥同步', status)
+        self.assertIn('当前展开宿主版本未确认', status)
+        self.assertIn('源设置与宿主已采用状态分开记录', status)
+        for key in ('sourceConfiguration','liveDiagnosticHints','lastRelayedExpandedFile','lastCompactFile'):
+            self.assertIn('@"'+key+'"', status)
+        self.assertIn('ICReadSettings()', status)
         self.assertIn('if (diagnostics.length)', status)
         self.assertNotIn('ICWriteSettings', status)
+
+
+    def test_live_hints_are_independent_unverified_and_never_authorization(self):
+        hint = EXPANDED.split('static NSDictionary *ICExpandedHint(',1)[1].split('\n}',1)[0]
+        for token in ('notify_register_check','notify_get_state','notify_cancel','ICDValid(packet,kind)',
+                      'ICDFresh(packet,kind','recent-unverified-hint','stale-or-future-hint',
+                      '@"identityAuthenticated":@NO','none-read-only-capabilities',
+                      '@"adoptedEnabled"','@"adoptedAsset"'):
+            self.assertIn(token,hint)
+        self.assertNotIn('ICReadSettings',hint)
+        for kind in range(4):
+            self.assertIn(f'ICExpandedHint({kind},now)',EXPANDED)
+
+    def test_file_evidence_always_denies_current_process_identity_claim(self):
+        evidence = EXPANDED.split('static NSDictionary *ICExpandedFileEvidence(',1)[1].split('\n}',1)[0]
+        for token in ('age >= 0 && age <= 10','isEqualToString:installed',
+                      'recent-file-snapshot-not-live','old-or-version-different-record',
+                      'no-readable-record','@"currentProcessVersionConfirmed":@NO'):
+            self.assertIn(token,evidence)
+        self.assertNotIn('@"currentProcessVersionConfirmed":@YES',evidence)
+        self.assertNotIn('ICWriteSettings',evidence)
 
 
 class Schema3PreferencesBehavior(unittest.TestCase):

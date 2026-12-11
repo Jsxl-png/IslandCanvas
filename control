@@ -1,10 +1,10 @@
 Package: com.jsxl.islandcanvas
 Name: 鹏的灵动岛跳舞
-Version: 0.1.0~beta10
+Version: 0.1.0~beta11
 Architecture: iphoneos-arm64
 Description: Custom Dynamic Island music visualizer with a GIF/image/video media library and Preferences pane.
 Maintainer: Pgg
 Author: Pgg
-Icon: https://raw.githubusercontent.com/Jsxl-png/IslandCanvas/v0.1.0-beta.10/branding/icon.png
+Icon: https://raw.githubusercontent.com/Jsxl-png/IslandCanvas/v0.1.0-beta.11/branding/icon.png
 Section: Tweaks
 Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader
