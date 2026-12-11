@@ -23,7 +23,8 @@ jobs:
   build:
     needs: source-contracts
     name: Build ${{ matrix.scheme }} package
-    runs-on: macos-15
+    # Avoid the capacity-constrained macOS arm64 pool; still cross-build both iOS slices.
+    runs-on: macos-15-intel
     strategy:
       fail-fast: false
       matrix:
