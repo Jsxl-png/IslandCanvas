@@ -17,6 +17,8 @@ TWEAK_NAME = IslandCanvas
 IslandCanvas_FILES = src/Tweak.m src/ICExpandedRuntime.m src/ICExpandedBridge.m src/ICDecorationBridge.m src/ICRecordingDecorations.m src/ICAlbumDecorations.m Shared/ICShared.m Shared/ICDecorations.m Shared/ICDecorationMedia.m
 IslandCanvas_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-nullability-completeness
 IslandCanvas_FRAMEWORKS = UIKit Foundation AVFoundation CoreMedia CoreGraphics ImageIO QuartzCore
+# Recording decoration hooks use the public MobileSubstrate hook ABI directly.
+IslandCanvas_LIBRARIES = substrate
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
