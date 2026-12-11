@@ -180,7 +180,12 @@ class ProductionCHelpers(unittest.TestCase):
 #include <unistd.h>
 #include <errno.h>
 #include <time.h>
-static int testMode, injected, writer = -1;
+/* Match glibc's optimized warn_unused_result declarations on musl too. */
+#if defined(__GNUC__)
+extern ssize_t pwrite(int, const void *, size_t, off_t) __attribute__((warn_unused_result));
+extern int ftruncate(int, off_t) __attribute__((warn_unused_result));
+#endif
+static int testMode, injected, injectionFailed, writer = -1;
 static ssize_t hookedRead(int fd, void *bytes, size_t count) {
     if (testMode == 1 && !injected++) { errno = EINTR; return -1; }
     if (testMode == 2) { errno = EIO; return -1; }
@@ -193,11 +198,15 @@ static ssize_t hookedRead(int fd, void *bytes, size_t count) {
             if (fstat(writer, &st) == 0) {
                 struct timespec times[2] = {st.st_atim, st.st_mtim};
                 times[1].tv_sec += 7;
-                (void)pwrite(writer, "Z", 1, 0);
-                (void)futimens(writer, times);
-            }
-        } else if (testMode == 5) (void)ftruncate(writer, 1);
-        else if (testMode == 6) (void)ftruncate(writer, lseek(writer, 0, SEEK_END) + 1);
+                if (pwrite(writer, "Z", 1, 0) != 1 || futimens(writer, times) != 0)
+                    injectionFailed = 1;
+            } else injectionFailed = 1;
+        } else if (testMode == 5) {
+            if (ftruncate(writer, 1) != 0) injectionFailed = 1;
+        } else if (testMode == 6) {
+            off_t end = lseek(writer, 0, SEEK_END);
+            if (end < 0 || ftruncate(writer, end + 1) != 0) injectionFailed = 1;
+        }
     }
     return result;
 }
@@ -230,16 +239,19 @@ int sameValue(int change) {
     return ICDMSame(&a, &b) && ICDMExternalSame(&a, &b);
 }
 int64_t readValue(const char *path, int useExternal, int mode) {
-    testMode = mode; injected = 0; writer = -1;
+    testMode = mode; injected = 0; injectionFailed = 0; writer = -1;
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
     if (fd < 0) return -1;
-    if (mode >= 4) writer = open(path, O_RDWR | O_NOFOLLOW);
+    if (mode >= 4) {
+        writer = open(path, O_RDWR | O_NOFOLLOW);
+        if (writer < 0) { close(fd); return -2; }
+    }
     size_t length = 0;
     void *bytes = useExternal ? ICDMReadExternalFD(fd, &length) : ICDMReadFD(fd, &length);
     int64_t result = bytes ? (int64_t)length : -1;
     free(bytes); close(fd);
     if (writer >= 0) close(writer);
-    writer = -1; return result;
+    writer = -1; return injectionFailed ? -2 : result;
 }
 '''
         source = directory / 'production.c'
@@ -260,9 +272,13 @@ int64_t readValue(const char *path, int useExternal, int mode) {
         }
         for optimization in ('-O0', '-O2'):
             target = directory / (optimization + '.so')
-            subprocess.run([compiler, '-std=c11', '-shared', '-fPIC', optimization,
-                            '-Wall', '-Wextra', '-Werror', str(source), '-lm', '-o', str(target)],
-                           check=True, capture_output=True, text=True)
+            try:
+                subprocess.run([compiler, '-std=c11', '-shared', '-fPIC', optimization,
+                                '-Wall', '-Wextra', '-Werror', str(source), '-lm', '-o', str(target)],
+                               check=True, capture_output=True, text=True, timeout=60)
+            except subprocess.CalledProcessError as error:
+                raise RuntimeError(f'Production helper compile failed ({optimization}):\n'
+                                   f'{error.stdout}\n{error.stderr}') from error
             lib = ctypes.CDLL(str(target))
             for name, (arguments, result) in signatures.items():
                 getattr(lib, name).argtypes = arguments
