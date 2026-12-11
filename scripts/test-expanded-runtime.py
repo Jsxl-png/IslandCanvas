@@ -383,10 +383,10 @@ class Compact(unittest.TestCase):
     # Hardcoded hashes enforce depth-1 checkout too; never skip or invoke git.
     def test_tweak_only_diagnostic_version(self):
         b = (ROOT/'src/Tweak.m').read_bytes()
-        old,new = b'@"version":@"0.1.0-beta.6"',b'@"version":@"0.1.0-beta.7"'
+        old,new = b'@"version":@"0.1.0-beta.7"',b'@"version":@"0.1.0-beta.8"'
         self.assertEqual(b.count(old)+b.count(new),1)
         self.assertEqual(hashlib.sha256(b.replace(new,old)).hexdigest(),
-                         '07f59b146b7bf493d0cecf249913345211dbe2a26dc73c5e554c0ba4c6077ea5')
+                         'd3cc49a14bfcaf59b4ddb282dae817c58b7187a0ba825a2b4a50593f1e87e0ff')
 
     def test_shared_media_tail(self):
         b = (ROOT/'Shared/ICShared.m').read_bytes()

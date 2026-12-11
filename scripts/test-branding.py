@@ -23,7 +23,7 @@ def plist(path):
 class BrandingContracts(unittest.TestCase):
     def test_upgrade_identity_and_dependencies_stay_stable(self):
         self.assertEqual(CONTROL['Package'], 'com.jsxl.islandcanvas')
-        self.assertEqual(CONTROL['Version'], '0.1.0~beta7')
+        self.assertEqual(CONTROL['Version'], '0.1.0~beta8')
         for dependency in ('firmware (>= 15.0)', 'mobilesubstrate', 'preferenceloader'):
             self.assertIn(dependency, CONTROL['Depends'])
 
@@ -67,11 +67,11 @@ class BrandingContracts(unittest.TestCase):
         self.assertEqual(info['CFBundleIconFile'], entry['icon'])
         self.assertEqual(info['CFBundleIdentifier'], 'com.jsxl.islandcanvas.preferences')
         self.assertEqual(info['CFBundleExecutable'], 'IslandCanvasPrefs')
-        self.assertEqual(info['CFBundleVersion'], '7')
+        self.assertEqual(info['CFBundleVersion'], '8')
 
     def test_store_icon_is_same_tagged_source_not_other_asset(self):
         self.assertEqual(CONTROL['Icon'],
-                         'https://raw.githubusercontent.com/Jsxl-png/IslandCanvas/v0.1.0-beta.7/branding/icon.png')
+                         'https://raw.githubusercontent.com/Jsxl-png/IslandCanvas/v0.1.0-beta.8/branding/icon.png')
 
     def test_editable_original_vector_and_reproducer_exist(self):
         svg = ET.fromstring((ROOT / 'branding/icon.svg').read_bytes())

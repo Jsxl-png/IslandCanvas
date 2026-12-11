@@ -382,12 +382,12 @@ class ExpandedPreferencesContracts(unittest.TestCase):
                 self.assertNotIn('\\', allowed)
                 self.assertNotIn('\n', allowed)
         # Source-derived whitelist model: metadata/nested paths cannot be copied.
-        raw = {'version': '0.1.0-beta.7', 'reason': 'native-ready', 'songTitle': '私有曲名',
+        raw = {'version': '0.1.0-beta.8', 'reason': 'native-ready', 'songTitle': '私有曲名',
                'path': '/private/var/mobile/secret', 'asset': {'filename': 'private.png'},
                'targetClass': '/private/injected', 'containerBounds': '私有曲名'}
         filtered = {key: value for key, value in raw.items() if key in characters and
                     isinstance(value, str) and 0 < len(value) <= 128 and set(value) <= set(characters[key])}
-        self.assertEqual(filtered, {'version': '0.1.0-beta.7', 'reason': 'native-ready'})
+        self.assertEqual(filtered, {'version': '0.1.0-beta.8', 'reason': 'native-ready'})
 
     def test_expanded_diagnostics_prints_and_copies_only_safe_json_with_bridge_hint(self):
         status = method(EXPANDED, '- (void)showExpandedRuntimeStatus')

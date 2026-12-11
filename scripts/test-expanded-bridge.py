@@ -240,7 +240,7 @@ def coherent(before, after, all_settings, asset=None, last=None, now=100):
         if before.get(key) != after.get(key) or after.get(key) != last.get(key):
             return False
     config = project(all_settings)
-    if config != after['configuration'] or all_settings.get('enabled') or all_settings.get('selectedID'):
+    if config != after['configuration']:
         return False
     if after['assetIdentity']:
         return (config['expandedEnabled'] and canonical(config['expandedSelectedID']) and
@@ -646,8 +646,8 @@ class AbstractBehavior(unittest.TestCase):
         after = copy.deepcopy(before)
         after['assetIdentity']['size'] += 1
         self.assertFalse(coherent(before, after, self.enabled, self.asset))
-        self.assertFalse(coherent(before, before, dict(self.enabled, enabled=True), self.asset))
-        self.assertFalse(coherent(before, before, dict(self.enabled, selectedID=B), self.asset))
+        self.assertTrue(coherent(before, before, dict(self.enabled, enabled=True), self.asset))
+        self.assertTrue(coherent(before, before, dict(self.enabled, selectedID=B), self.asset))
         self.assertFalse(coherent(before, before, self.enabled, dict(self.asset, id=B)))
         self.assertFalse(coherent(before, before, self.enabled, None))
 

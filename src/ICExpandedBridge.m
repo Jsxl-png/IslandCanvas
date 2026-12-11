@@ -693,7 +693,7 @@ BOOL ICExpandedReadMirror(NSDictionary **allSettings, NSDictionary **asset, NSSt
             ![before[@"configuration"] isEqual:after[@"configuration"]] ||
             ![before[@"assetIdentity"] isEqual:after[@"assetIdentity"]] ||
             !ICBSame(before[@"requestID"], after[@"requestID"]) ||
-            ![projected isEqual:after[@"configuration"]] || [all[@"enabled"] boolValue] || [all[@"selectedID"] length]) break;
+            ![projected isEqual:after[@"configuration"]]) break;
         /* Shared may have opened the pathname between endpoint reads. Reject
          * replacement of the entire root, even if old/new revisions collide. */
         int currentRoot = ICBOpenAbsolute(path);

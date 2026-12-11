@@ -80,7 +80,7 @@ def check(scheme, deb):
         assert 'expandedEnabled' in keys and 'expandedMode' not in keys and all(k.startswith('expanded') for k in keys), 'Expanded keys not isolated'
         entry_filter = plistlib.loads((library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist').read_bytes())
         assert set(entry_filter['Filter']['Bundles']) == {'com.apple.springboard', 'com.apple.MediaRemoteUI'}, 'Incorrect process filter'
-        assert info['CFBundleVersion'] == '7', 'Wrong Preferences build'
+        assert info['CFBundleVersion'] == '8', 'Wrong Preferences build'
         for marker in (b'ICExpandedState', b'ICExpandedMediaView', b'MRUActivityNowPlayingView', b'bridge-request.plist'):
             for binary in macho_slices(dylib.read_bytes()):
                 assert marker in binary, ('Expanded integration missing in slice', marker)
