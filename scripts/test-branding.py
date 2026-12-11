@@ -23,7 +23,7 @@ def plist(path):
 class BrandingContracts(unittest.TestCase):
     def test_upgrade_identity_and_dependencies_stay_stable(self):
         self.assertEqual(CONTROL['Package'], 'com.jsxl.islandcanvas')
-        self.assertEqual(CONTROL['Version'], '0.1.0~beta8')
+        self.assertEqual(CONTROL['Version'], '0.1.0~beta9')
         for dependency in ('firmware (>= 15.0)', 'mobilesubstrate', 'preferenceloader'):
             self.assertIn(dependency, CONTROL['Depends'])
 
@@ -67,11 +67,40 @@ class BrandingContracts(unittest.TestCase):
         self.assertEqual(info['CFBundleIconFile'], entry['icon'])
         self.assertEqual(info['CFBundleIdentifier'], 'com.jsxl.islandcanvas.preferences')
         self.assertEqual(info['CFBundleExecutable'], 'IslandCanvasPrefs')
-        self.assertEqual(info['CFBundleVersion'], '8')
+        self.assertEqual(info['CFBundleShortVersionString'], '0.1.0-beta.9')
+        self.assertEqual(info['CFBundleVersion'], '9')
 
     def test_store_icon_is_same_tagged_source_not_other_asset(self):
         self.assertEqual(CONTROL['Icon'],
-                         'https://raw.githubusercontent.com/Jsxl-png/IslandCanvas/v0.1.0-beta.8/branding/icon.png')
+                         'https://raw.githubusercontent.com/Jsxl-png/IslandCanvas/v0.1.0-beta.9/branding/icon.png')
+
+    def test_beta9_display_labels_and_ci_branch(self):
+        root = plist('prefs/Resources/Root.plist')
+        labels = {item.get('label') for item in root['items']}
+        self.assertIn('运行诊断 · beta 9', labels)
+        self.assertTrue(any('0.1.0-beta.9' in item.get('footerText', '') for item in root['items']))
+        controller = (ROOT / 'prefs/ICRootListController.m').read_text()
+        self.assertIn('此页面来自 beta 9', controller)
+        self.assertIn(NAME + ' beta 9 运行状态', controller)
+        readme = (ROOT / 'README.md').read_text()
+        self.assertIn('0.1.0-beta.9', readme)
+        self.assertIn('branch%3Abeta9-expanded-bootstrap', readme)
+        self.assertIn('docs/BETA9-BOOTSTRAP.md', readme)
+        self.assertTrue((ROOT / 'docs/BETA9-BOOTSTRAP.md').is_file())
+        publish = (ROOT / '.github/workflows/publish.yml').read_text()
+        self.assertIn('gh release create v0.1.0-beta.9', publish)
+        self.assertIn('IslandCanvas-0.1.0-beta.9-$scheme.deb', publish)
+        self.assertIn('IslandCanvas-0.1.0-beta.9-source.zip', publish)
+        self.assertIn('push|workflow_dispatch) ;;', publish)
+        self.assertIn('*) printf', publish)
+        self.assertIn('git ls-remote --tags origin refs/tags/v0.1.0-beta.9', publish)
+        self.assertIn('test ! -s /tmp/beta9-existing-tag.txt', publish)
+        self.assertLess(publish.index('test ! -s /tmp/beta9-existing-tag.txt'),
+                        publish.index('gh release create v0.1.0-beta.9'))
+        for token in ('test "$(jq -r .head_sha /tmp/build.json)" = "$GITHUB_SHA"',
+                      'test "$(git rev-parse HEAD)" = "$BUILD_SHA"',
+                      'python3 scripts/check-package.py "$scheme" "${packages[0]}"'):
+            self.assertIn(token, publish)
 
     def test_editable_original_vector_and_reproducer_exist(self):
         svg = ET.fromstring((ROOT / 'branding/icon.svg').read_bytes())

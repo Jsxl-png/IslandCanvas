@@ -42,6 +42,8 @@ static NSDictionary *ICExpandedSafeStatus(id parsed) {
     NSDictionary *characters = @{
         @"version": @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-",
         @"reason": @"abcdefghijklmnopqrstuvwxyz0123456789-",
+        @"bridgeReadState": @"abcdefghijklmnopqrstuvwxyz-",
+        @"requestStage": @"abcdefghijklmnopqrstuvwxyz-",
         @"targetClass": @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$",
         @"containerBounds": @"0123456789{}.,-+ none"
     };
@@ -52,7 +54,8 @@ static NSDictionary *ICExpandedSafeStatus(id parsed) {
             [value rangeOfCharacterFromSet:invalid].location == NSNotFound) safe[key] = value;
     }
     for (NSString *key in @[@"diagnosticSchema", @"timestamp", @"enabled", @"assetSelected", @"playbackAllowed",
-        @"locked", @"hostCount", @"ready", @"hidden", @"outputVisible", @"bridgeFresh", @"rootHook", @"waveHook"]) {
+        @"locked", @"hostCount", @"ready", @"hidden", @"outputVisible", @"bridgeFresh", @"rootHook", @"waveHook",
+        @"bridgeAwaitingAck", @"bridgeAckRequired", @"requestPersisted", @"requestNotified"]) {
         id value = raw[key];
         if ([value isKindOfClass:NSNumber.class] && isfinite([value doubleValue])) safe[key] = value;
     }

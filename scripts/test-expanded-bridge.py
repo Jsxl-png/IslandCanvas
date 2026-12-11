@@ -35,7 +35,19 @@ MAX_MEDIA = 100 * 1024 * 1024
 
 
 def body(signature):
-    return SOURCE.split(signature, 1)[1].split('\n}', 1)[0]
+    """Extract a balanced function body, ignoring braces in literals/comments."""
+    start = SOURCE.index(signature) + len(signature)
+    brace = SOURCE.index('{', start)
+    depth = 0
+    for match in re.finditer(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|'
+                             r'/\*[\s\S]*?\*/|//[^\n]*|[{}]', SOURCE[brace:]):
+        if match[0] == '{':
+            depth += 1
+        elif match[0] == '}':
+            depth -= 1
+            if not depth:
+                return SOURCE[brace + 1:brace + match.start()]
+    raise ValueError('Unbalanced function: ' + signature)
 
 
 def canonical(value):
@@ -130,6 +142,44 @@ class PublicationModel:
         return 'ok'
 
 
+class RequestWriteModel:
+    """Independent staged request/notification model, NOT filesystem execution."""
+    def __init__(self):
+        self.publisher = PublicationModel()
+        self.status = None
+        self.root_opens = self.lock_attempts = self.write_attempts = self.notify_attempts = 0
+
+    def request(self, token=A, *, main_thread=False, process_ok=True, gate_ok=True,
+                root_ok=True, lock_ok=True, now=100, write_ok=True, notify_ok=True,
+                status_out=True):
+        def finish(stage, written=False, notified=False):
+            self.status = ({'requestStage': stage, 'requestPersisted': written,
+                            'requestNotified': notified} if status_out else None)
+            return written and notified
+
+        if main_thread:
+            return finish('thread')
+        if not process_ok:
+            return finish('process')
+        if not canonical(token):
+            return finish('invalid-id')
+        if not gate_ok:
+            return finish('gate')
+        self.root_opens += 1
+        if not root_ok:
+            return finish('open-root')
+        self.lock_attempts += 1
+        if not lock_ok:
+            return finish('lock')
+        if not math.isfinite(now) or now <= 0:
+            return finish('clock')
+        self.write_attempts += 1
+        if not write_ok or not self.publisher.write_request(token, now):
+            return finish('write')
+        self.notify_attempts += 1
+        return finish('success' if notify_ok else 'notify', True, notify_ok)
+
+
 class LockedTransportModel:
     """Explicit target/source lock phases; blocked writers can succeed or time out.
 
@@ -181,14 +231,22 @@ class LockedTransportModel:
 
 
 class ConsumerModel:
-    """Caller-side generation + UUID latch required by the public API contract."""
+    """Generation + permanent settings latch, with startup-only nil bootstrap.
+
+    request_confirmed records request persistence for transport scenarios, not
+    read eligibility. Like the runtime, eligibility depends on the verified ack,
+    not the request API BOOL (notify failure can be acked by a heartbeat).
+    """
     def __init__(self):
         self.generation = 0
         self.required = None
+        self.ack_required = False
         self.request_confirmed = False
         self.active = False
 
-    def invalidate(self, token):
+    def invalidate(self, token, settings=True):
+        # Bootstrap/retry never clears the latch set by ANY settings callback.
+        self.ack_required |= settings
         self.generation += 1
         self.required = token
         self.request_confirmed = self.active = False
@@ -199,9 +257,11 @@ class ConsumerModel:
     def complete(self, capture, manifest, now=100, lock_ok=True):
         if capture != self.begin_read():
             return False  # A stale completion cannot mutate newer gate state.
-        acknowledged = manifest.get('requestID') if manifest else None
-        if (not lock_ok or not manifest or not fresh(manifest['publishedAt'], now) or
-                (self.required and (not self.request_confirmed or acknowledged != self.required))):
+        raw_ack = manifest.get('requestID') if manifest else None
+        malformed_ack = bool(manifest and 'requestID' in manifest and not canonical(raw_ack))
+        acknowledged = raw_ack if canonical(raw_ack) else None
+        if (malformed_ack or not lock_ok or not manifest or not self.required or not fresh(manifest['publishedAt'], now) or
+                (acknowledged != self.required if acknowledged is not None else self.ack_required)):
             self.active = False
             return False
         self.active = manifest['configuration']['expandedEnabled']
@@ -235,6 +295,8 @@ class CoalescerModel:
 def coherent(before, after, all_settings, asset=None, last=None, now=100):
     last = after if last is None else last
     if not before or not after or not last or not all(fresh(m['publishedAt'], now) for m in (before, after, last)):
+        return False
+    if 'requestID' in last and not canonical(last['requestID']):
         return False
     for key in ('revision', 'configuration', 'assetIdentity', 'requestID'):
         if before.get(key) != after.get(key) or after.get(key) != last.get(key):
@@ -305,7 +367,7 @@ class LocatorCooldownModel:
 class SourceContracts(unittest.TestCase):
     def test_public_api_and_constants(self):
         for signature in ('void ICExpandedBridgeStart(void)', 'BOOL ICExpandedRequestMirror(NSString *requestID)',
-                          'BOOL ICExpandedReadMirror('):
+                          'BOOL ICExpandedRequestMirrorWithStatus(NSString *requestID,', 'BOOL ICExpandedReadMirror('):
             self.assertIn(signature, HEADER)
             self.assertIn(signature, SOURCE)
         self.assertIn('FOUNDATION_EXPORT NSString * const ICExpandedBridgeChangedNotification;', HEADER)
@@ -408,13 +470,16 @@ class SourceContracts(unittest.TestCase):
     def test_strict_request_api_fixed_own_path_atomic_limits_and_notify(self):
         self.assertRegex(HEADER, r'NSTimeInterval \* _Nullable publishedAt,\s*'
                          r'NSString \* _Nullable \* _Nullable acknowledgedRequestID\);')
-        request = body('BOOL ICExpandedRequestMirror(')
+        wrapper = body('BOOL ICExpandedRequestMirror(')
+        self.assertEqual(wrapper.strip(), 'return ICExpandedRequestMirrorWithStatus(requestID, NULL);')
+        request = body('BOOL ICExpandedRequestMirrorWithStatus(')
         for token in ('NSThread.isMainThread', 'ICBIsProcess(@"MediaRemoteUI", @"com.apple.mediaremoteui")',
-                      'requestID = ICBUUID(requestID)', 'ICBOpenOwnMirror(YES, NULL)',
+                      'requestID = ICBUUID(requestID)', 'ICBOpenOwnMirror(YES, NULL, &gatePassed)',
                       'ICBLock(root, YES)', 'isfinite(now)', 'now > 0',
                       'ICBAtomicPlist(root, "bridge-request.plist"', '@"schema":@1',
                       '@"requestID":requestID', '@"requestedAt":@(now)', 'ICBMaxRequestBytes',
-                      'return written && notify_post(ICBRequestName.UTF8String) == NOTIFY_STATUS_OK'):
+                      'notified = notify_post(ICBRequestName.UTF8String) == NOTIFY_STATUS_OK',
+                      'return ICBRequestStatus(status, stage, written, notified)'):
             self.assertIn(token, request)
         self.assertLess(request.index('ICBLock(root, YES)'), request.index('ICBAtomicPlist('))
         self.assertLess(request.index('ICBAtomicPlist('), request.index('ICBUnlock(lock)'))
@@ -428,6 +493,78 @@ class SourceContracts(unittest.TestCase):
         self.assertIn('ICBMaxRequestBytes = 4u * 1024u', SOURCE)
         self.assertEqual(SOURCE.count('"bridge-request.plist"'), 2)
         self.assertNotIn('bridge-request', body('static void ICBRelayStatus('))
+
+    def test_request_status_closed_stages_and_exact_sanitized_shape(self):
+        helper = body('static BOOL ICBRequestStatus(')
+        stages = re.search(r'stages\[\] = \{([\s\S]*?)\};', helper).group(1)
+        expected = ('gate', 'thread', 'process', 'invalid-id', 'open-root',
+                    'lock', 'clock', 'write', 'notify', 'success')
+        actual = tuple(re.findall(r'@"([^"]+)"', stages))
+        self.assertEqual(actual, expected)
+        self.assertTrue(all(len(stage) <= 10 and re.fullmatch('[a-z-]+', stage) for stage in actual))
+        self.assertIn('sizeof(stages) / sizeof(stages[0])', helper)
+        self.assertIn('if (status) *status = @{', helper)
+        self.assertEqual(set(re.findall(r'@"(request\w+)"\s*:', helper)),
+                         {'requestStage', 'requestPersisted', 'requestNotified'})
+        self.assertIn('@"requestStage":stages[stage]', helper)
+        self.assertIn('@"requestPersisted":@(written)', helper)
+        self.assertIn('@"requestNotified":@(notified)', helper)
+        self.assertIn('return written && notified;', helper)
+        self.assertNotRegex(helper, r'errno|strerror|requestID|ICRootDirectory|NSLog|error:')
+        self.assertRegex(HEADER, r'ICExpandedRequestMirrorWithStatus\(NSString \*requestID,\s*'
+                         r'NSDictionary \* _Nullable \* _Nullable status\);')
+        for phrase in ('EVERY return', 'No path, request UUID, errno', 'BOTH persistence and notification',
+                       'ONLY during startup bootstrap', 'NEVER clear that', 'A present ack must always match'):
+            self.assertIn(phrase, HEADER)
+
+    def test_request_failure_guards_and_persist_notify_order(self):
+        request = body('BOOL ICExpandedRequestMirrorWithStatus(')
+        guards = [request.index(token) for token in (
+            'NSThread.isMainThread', 'ICBIsProcess(', 'requestID = ICBUUID(requestID)',
+            'ICBOpenOwnMirror(', 'ICBLock(root, YES)', 'NSDate.date.timeIntervalSince1970',
+            'ICBAtomicPlist(', 'ICBUnlock(lock)', 'close(root)', 'notify_post(')]
+        self.assertEqual(guards, sorted(guards))
+        for token in ('ICBRequestThread, NO, NO', 'ICBRequestProcess, NO, NO',
+                      'ICBRequestInvalidID, NO, NO', 'gatePassed ? ICBRequestOpenRoot : ICBRequestGate',
+                      'ICBRequestStage stage = ICBRequestLock', 'if (lock >= 0)',
+                      'stage = ICBRequestClock', 'stage = ICBRequestWrite',
+                      'BOOL written = NO', 'BOOL notified = NO', 'if (written)',
+                      'stage = notified ? ICBRequestSuccess : ICBRequestNotify'):
+            self.assertIn(token, request)
+        # All exits use the sanitized reporter, even before a root can be opened.
+        returns = re.findall(r'\breturn\s+([^;]+);', request)
+        self.assertEqual(len(returns), 5)
+        self.assertTrue(all(value.startswith('ICBRequestStatus(status,') for value in returns))
+        self.assertEqual(request.count('notify_post('), 1)
+        self.assertLess(request.index('if (written)'), request.index('notify_post('))
+        own = body('static int ICBOpenOwnMirror(')
+        self.assertLess(own.index('*gatePassed = NO'), own.index('ICRootDirectory()'))
+        self.assertLess(own.index('if (![path hasSuffix:suffix]'), own.index('*gatePassed = YES'))
+        self.assertLess(own.index('*gatePassed = YES'), own.index('ICBValidateContainer(containerPath)'))
+        self.assertIn('ICBOpenOwnMirror(NO, &path, NULL)', body('BOOL ICExpandedReadMirror('))
+
+    def test_status_relay_carries_only_whitelisted_bridge_diagnostics(self):
+        relay = body('static void ICBRelayStatus(')
+        arrays = re.findall(r'for \(NSString \*key in @\[([\s\S]*?)\]\)', relay)
+        self.assertEqual(len(arrays), 2)
+        strings, numbers = [set(re.findall(r'@"([^"]+)"', array)) for array in arrays]
+        self.assertEqual(strings, {'version', 'reason', 'targetClass', 'containerBounds',
+                                   'bridgeReadState', 'requestStage'})
+        self.assertEqual(numbers, {'diagnosticSchema', 'timestamp', 'enabled', 'assetSelected',
+                                   'playbackAllowed', 'locked', 'hostCount', 'ready', 'hidden',
+                                   'outputVisible', 'bridgeFresh', 'rootHook', 'waveHook',
+                                   'bridgeAwaitingAck', 'bridgeAckRequired', 'requestPersisted', 'requestNotified'})
+        for token in ('[value length] > 256', 'NSCharacterSet.controlCharacterSet',
+                      'isKindOfClass:NSNumber.class', 'isfinite([value doubleValue])'):
+            self.assertIn(token, relay)
+        enums = re.findall(r'\[key isEqualToString:@"([^"]+)"\] && !\[@\[([\s\S]*?)\] containsObject:value\]', relay)
+        allowed = {key: set(re.findall(r'@"([^"]+)"', values)) for key, values in enums}
+        self.assertEqual(allowed['bridgeReadState'], {'not-read', 'read-invalid', 'ack-mismatch',
+                                                      'ack-missing', 'acknowledged', 'bootstrap'})
+        self.assertEqual(allowed['requestStage'], {'not-attempted', 'pending', 'no-status', 'gate', 'thread',
+                                                  'process', 'invalid-id', 'open-root', 'lock', 'clock',
+                                                  'write', 'notify', 'success'})
+        self.assertNotRegex(relay, r'@"requestID"|@"path"|@"errno"|raw\.allKeys|addEntriesFromDictionary:raw')
 
     def test_ack_binding_is_after_both_source_checks_under_target_lock(self):
         publish = body('static ICBResult ICBPublish(')
@@ -462,8 +599,12 @@ class SourceContracts(unittest.TestCase):
         self.assertIn('!ICBSame(before[@"requestID"], after[@"requestID"])', reader)
         self.assertIn('ICBSame(last[@"requestID"], after[@"requestID"])', reader)
         self.assertIn('[lastSettings isEqual:projected]', reader)
-        self.assertLess(reader.index('after = last'), reader.index('*acknowledgedRequestID = ICBUUID(after[@"requestID"])'))
-        self.assertLess(reader.index('if (!ICBFreshManifest(after))'), reader.index('*acknowledgedRequestID = ICBUUID('))
+        output = reader.index('*acknowledgedRequestID = ack;')
+        self.assertLess(reader.index('after = last'), output)
+        self.assertLess(reader.index('if (!ICBFreshManifest(after))'), output)
+        self.assertLess(reader.index('id rawAck = after[@"requestID"]'), output)
+        self.assertIn('NSString *ack = rawAck ? ICBUUID(rawAck) : nil;', reader)
+        self.assertLess(reader.index('if (rawAck && !ack) break;'), reader.index('if (allSettings) *allSettings = all;'))
         self.assertNotIn('requestID', body('static BOOL ICBFreshManifest('))
         # Final lock is outside the selected-asset branch, also covering disabled snapshots.
         self.assertLess(reader.index('} else if (chosen)'), reader.index('int lock = ICBLock(root, NO)'))
@@ -700,6 +841,107 @@ class AbstractBehavior(unittest.TestCase):
         self.assertEqual('com.apple.MediaRemoteUI'.casefold(), 'com.apple.mediaremoteui'.casefold())
 
 
+class RequestWriteDiagnosticsBehavior(unittest.TestCase):
+    def test_all_failures_have_distinct_sanitized_stages_and_no_notification(self):
+        cases = (
+            ('thread', {'main_thread': True}, (0, 0, 0, 0)),
+            ('process', {'process_ok': False}, (0, 0, 0, 0)),
+            ('invalid-id', {'token': '../private/' + A}, (0, 0, 0, 0)),
+            ('gate', {'gate_ok': False}, (0, 0, 0, 0)),
+            ('open-root', {'root_ok': False}, (1, 0, 0, 0)),
+            ('lock', {'lock_ok': False}, (1, 1, 0, 0)),
+            ('clock', {'now': math.nan}, (1, 1, 0, 0)),
+            ('write', {'write_ok': False}, (1, 1, 1, 0)),
+        )
+        for stage, kwargs, counts in cases:
+            with self.subTest(stage=stage):
+                model = RequestWriteModel()
+                model.status = {'path': '/private/old-secret', 'requestID': B, 'errno': 13}
+                model.publisher.write_request(B)
+                previous = copy.deepcopy(model.publisher.request_file)
+                self.assertFalse(model.request(**kwargs))
+                self.assertEqual(model.status, {'requestStage': stage, 'requestPersisted': False,
+                                               'requestNotified': False})
+                self.assertEqual((model.root_opens, model.lock_attempts, model.write_attempts,
+                                  model.notify_attempts), counts)
+                self.assertEqual(model.publisher.request_file, previous)
+                self.assertNotIn(A, repr(model.status))
+                self.assertNotIn(B, repr(model.status))
+                self.assertNotIn('/private', repr(model.status))
+
+    def test_notify_failure_reports_persisted_request_without_claiming_success(self):
+        model = RequestWriteModel()
+        self.assertFalse(model.request(notify_ok=False))
+        self.assertEqual(model.status, {'requestStage': 'notify', 'requestPersisted': True,
+                                       'requestNotified': False})
+        self.assertEqual(model.publisher.request_file['requestID'], A)
+        self.assertEqual(model.write_attempts, 1)
+        self.assertEqual(model.notify_attempts, 1)
+        self.assertIs(type(model.status['requestPersisted']), bool)
+        self.assertIs(type(model.status['requestNotified']), bool)
+
+    def test_success_requires_both_persistence_and_notification(self):
+        for write_ok in (False, True):
+            for notify_ok in (False, True):
+                with self.subTest(write_ok=write_ok, notify_ok=notify_ok):
+                    model = RequestWriteModel()
+                    self.assertEqual(model.request(write_ok=write_ok, notify_ok=notify_ok), write_ok and notify_ok)
+                    self.assertEqual(model.status['requestPersisted'], write_ok)
+                    self.assertEqual(model.status['requestNotified'], write_ok and notify_ok)
+                    self.assertEqual(model.status['requestStage'],
+                                     'write' if not write_ok else 'success' if notify_ok else 'notify')
+                    self.assertEqual(model.notify_attempts, int(write_ok))
+
+    def test_request_status_optional_does_not_change_legacy_bool_or_write(self):
+        for kwargs in ({}, {'notify_ok': False}, {'lock_ok': False}, {'main_thread': True}):
+            with self.subTest(kwargs=kwargs):
+                with_status, legacy = RequestWriteModel(), RequestWriteModel()
+                expected = with_status.request(**kwargs)
+                self.assertEqual(legacy.request(status_out=False, **kwargs), expected)
+                self.assertIsNone(legacy.status)
+                self.assertEqual(legacy.publisher.request_file, with_status.publisher.request_file)
+                self.assertEqual(legacy.notify_attempts, with_status.notify_attempts)
+
+    def test_invalid_clocks_and_ids_never_persist_or_notify(self):
+        for token in (None, '', A.lower(), '../' + A, 17, {'requestID': A}):
+            model = RequestWriteModel()
+            self.assertFalse(model.request(token=token))
+            self.assertEqual(model.status['requestStage'], 'invalid-id')
+            self.assertEqual(model.root_opens, 0)
+        for stamp in (-1, 0, math.nan, math.inf, -math.inf):
+            model = RequestWriteModel()
+            self.assertFalse(model.request(now=stamp))
+            self.assertEqual(model.status['requestStage'], 'clock')
+            self.assertIsNone(model.publisher.request_file)
+            self.assertEqual(model.write_attempts, 0)
+            self.assertEqual(model.notify_attempts, 0)
+
+    def test_guard_precedence_does_not_attempt_filesystem_before_gate(self):
+        model = RequestWriteModel()
+        for kwargs, expected in (({'main_thread': True, 'process_ok': False, 'gate_ok': False}, 'thread'),
+                                 ({'process_ok': False, 'gate_ok': False}, 'process'),
+                                 ({'gate_ok': False}, 'gate')):
+            self.assertFalse(model.request(**kwargs))
+            self.assertEqual(model.status['requestStage'], expected)
+        self.assertEqual(model.root_opens, 0)
+        self.assertEqual(model.lock_attempts, 0)
+
+    def test_persisted_notify_failure_can_be_acknowledged_by_verified_heartbeat(self):
+        model = RequestWriteModel()
+        caller = ConsumerModel()
+        caller.invalidate(A)
+        self.assertFalse(model.request(notify_ok=False))
+        caller.request_confirmed = model.status['requestPersisted']
+        self.assertTrue(caller.ack_required)
+        # A failed notification is NOT an ack; only a verified publication is.
+        self.assertFalse(caller.active)
+        model.publisher.publish({'expandedEnabled': True}, request=False)
+        self.assertEqual(model.publisher.manifest['requestID'], A)
+        self.assertTrue(caller.complete(caller.begin_read(), model.publisher.manifest))
+        self.assertTrue(caller.active)
+        self.assertFalse(model.status['requestNotified'])
+
+
 class RequestAckBehavior(unittest.TestCase):
     def setUp(self):
         self.enabled = {'expandedEnabled': True, 'expandedSelectedID': A}
@@ -716,6 +958,8 @@ class RequestAckBehavior(unittest.TestCase):
         publisher = self.published()
         old = copy.deepcopy(publisher.manifest)
         caller = ConsumerModel()
+        caller.invalidate(A, settings=False)
+        caller.request_confirmed = True
         self.assertTrue(caller.complete(caller.begin_read(), old))
         self.assertTrue(caller.active)
         caller.invalidate(B)
@@ -885,22 +1129,28 @@ class RequestAckBehavior(unittest.TestCase):
                 absent.pop('requestID')
                 self.assertFalse(coherent(absent, before, settings, asset))
 
-    def test_missing_or_invalid_ack_is_diagnostic_only_not_gate_release(self):
-        for token in (None, '', A.lower(), '../' + A, 17, {'requestID': A}):
-            publisher = self.published()
-            manifest = publisher.manifest
-            if token is None:
-                manifest.pop('requestID')
-            else:
-                manifest['requestID'] = token
-            self.assertTrue(coherent(manifest, manifest, self.enabled, self.asset))
-            self.assertFalse(canonical(manifest.get('requestID')))
-            caller = ConsumerModel()
-            self.assertTrue(caller.complete(caller.begin_read(), manifest))
-            caller.invalidate(B)
-            caller.request_confirmed = True
-            self.assertFalse(caller.complete(caller.begin_read(), manifest))
-            self.assertFalse(caller.active)
+    def test_only_absent_ack_bootstraps_and_malformed_present_ack_never_qualifies(self):
+        for token in (None, '', A.lower(), '../' + A, 17, {'requestID': A}, [A]):
+            with self.subTest(token=token):
+                manifest = self.published().manifest
+                if token is None:
+                    manifest.pop('requestID')  # Truly absent, not plist null.
+                else:
+                    manifest['requestID'] = token
+                self.assertEqual(coherent(manifest, manifest, self.enabled, self.asset), token is None)
+                caller = ConsumerModel()
+                caller.invalidate(A, settings=False)
+                self.assertEqual(caller.complete(caller.begin_read(), manifest), token is None)
+                caller.invalidate(B)
+                self.assertFalse(caller.complete(caller.begin_read(), manifest))
+                self.assertFalse(caller.active)
+        # Explicit null is present and invalid in the abstract boundary model.
+        manifest = self.published().manifest
+        manifest['requestID'] = None
+        caller = ConsumerModel()
+        caller.invalidate(A, settings=False)
+        self.assertFalse(coherent(manifest, manifest, self.enabled, self.asset))
+        self.assertFalse(caller.complete(caller.begin_read(), manifest))
 
     def test_lock_timeout_keeps_old_live_lease_closed_and_request_serial_unconsumed(self):
         transport = LockedTransportModel(self.enabled)
@@ -925,12 +1175,16 @@ class RequestAckBehavior(unittest.TestCase):
         self.assertEqual(coalescer.requests, 1)
         self.assertTrue(coalescer.complete(coalescer.capture(), True))
 
-    def test_matching_ack_cannot_override_expired_lease_or_failed_request(self):
+    def test_verified_matching_ack_independent_of_request_bool_but_lease_mandatory(self):
         publisher = self.published(B)
         caller = ConsumerModel()
         caller.invalidate(B)
-        self.assertFalse(caller.complete(caller.begin_read(), publisher.manifest))
-        caller.request_confirmed = True
+        # The runtime never grants from the API BOOL. A verified matching ack
+        # can arrive via heartbeat even when notify failed after persistence.
+        self.assertFalse(caller.request_confirmed)
+        self.assertTrue(caller.complete(caller.begin_read(), publisher.manifest))
+        self.assertTrue(caller.ack_required)
+        self.assertTrue(caller.active)
         self.assertFalse(caller.complete(caller.begin_read(), publisher.manifest, now=106.0001))
         self.assertFalse(caller.active)
         self.assertFalse(coherent(publisher.manifest, publisher.manifest, self.enabled,

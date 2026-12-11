@@ -28,6 +28,9 @@ static NSHashTable *ICXStates;
 static NSMutableArray *ICXObservers;
 static int ICXLockToken = -1;
 static BOOL ICXLocked = YES, ICXRefreshing, ICXQueued, ICXLoading, ICXAwaitingBridge;
+/* A settings event permanently ends bootstrap permission for this process. */
+static BOOL ICXBridgeAckRequired, ICXRequestPersisted, ICXRequestNotified;
+static NSString *ICXBridgeReadState = @"not-read", *ICXRequestStage = @"not-attempted";
 static NSUInteger ICXReadGeneration, ICXLayoutDepth, ICXLayoutEpoch;
 static CFTimeInterval ICXRetryAfter, ICXLastBridgeRequest;
 static NSString *ICXReason = @"startup", *ICXMatchReason = @"no-expanded-host";
@@ -456,7 +459,7 @@ static void ICXWriteStatus(void) {
     ICExpandedState *state = ICXChosen;
     UIView *root = state.root;
     NSDictionary *status = @{
-        @"version":@"0.1.0-beta.8", @"diagnosticSchema":@1, @"reason":ICXReason ?: @"unknown",
+        @"version":@"0.1.0-beta.9", @"diagnosticSchema":@2, @"reason":ICXReason ?: @"unknown",
         @"enabled":@([ICXSettings[@"enabled"] boolValue]), @"assetSelected":@(ICXAsset != nil),
         @"playbackAllowed":@(ICXPlaybackAllowed()), @"locked":@(ICXLocked),
         @"hostCount":@(ICXStates.allObjects.count), @"ready":@(state.media.readyToPresent),
@@ -464,7 +467,10 @@ static void ICXWriteStatus(void) {
         @"outputVisible":@(state.media.contentVisible), @"bridgeFresh":@(ICXBridgeFresh()),
         @"targetClass":state.wave ? NSStringFromClass(object_getClass(state.wave)) : @"none",
         @"containerBounds":root ? NSStringFromCGRect(root.bounds) : @"none",
-        @"rootHook":@(ICXOriginalRootLayout != NULL), @"waveHook":@(ICXOriginalWaveLayout != NULL)
+        @"rootHook":@(ICXOriginalRootLayout != NULL), @"waveHook":@(ICXOriginalWaveLayout != NULL),
+        @"bridgeAwaitingAck":@(ICXAwaitingBridge), @"bridgeAckRequired":@(ICXBridgeAckRequired),
+        @"bridgeReadState":ICXBridgeReadState, @"requestStage":ICXRequestStage,
+        @"requestPersisted":@(ICXRequestPersisted), @"requestNotified":@(ICXRequestNotified)
     };
     if (now-last < 2 || (now-last < 30 && [previous isEqualToDictionary:status])) return;
     last = now; previous = status;
@@ -626,13 +632,24 @@ static void ICXRequestStore(BOOL renew) {
     if (renew || !ICXRequestedID) {
         ++ICXReadGeneration;
         ICXRequestedID = NSUUID.UUID.UUIDString; ICXAwaitingBridge = YES;
+        ICXRequestStage = @"pending"; ICXRequestPersisted = NO; ICXRequestNotified = NO;
         ICXInvalidate(); ICXPublishedAt = 0; ICXRefresh();
     }
     CFTimeInterval now = CACurrentMediaTime();
     if (!renew && now-ICXLastBridgeRequest < 2) return;
     ICXLastBridgeRequest = now;
     NSString *request = ICXRequestedID;
-    dispatch_async(ICXStoreQueue, ^{ (void)ICExpandedRequestMirror(request); });
+    dispatch_async(ICXStoreQueue, ^{
+        NSDictionary *status = nil;
+        (void)ICExpandedRequestMirrorWithStatus(request, &status);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![request isEqualToString:ICXRequestedID]) return;
+            ICXRequestStage = status[@"requestStage"] ?: @"no-status";
+            ICXRequestPersisted = [status[@"requestPersisted"] boolValue];
+            ICXRequestNotified = [status[@"requestNotified"] boolValue];
+            ICXWriteStatus();
+        });
+    });
 }
 static void ICXReadStore(void) {
     NSUInteger generation = ++ICXReadGeneration;
@@ -646,12 +663,17 @@ static void ICXReadStore(void) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 ICXLoading = NO;
                 if (generation != ICXReadGeneration) { ICXReadStore(); return; }
-                /* A Darwin changed event is a hint, NEVER proof of a new
-                 * settings acknowledgment. Delayed events and still-fresh old
-                 * manifests cannot unlock this process's current request. */
-                if (!valid || !ICXRequestedID || ![acknowledged isEqualToString:ICXRequestedID]) {
+                /* Nil acknowledgement is startup bootstrap only. A settings
+                 * event permanently requires this process's current request ack.
+                 * A present but mismatched ack never qualifies, even at startup.
+                 * Reader validation and generation rejection remain mandatory. */
+                if (!valid || !ICXRequestedID ||
+                    (acknowledged ? ![acknowledged isEqualToString:ICXRequestedID] : ICXBridgeAckRequired)) {
+                    ICXBridgeReadState = !valid ? @"read-invalid" :
+                        (acknowledged ? @"ack-mismatch" : @"ack-missing");
                     ICXPublishedAt = 0; ICXRefresh(); return;
                 }
+                ICXBridgeReadState = acknowledged ? @"acknowledged" : @"bootstrap";
                 BOOL wasAwaiting = ICXAwaitingBridge; ICXAwaitingBridge = NO;
                 BOOL sameRevision = ICXRevision == revision || [ICXRevision isEqualToString:revision];
                 BOOL sameAsset = ICXAsset == asset || [ICXAsset isEqualToDictionary:asset];
@@ -687,6 +709,7 @@ static void ICXStart(void) {
     notify_register_dispatch(ICSettingsNotification.UTF8String,&settingsToken,dispatch_get_main_queue(),^(__unused int token) {
         /* Revoke before requesting. Only this request's manifest ack may
          * restore eligibility; same-revision compact-only edits also work. */
+        ICXBridgeAckRequired = YES;
         ICXRequestStore(YES);
     });
     for (NSNotificationName name in @[AVAudioSessionInterruptionNotification,AVAudioSessionRouteChangeNotification,

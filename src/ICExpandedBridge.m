@@ -344,11 +344,13 @@ static int ICBOpenDestination(BOOL activeRetry) {
 /* MRUI only: derive the redirect from Shared, never from a caller path or
  * container search. Only the final fixed mirror may be created; the owning
  * container, Library and Caches must already exist and pass no-follow opens. */
-static int ICBOpenOwnMirror(BOOL create, NSString **resolvedPath) {
+static int ICBOpenOwnMirror(BOOL create, NSString **resolvedPath, BOOL *gatePassed) {
     if (resolvedPath) *resolvedPath = nil;
+    if (gatePassed) *gatePassed = NO;
     NSString *path = ICBAbsolute(ICRootDirectory());
     NSString *suffix = [@"/Library/Caches/" stringByAppendingString:ICBMirrorName];
     if (![path hasSuffix:suffix] || ![path hasPrefix:[ICBApplicationRoot stringByAppendingString:@"/"]]) return -1;
+    if (gatePassed) *gatePassed = YES; /* Diagnostic only; all validation below remains mandatory. */
     NSString *containerPath = [path substringToIndex:path.length - suffix.length];
     if (!ICBValidateContainer(containerPath)) return -1;
     int container = ICBOpenAbsolute(containerPath);
@@ -436,13 +438,20 @@ static void ICBRelayStatus(int mirror, int original) {
     NSDictionary *raw = ICBPlistAt(mirror, name, ICBMaxStatusBytes);
     if (!raw) return;
     NSMutableDictionary *safe = [NSMutableDictionary dictionary];
-    for (NSString *key in @[@"version", @"reason", @"targetClass", @"containerBounds"]) {
+    for (NSString *key in @[@"version", @"reason", @"targetClass", @"containerBounds", @"bridgeReadState", @"requestStage"]) {
         id value = raw[key];
-        if ([value isKindOfClass:NSString.class] && [value length] <= 256 &&
-            [value rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound) safe[key] = value;
+        if (![value isKindOfClass:NSString.class] || [value length] > 256 ||
+            [value rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) continue;
+        if ([key isEqualToString:@"bridgeReadState"] && ![@[@"not-read", @"read-invalid", @"ack-mismatch",
+            @"ack-missing", @"acknowledged", @"bootstrap"] containsObject:value]) continue;
+        if ([key isEqualToString:@"requestStage"] && ![@[@"not-attempted", @"pending", @"no-status",
+            @"gate", @"thread", @"process", @"invalid-id", @"open-root", @"lock", @"clock", @"write",
+            @"notify", @"success"] containsObject:value]) continue;
+        safe[key] = value;
     }
     for (NSString *key in @[@"diagnosticSchema", @"timestamp", @"enabled", @"assetSelected", @"playbackAllowed",
-        @"locked", @"hostCount", @"ready", @"hidden", @"outputVisible", @"bridgeFresh", @"rootHook", @"waveHook"]) {
+        @"locked", @"hostCount", @"ready", @"hidden", @"outputVisible", @"bridgeFresh", @"rootHook", @"waveHook",
+        @"bridgeAwaitingAck", @"bridgeAckRequired", @"requestPersisted", @"requestNotified"]) {
         id value = raw[key];
         if ([value isKindOfClass:NSNumber.class] && isfinite([value doubleValue])) safe[key] = value;
     }
@@ -633,20 +642,53 @@ __attribute__((constructor)) static void ICBInitialize(void) {
     @autoreleasepool { ICExpandedBridgeStart(); }
 }
 
+/* Diagnostics have a closed vocabulary: never interpolate caller data, paths
+ * or OS error details into the public status dictionary. */
+typedef NS_ENUM(NSUInteger, ICBRequestStage) {
+    ICBRequestGate, ICBRequestThread, ICBRequestProcess, ICBRequestInvalidID,
+    ICBRequestOpenRoot, ICBRequestLock, ICBRequestClock, ICBRequestWrite,
+    ICBRequestNotify, ICBRequestSuccess
+};
+static BOOL ICBRequestStatus(NSDictionary **status, ICBRequestStage stage, BOOL written, BOOL notified) {
+    static NSString * const stages[] = { @"gate", @"thread", @"process", @"invalid-id", @"open-root",
+        @"lock", @"clock", @"write", @"notify", @"success" };
+    if ((NSUInteger)stage >= sizeof(stages) / sizeof(stages[0])) stage = ICBRequestGate;
+    if (status) *status = @{ @"requestStage":stages[stage], @"requestPersisted":@(written),
+        @"requestNotified":@(notified) };
+    return written && notified;
+}
 BOOL ICExpandedRequestMirror(NSString *requestID) {
-    if (NSThread.isMainThread || !ICBIsProcess(@"MediaRemoteUI", @"com.apple.mediaremoteui")) return NO;
+    return ICExpandedRequestMirrorWithStatus(requestID, NULL);
+}
+BOOL ICExpandedRequestMirrorWithStatus(NSString *requestID, NSDictionary **status) {
+    if (NSThread.isMainThread) return ICBRequestStatus(status, ICBRequestThread, NO, NO);
+    if (!ICBIsProcess(@"MediaRemoteUI", @"com.apple.mediaremoteui"))
+        return ICBRequestStatus(status, ICBRequestProcess, NO, NO);
     requestID = ICBUUID(requestID);
-    if (!requestID) return NO;
-    int root = ICBOpenOwnMirror(YES, NULL);
-    if (root < 0) return NO;
+    if (!requestID) return ICBRequestStatus(status, ICBRequestInvalidID, NO, NO);
+    BOOL gatePassed = NO;
+    int root = ICBOpenOwnMirror(YES, NULL, &gatePassed);
+    if (root < 0) return ICBRequestStatus(status, gatePassed ? ICBRequestOpenRoot : ICBRequestGate, NO, NO);
     int lock = ICBLock(root, YES);
-    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-    BOOL written = lock >= 0 && isfinite(now) && now > 0 &&
-        ICBAtomicPlist(root, "bridge-request.plist", @{ @"schema":@1,
-            @"requestID":requestID, @"requestedAt":@(now) }, ICBMaxRequestBytes);
+    ICBRequestStage stage = ICBRequestLock;
+    BOOL written = NO;
+    if (lock >= 0) {
+        stage = ICBRequestClock;
+        NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+        if (isfinite(now) && now > 0) {
+            stage = ICBRequestWrite;
+            written = ICBAtomicPlist(root, "bridge-request.plist", @{ @"schema":@1,
+                @"requestID":requestID, @"requestedAt":@(now) }, ICBMaxRequestBytes);
+        }
+    }
     ICBUnlock(lock);
     close(root);
-    return written && notify_post(ICBRequestName.UTF8String) == NOTIFY_STATUS_OK;
+    BOOL notified = NO;
+    if (written) {
+        notified = notify_post(ICBRequestName.UTF8String) == NOTIFY_STATUS_OK;
+        stage = notified ? ICBRequestSuccess : ICBRequestNotify;
+    }
+    return ICBRequestStatus(status, stage, written, notified);
 }
 
 static BOOL ICBFreshManifest(NSDictionary *manifest) {
@@ -679,7 +721,7 @@ BOOL ICExpandedReadMirror(NSDictionary **allSettings, NSDictionary **asset, NSSt
     if (acknowledgedRequestID) *acknowledgedRequestID = nil;
     if (NSThread.isMainThread || !ICBIsProcess(@"MediaRemoteUI", @"com.apple.mediaremoteui")) return NO;
     NSString *path = nil;
-    int root = ICBOpenOwnMirror(NO, &path);
+    int root = ICBOpenOwnMirror(NO, &path, NULL);
     if (root < 0) return NO;
     BOOL valid = NO;
     do {
@@ -733,11 +775,15 @@ BOOL ICExpandedReadMirror(NSDictionary **allSettings, NSDictionary **asset, NSSt
         if (!matches) break;
         after = last;
         if (!ICBFreshManifest(after)) break;
+        /* Missing is bootstrap-compatible; present-but-malformed is not. */
+        id rawAck = after[@"requestID"];
+        NSString *ack = rawAck ? ICBUUID(rawAck) : nil;
+        if (rawAck && !ack) break;
         if (allSettings) *allSettings = all;
         if (asset) *asset = chosen;
         if (revision) *revision = after[@"revision"];
         if (publishedAt) *publishedAt = [after[@"publishedAt"] doubleValue];
-        if (acknowledgedRequestID) *acknowledgedRequestID = ICBUUID(after[@"requestID"]);
+        if (acknowledgedRequestID) *acknowledgedRequestID = ack;
         valid = YES;
     } while (0);
     close(root);

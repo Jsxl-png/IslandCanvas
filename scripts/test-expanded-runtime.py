@@ -101,11 +101,16 @@ class Audio:
 
 
 class Lease:
-    """Independent token/generation scheduler; changed is only a read hint."""
+    """Independent reader/generation model, NOT bridge or filesystem execution.
+
+    valid represents the complete reader verdict (including freshness checks).
+    A changed notification is only a read hint; request delivery is never an ack.
+    """
     def __init__(self):
         self.token = self.data = None
         self.serial = self.gen = self.loads = self.polls = 0
         self.awaiting, self.busy, self.stamp = True, False, 0
+        self.ack_required, self.read_state = False, 'not-read'
         self.last, self.sent = -math.inf, []
 
     def request(self, now, renew=False):
@@ -118,6 +123,11 @@ class Lease:
         self.last = now
         self.sent.append(self.token)
 
+    def settings(self, now):
+        # This process-lifetime latch is set BEFORE requesting a new generation.
+        self.ack_required = True
+        self.request(now, True)
+
     def read(self):
         self.gen += 1
         if self.busy: return None
@@ -126,16 +136,22 @@ class Lease:
 
     def finish(self, gen, ack, stamp=1000, data=('r','s','a'), valid=True):
         self.busy = False
+        # Old reads cannot change diagnostics, publish data or release a barrier.
         if gen != self.gen: return self.read()
-        if not valid or self.token is None or ack != self.token:
-            self.stamp = 0
+        if (not valid or self.token is None or
+                (ack != self.token if ack is not None else self.ack_required)):
+            self.read_state = ('read-invalid' if not valid else
+                               'ack-mismatch' if ack is not None else 'ack-missing')
+        else:
+            self.read_state = 'bootstrap' if ack is None else 'acknowledged'
+            waiting, self.awaiting = self.awaiting, False
+            changed, self.stamp = data != self.data, stamp
+            if changed:
+                self.loads += 1
+                self.data = data
+            if waiting or changed: self.polls += 1
             return None
-        waiting, self.awaiting = self.awaiting, False
-        changed, self.stamp = data != self.data, stamp
-        if changed:
-            self.loads += 1
-            self.data = data
-        if waiting or changed: self.polls += 1
+        self.stamp = 0
         return None
 
     def fresh(self, now=1000):
@@ -352,7 +368,8 @@ layer.hidden = hidden
     def test_token_ack_order_heartbeat_and_events(self):
         request, read, start = map(fn,('RequestStore','ReadStore','Start'))
         self.order(request,'++ICXReadGeneration','NSUUID.UUID.UUIDString','ICXAwaitingBridge = YES',
-                   'ICXInvalidate()','ICXPublishedAt = 0','ICXRefresh()','ICExpandedRequestMirror(request)')
+                   'ICXInvalidate()','ICXPublishedAt = 0','ICXRefresh()',
+                   'ICExpandedRequestMirrorWithStatus(request, &status)')
         self.need(request,'''renew || !ICXRequestedID
 !renew && now-ICXLastBridgeRequest < 2
 NSString *request = ICXRequestedID
@@ -377,16 +394,92 @@ if (changed) ICXScan()''')
 if (ICXAwaitingBridge) ICXRequestStore(NO)
 ICXReadStore(); ICXPoll(NO)''')
 
+    def test_bootstrap_nil_ack_and_permanent_settings_barrier(self):
+        request, read, start = map(fn,('RequestStore','ReadStore','Start'))
+        self.assertRegex(R,r'static BOOL ICXBridgeAckRequired(?:\s*=\s*NO)?\s*[,;]')
+        settings = block(start,'notify_register_dispatch(ICSettingsNotification')
+        self.order(settings,'ICXBridgeAckRequired = YES','ICXRequestStore(YES)')
+        self.assertIn('ICXRequestStore(YES); ICXReadStore()',start.replace(settings,''))
+        self.assertNotIn('ICXBridgeAckRequired',request)
+        # Static zero initialization (or explicit NO) only; a successful ack must
+        # NEVER clear this process-lifetime settings barrier.
+        assignments = re.findall(r'\bICXBridgeAckRequired\s*=(?!=)\s*(\w+)',R)
+        self.assertIn(assignments,(['YES'],['NO','YES']))
+        guard = '''if (!valid || !ICXRequestedID ||
+            (acknowledged ? ![acknowledged isEqualToString:ICXRequestedID] : ICXBridgeAckRequired))'''
+        self.assertIn(re.sub(r'\s+','',guard),re.sub(r'\s+','',read))
+        self.order(read,'generation != ICXReadGeneration','!valid || !ICXRequestedID',
+                   'ICXBridgeReadState =','ICXAwaitingBridge = NO','ICXPublishedAt = valid ? stamp : 0')
+        reject = block(read,'if (!valid || !ICXRequestedID')
+        self.need(reject,'ICXPublishedAt = 0\nICXRefresh(); return;')
+        self.assertNotIn('ICXAwaitingBridge = NO',reject)
+
+    def test_bridge_read_state_diagnostics_follow_validation(self):
+        read = fn('ReadStore')
+        self.assertIn('ICXBridgeReadState = @"not-read"',R)
+        self.need(read,'@"read-invalid"\n@"ack-missing"\n@"ack-mismatch"\n@"bootstrap"\n@"acknowledged"')
+        self.assertRegex(read,r'ICXBridgeReadState\s*=\s*!valid\s*\?\s*@"read-invalid"')
+        self.assertRegex(read,r'acknowledged\s*\?\s*@"ack-mismatch"\s*:\s*@"ack-missing"')
+        self.order(read,'generation != ICXReadGeneration','ICXBridgeReadState =',
+                   'ICXBridgeReadState = acknowledged ? @"acknowledged" : @"bootstrap"',
+                   'ICXAwaitingBridge = NO')
+
+    def test_request_status_background_main_current_id_only(self):
+        request = fn('RequestStore')
+        worker = block(request,'dispatch_async(ICXStoreQueue')
+        main = block(worker,'dispatch_async(dispatch_get_main_queue()')
+        self.need(worker[:worker.index(main)],'''NSDictionary *status = nil
+ICExpandedRequestMirrorWithStatus(request, &status)''')
+        self.assertNotIn('ICExpandedRequestMirror(request)',request)
+        self.order(worker,'ICExpandedRequestMirrorWithStatus(request, &status)',
+                   'dispatch_async(dispatch_get_main_queue()')
+        self.order(main,'if (![request isEqualToString:ICXRequestedID]) return;',
+                   'ICXRequestStage =','ICXRequestPersisted =','ICXRequestNotified =','ICXWriteStatus()')
+        self.assertCountEqual(re.findall(r'status\[@"([^"]+)"\]',main),
+                              ['requestStage','requestPersisted','requestNotified'])
+        self.need(main,'''ICXRequestPersisted = [status[@"requestPersisted"] boolValue]
+ICXRequestNotified = [status[@"requestNotified"] boolValue]''')
+        self.assertNotRegex(worker[:worker.index(main)],
+                            r'ICXRequest(?:Stage|Persisted|Notified)\s*=')
+        # Sending/persisting a request is not a reader or publisher ack. Do not
+        # copy the status dictionary or accept arbitrary paths/errors/IDs.
+        self.assertNotRegex(main,r'addEntriesFromDictionary|mutableCopy|'
+                                 r'ICX(?:AwaitingBridge|PublishedAt|BridgeAckRequired)\s*=')
+
+    def test_runtime_diagnostics_schema2_sanitized_fields_only(self):
+        write = fn('WriteStatus')
+        status = block(write,'NSDictionary *status = @')
+        keys = re.findall(r'@"([^"]+)"\s*:',status)
+        self.assertCountEqual(keys,'''version diagnosticSchema reason enabled assetSelected
+            playbackAllowed locked hostCount ready hidden outputVisible bridgeFresh
+            targetClass containerBounds rootHook waveHook bridgeAwaitingAck bridgeAckRequired
+            bridgeReadState requestStage requestPersisted requestNotified'''.split())
+        self.assertRegex(status,r'@"diagnosticSchema"\s*:\s*@2\b')
+        for key,value in [('bridgeAwaitingAck','@(ICXAwaitingBridge)'),
+                          ('bridgeAckRequired','@(ICXBridgeAckRequired)'),
+                          ('bridgeReadState','ICXBridgeReadState'),
+                          ('requestStage','ICXRequestStage'),
+                          ('requestPersisted','@(ICXRequestPersisted)'),
+                          ('requestNotified','@(ICXRequestNotified)')]:
+            with self.subTest(field=key):
+                self.assertRegex(status,re.escape('@"'+key+'"')+r'\s*:\s*'+re.escape(value))
+        self.assertNotRegex(status,r'\bICX(?:RequestedID|Revision|Info)\b|NSUUID|'
+                                   r'@"(?:path|requestID|errno|error|configuration|asset)"')
+        self.assertEqual(re.findall(r'record\[@"([^"]+)"\]\s*=',write),['timestamp'])
+        self.order(write,'[status mutableCopy]','record[@"timestamp"]',
+                   'dispatch_async(ICXStoreQueue','dataWithPropertyList:record',
+                   'data.length <= 16384','options:NSDataWritingAtomic')
+
 
 class Compact(unittest.TestCase):
-    # Local git-show 98750fbf3b10a9e06fa0129f91e6c9a6ce837030, SHA-256.
+    # Compact beta.8 baseline (743a276), SHA-256; allow only beta.8 -> beta.9.
     # Hardcoded hashes enforce depth-1 checkout too; never skip or invoke git.
     def test_tweak_only_diagnostic_version(self):
         b = (ROOT/'src/Tweak.m').read_bytes()
-        old,new = b'@"version":@"0.1.0-beta.7"',b'@"version":@"0.1.0-beta.8"'
+        old,new = b'@"version":@"0.1.0-beta.8"',b'@"version":@"0.1.0-beta.9"'
         self.assertEqual(b.count(old)+b.count(new),1)
         self.assertEqual(hashlib.sha256(b.replace(new,old)).hexdigest(),
-                         'd3cc49a14bfcaf59b4ddb282dae817c58b7187a0ba825a2b4a50593f1e87e0ff')
+                         '4f3ed87dc49ccc1fd08cc71751affb619c28d566b668237ba4fa5d9dde495d36')
 
     def test_shared_media_tail(self):
         b = (ROOT/'Shared/ICShared.m').read_bytes()
@@ -491,6 +584,100 @@ class AudioModel(unittest.TestCase):
 
 
 class LeaseModel(unittest.TestCase):
+    def test_bootstrap_valid_fresh_missing_ack(self):
+        b = Lease()
+        self.assertFalse(b.ack_required); self.assertEqual(b.read_state,'not-read')
+        b.request(0,True); self.assertTrue(b.awaiting)
+        b.finish(b.read(),None)
+        self.assertEqual(b.read_state,'bootstrap'); self.assertTrue(b.fresh())
+        self.assertFalse(b.awaiting); self.assertFalse(b.ack_required)
+        self.assertEqual((b.loads,b.polls),(1,1))
+        # Ordinary startup requests/retries do not set the settings-event latch.
+        b.request(1,True); b.finish(b.read(),None,stamp=1001)
+        self.assertTrue(b.fresh(1001)); self.assertFalse(b.ack_required)
+        self.assertEqual((b.loads,b.polls),(1,2))
+        b.ack(stamp=1002)
+        self.assertEqual(b.read_state,'acknowledged'); self.assertTrue(b.fresh(1002))
+
+    def test_startup_present_wrong_ack_never_bootstraps(self):
+        for ack in ('','other-request'):
+            with self.subTest(ack=ack):
+                b = Lease(); b.request(0,True); b.finish(b.read(),ack)
+                self.assertEqual(b.read_state,'ack-mismatch')
+                self.assertTrue(b.awaiting); self.assertFalse(b.fresh())
+                self.assertEqual((b.stamp,b.loads,b.polls),(0,0,0))
+                self.assertIsNone(b.data); self.assertFalse(b.ack_required)
+                b.finish(b.read(),None)
+                self.assertEqual(b.read_state,'bootstrap'); self.assertTrue(b.fresh())
+
+    def test_settings_missing_wrong_ack_cannot_release_barrier(self):
+        b = Lease(); b.request(0,True); b.finish(b.read(),None); old = b.token
+        b.settings(1); token = b.token
+        self.assertNotEqual(token,old); self.assertTrue(b.ack_required)
+        # Even successful delivery/retries and fresh, same-revision data do not
+        # acknowledge a settings event. The read result must name this request.
+        b.request(3); self.assertEqual(b.sent[-2:],[token,token])
+        for ack,state in ((None,'ack-missing'),(old,'ack-mismatch'),
+                          ('other-request','ack-mismatch')):
+            with self.subTest(ack=ack):
+                b.finish(b.read(),ack,stamp=1001)
+                self.assertEqual(b.read_state,state); self.assertTrue(b.ack_required)
+                self.assertTrue(b.awaiting); self.assertFalse(b.fresh(1001))
+                self.assertEqual((b.stamp,b.loads,b.polls),(0,1,1))
+        b.ack(stamp=1001)
+        self.assertEqual(b.read_state,'acknowledged'); self.assertTrue(b.fresh(1001))
+        self.assertFalse(b.awaiting); self.assertTrue(b.ack_required)
+        self.assertEqual((b.loads,b.polls),(1,2))
+
+    def test_ack_success_does_not_reopen_later_missing_ack(self):
+        b = Lease(); b.request(0,True); b.settings(1); b.ack()
+        for renew in (False,True):
+            with self.subTest(renew=renew):
+                if renew: b.request(3,True)
+                b.finish(b.read(),None,stamp=1001)
+                self.assertEqual(b.read_state,'ack-missing'); self.assertTrue(b.ack_required)
+                self.assertEqual(b.stamp,0); self.assertFalse(b.fresh(1001))
+                self.assertEqual(b.awaiting,renew); self.assertEqual(b.loads,1)
+                b.ack(stamp=1002)
+                self.assertEqual(b.read_state,'acknowledged'); self.assertTrue(b.fresh(1002))
+                self.assertTrue(b.ack_required)
+
+    def test_old_generation_cannot_accept_or_rewrite_diagnostics(self):
+        for settings in (False,True):
+            for valid in (False,True):
+                for kind in ('missing','current','wrong'):
+                    with self.subTest(settings=settings,valid=valid,ack=kind):
+                        b = Lease(); b.request(0,True); old = b.read()
+                        if settings: b.settings(1)
+                        else: b.request(1,True)
+                        ack = {'missing':None,'current':b.token,'wrong':'old-request'}[kind]
+                        newer = b.finish(old,ack,valid=valid,data=('stale','s','a'))
+                        self.assertIsNotNone(newer); self.assertTrue(b.busy)
+                        self.assertTrue(b.awaiting); self.assertFalse(b.fresh())
+                        self.assertEqual(b.read_state,'not-read')
+                        self.assertEqual((b.stamp,b.loads,b.polls),(0,0,0))
+                        self.assertIsNone(b.data); self.assertEqual(b.ack_required,settings)
+                        b.finish(newer,b.token)
+                        self.assertTrue(b.fresh()); self.assertFalse(b.busy)
+                        self.assertEqual(b.read_state,'acknowledged')
+
+    def test_invalid_reader_never_accepts_bootstrap_or_matching_ack(self):
+        for settings in (False,True):
+            for kind in ('missing','current'):
+                with self.subTest(settings=settings,ack=kind):
+                    b = Lease(); b.request(0,True)
+                    if settings: b.settings(1)
+                    ack = b.token if kind == 'current' else None
+                    # Includes any rejected reader freshness/config/asset checks.
+                    b.finish(b.read(),ack,valid=False)
+                    self.assertEqual(b.read_state,'read-invalid')
+                    self.assertTrue(b.awaiting); self.assertFalse(b.fresh())
+                    self.assertEqual((b.stamp,b.loads,b.polls),(0,0,0))
+                    self.assertIsNone(b.data); self.assertEqual(b.ack_required,settings)
+        b = Lease(); b.finish(b.read(),None)
+        self.assertEqual(b.read_state,'ack-missing')
+        self.assertTrue(b.awaiting); self.assertFalse(b.fresh()); self.assertIsNone(b.data)
+
     def test_delayed_changed_not_ack(self):
         b = Lease(); b.request(0,True); old = b.token; b.ack(); b.request(.1,True)
         self.assertFalse(b.fresh()); read = b.read(); self.assertTrue(b.awaiting)

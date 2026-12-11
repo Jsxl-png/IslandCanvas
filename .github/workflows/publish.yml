@@ -22,10 +22,27 @@ jobs:
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           gh api "repos/$REPOSITORY/actions/runs/$RUN_ID" > /tmp/build.json
+          test "$(jq -r .status /tmp/build.json)" = completed
           test "$(jq -r .conclusion /tmp/build.json)" = success
           test "$(jq -r .path /tmp/build.json)" = .github/workflows/build.yml
+          test "$(jq -r .head_repository.full_name /tmp/build.json)" = "$REPOSITORY"
           test "$(jq -r .head_sha /tmp/build.json)" = "$GITHUB_SHA"
+          case "$(jq -r .event /tmp/build.json)" in
+            push|workflow_dispatch) ;;
+            *) printf 'Refusing non-exact PR/other build event\n' >&2; exit 1 ;;
+          esac
           printf 'BUILD_SHA=%s\n' "$(jq -r .head_sha /tmp/build.json)" >> "$GITHUB_ENV"
+      - name: Check out exact verified source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify clean source identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BUILD_SHA"
+          test -z "$(git status --porcelain)"
       - name: Download verified packages
         uses: actions/download-artifact@v4
         with:
@@ -41,15 +58,34 @@ jobs:
           for scheme in rootless roothide; do
             mapfile -t packages < <(find "dist/IslandCanvas-$scheme" -type f -name '*.deb')
             test "${#packages[@]}" -eq 1
-            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.8-$scheme.deb"
+            python3 scripts/check-package.py "$scheme" "${packages[0]}"
+            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.9-$scheme.deb"
             dpkg-deb --info "${packages[0]}"
           done
-          (cd release && sha256sum *.deb > SHA256SUMS.txt)
+          python3 scripts/source-archive.py release/IslandCanvas-0.1.0-beta.9-source.zip
+          printf 'Repository: %s\nBuild commit: %s\nBuild run: https://github.com/%s/actions/runs/%s\n' \
+            "$REPOSITORY" "$BUILD_SHA" "$REPOSITORY" "$RUN_ID" > release/BUILD-SOURCE.txt
+          (cd release && sha256sum *.deb *.zip BUILD-SOURCE.txt > SHA256SUMS.txt)
       - name: Publish device-untested prerelease
         shell: bash
         run: |
           set -euo pipefail
-          gh release create v0.1.0-beta.8 release/* --repo "$REPOSITORY" \
+          cat > /tmp/beta9-notes.md <<EOF
+          Device-untested beta 9 prerelease: expanded startup bootstrap and sanitized diagnostics, not a fully verified fix.
+
+          Beta 8 device evidence shows expanded enabled in the source and the GIF present. A valid, coherent mirrored manifest lacked requestID, and the mirror directory lacked bridge-request.plist; the runtime's strict ack gate rejected it. The earlier user-misconfiguration diagnosis is withdrawn. The evidence does not establish why the request file was missing and is not a blanket iOS 16.3 no-ack claim.
+
+          Beta 9 permits a missing ack ONLY during this process's startup phase before any settings event, after valid reader, generation and six-second lease checks. A settings event permanently latches strict current-request ack gating for the process; present mismatched acks always reject. Schema 2 diagnostics add sanitized bridgeReadState/requestStage, requestPersisted/requestNotified booleans and ack-latch status without paths, UUIDs or song metadata. Persistence/notification success is not a publisher ack or a waveform-success signal.
+
+          Missing-file root cause, persistent writer failures, private waveform/getter success, six-player compatibility and beta 9 device runtime remain unverified. Asset identity is id/filename/size, NOT a byte-content hash guarantee; equal-size replacement is deferred. Other matching, privacy, source validation, lease and compact beta 6 behavior are unchanged; compact diagnostic version only. Existing bounded 0.75-second unknown-media continuity remains, not a zero-video-overlap guarantee. Expanded stays independent and off by default; 29pt Settings icons and original 512px store art are unchanged.
+
+          Built from $BUILD_SHA in successful build run $RUN_ID. Packages and the source ZIP are bound to that exact commit; SOURCE-MANIFEST.json records source-file hashes, BUILD-SOURCE.txt records provenance, and SHA256SUMS.txt covers the attached packages, source ZIP and provenance. Source archive hashes do not imply media byte hashing. Rootless and RootHide only; install only the package matching your bootstrap. Static build/package checks are not device runtime verification.
+
+          Full beta 9 scope and evidence: https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA9-BOOTSTRAP.md
+          EOF
+          git ls-remote --tags origin refs/tags/v0.1.0-beta.9 > /tmp/beta9-existing-tag.txt
+          test ! -s /tmp/beta9-existing-tag.txt
+          gh release create v0.1.0-beta.9 release/* --repo "$REPOSITORY" \
             --target "$BUILD_SHA" --prerelease \
-            --title '鹏的灵动岛跳舞 0.1.0 beta 8 — Pgg · Expanded waveform bridge fix' \
-            --notes "Adds an independently configured expanded music-island experiment, off by default, with separate selection, speed, size, offsets, opacity, fit and image rotation. Compact beta 6 runtime behavior is unchanged (diagnostic version only); original compact settings and selection remain independent. Preferences icons are now 29pt with 1x/2x/3x assets; the unchanged original 512px store art is retained. Expanded output runs only in MediaRemoteUI with exact typed music activity/waveform accessors, verified expanded/on-screen semantics, fresh audio and ready media; unavailable selectors, unsafe geometry or bridge failure leave native content untouched. The private iOS 16.3 semantic getters and live waveform branch have NOT been confirmed on a device, and neither sandbox/IPC loading nor six-player compatibility is certified. Expanded settings/media are mirrored to a fixed private cache using bounded copies, request/ack UUIDs and a six-second lease. Metadata revalidation retains the bounded 0.75-second unknown-media window; no zero-video-overlap claim. Built from $BUILD_SHA in run $RUN_ID. Rootless and RootHide only; choose the package matching your bootstrap. Device-untested prerelease, not a verified fix for beta 6 flicker or universal expanded support."
+            --title '鹏的灵动岛跳舞 0.1.0-beta.9 — Pgg · Expanded startup bootstrap' \
+            --notes-file /tmp/beta9-notes.md

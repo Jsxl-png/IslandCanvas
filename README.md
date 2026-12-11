@@ -4,17 +4,20 @@
 
 使用独立编写的 Objective-C 运行时和设置面板，让紧凑音乐岛右侧展示自选图片、GIF 或静音循环视频；素材库支持相册／文件导入、封面、预览、选用、重命名、删除。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
 
-**本分支：0.1.0 beta 8 展开波形修正版。展开态默认关闭，可单独选材、调整参数，不与收回小岛联动；修复展开桥错误要求紧凑态必须关闭的问题。设置入口图标为正常 29pt（1×/2×/3×），软件源高清头像不变。原紧凑小岛保持 beta 6 行为，仅诊断版本更新。尚未确认用户 iOS 16.3 的展开私有 getter／实际波形分支和镜像权限，不保证已支持或无闪现，也没有六播放器全兼容认证。**
+**本分支：0.1.0-beta.9 展开态启动 bootstrap 与诊断实验版。仅在本进程尚未收到设置事件、且镜像读取／代次／六秒租期校验均通过时，允许 manifest 缺少 ack；一旦收到设置事件，本进程始终要求当前请求的 ack。存在但不匹配的 ack 始终拒绝。未确认真机运行或波形替换成功，不是“完全修复”版。展开态仍默认关闭并独立选材，紧凑小岛维持 beta 6 行为（仅诊断版本更新）。**
+
+Beta 8 设备证据表明源配置已启用展开且 GIF 存在；有效一致的镜像 manifest 缺少 `requestID`，目录也缺少 `bridge-request.plist`，运行时因此被严格 ack 门槛拦截。**撤回此前“用户配置错误”的诊断**。这些证据不证明请求文件为何缺失，也不能概括为“iOS 16.3 都没有 ack”。Beta 9 增加 schema 2 脱敏桥读取／请求阶段、持久化／通知布尔值与 ack 锁存诊断；不保证修复持续写入失败、真实波形分支或六播放器兼容。素材身份仍为 id／filename／size，**不是媒体字节内容哈希保证**，等大小替换问题留待后续处理。详见本版说明。
 
 普通 Info 和携带明确正播放状态的通知，只有在已有有效音频样本时，才允许原有同一输出在重验期间延续：最多首次未验证事件后 **0.75 秒**，且不超过旧样本的七秒有效期；后续通知不会续期。这个取舍存在短暂未知媒体窗口，**不保证同播放器音频切视频时零误覆盖**。负／未知播放状态、播放器变化、锁屏、中断仍立即撤销。十秒暂停且脱离界面的原生 decoder 缓存只保留资源，不延长显示资格。
 
-- [Beta 7 独立展开设置、镜像与兼容边界](docs/BETA7-EXPANDED.md)
+- [Beta 9 启动 bootstrap、严格 ack 边界与证据更正](docs/BETA9-BOOTSTRAP.md)
+- [Beta 7 独立展开设置、镜像与兼容边界（历史；启动 ack 规则以 Beta 9 为准）](docs/BETA7-EXPANDED.md)
 - [Beta 6 连续性、缓存、品牌与验证边界（紧凑逻辑基线）](docs/BETA6-CONTINUITY.md)
 - [Beta 5 布局稳定性修复与验证边界（历史）](docs/BETA5-STABILITY.md)
 - [Beta 4 样本分析、实现范围与测试边界](docs/BETA4-ANALYSIS.md)
 - [已发布的 beta 5](https://github.com/Jsxl-png/IslandCanvas/releases/tag/v0.1.0-beta.5)
 - [历史 beta 1 构建与哈希校验记录](docs/BUILD-REPORT.md)
-- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta8-expanded-waveform-fix)
+- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta9-expanded-bootstrap)
 
 构建成功不等于全机型兼容，仍需按设备测试清单验收。
 
