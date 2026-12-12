@@ -348,8 +348,8 @@ int64_t readValue(const char *path, int useExternal, int mode) {
 
     def test_stat_ownership_links_size_and_nanosecond_snapshot(self):
         for lib in self.libraries:
-            for args, valid in (((1, 1, 501, 501, 1), 1), ((1, 1, 501, 501, 8*1024*1024), 1),
-                                ((1, 1, 501, 501, 8*1024*1024+1), 0), ((1, 1, 501, 501, 0), 0),
+            for args, valid in (((1, 1, 501, 501, 1), 1), ((1, 1, 501, 501, 30*1024*1024), 1),
+                                ((1, 1, 501, 501, 30*1024*1024+1), 0), ((1, 1, 501, 501, 0), 0),
                                 ((1, 1, 501, 501, -1), 0), ((0, 1, 501, 501, 1), 0),
                                 ((1, 2, 501, 501, 1), 0), ((1, 0, 501, 501, 1), 0),
                                 ((1, 1, 0, 501, 1), 0)):
@@ -371,7 +371,7 @@ int64_t readValue(const char *path, int useExternal, int mode) {
                     path.write_bytes(b'')
                     self.assertEqual(lib.readValue(os.fsencode(path), external, 0), -1)
                     with path.open('wb') as file:
-                        file.truncate(8 * 1024 * 1024 + 1)
+                        file.truncate(30 * 1024 * 1024 + 1)
                     self.assertEqual(lib.readValue(os.fsencode(path), external, 0), -1)
                     path.write_bytes(b'one link only')
                     hard = directory / 'hard'
@@ -389,8 +389,8 @@ int64_t readValue(const char *path, int useExternal, int mode) {
                     self.assertEqual(lib.readValue(os.fsencode(directory), external, 0), -1)
                     # Exactly the source-byte limit is accepted without overflow.
                     with path.open('wb') as file:
-                        file.truncate(8 * 1024 * 1024)
-                    self.assertEqual(lib.readValue(os.fsencode(path), external, 0), 8 * 1024 * 1024)
+                        file.truncate(30 * 1024 * 1024)
+                    self.assertEqual(lib.readValue(os.fsencode(path), external, 0), 30 * 1024 * 1024)
 
 
 def compile_objects(sdk, vendor):

@@ -53,6 +53,7 @@
 #import <stdlib.h>
 #import <string.h>
 #import "../Shared/ICShared.h"
+#import "../Shared/ICDeviceSupport.h"
 #import "ICMeasuredSignature.h"
 
 #if defined(__APPLE__) && TARGET_OS_IOS
@@ -1567,7 +1568,7 @@ static void ICWriteRuntimeStatus(NSString *reason, NSUInteger compactCount,
         @"metadataValidationExpired":@(ICMetadataDeadline > 0 && now >= ICMetadataDeadline)
     };
     NSDictionary *state = @{
-        @"version":@"0.1.0-beta.11", @"reason":reason, @"phase":@"post-settle-model",
+        @"version":@"0.1.0-beta.12", @"reason":reason, @"phase":@"post-settle-model",
         @"playback":playback, @"nativeMedia":nativeMedia,
         @"gateSamples":samples, @"diagnosticSchema":@4, @"nativeVisibility":visibility,
         @"enabled":@([ICSettings[@"enabled"] boolValue]),
@@ -1755,7 +1756,11 @@ static void ICReloadSettings(void) {
             if (![settings[@"selectedID"] isEqual:asset[@"id"]] || !ICAssetPath(asset)) asset = nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (generation != ICStoreGeneration) return;
-                ICSettings = settings ?: @{};
+                /* Native-only runtime projection; preserve the stored legacy
+                 * mode for rollback, but never activate a compatibility window. */
+                NSMutableDictionary *nativeSettings = [settings mutableCopy] ?: [NSMutableDictionary dictionary];
+                nativeSettings[@"mode"] = @1;
+                ICSettings = [nativeSettings copy];
                 ICAsset = asset;
                 if (![ICSettings[@"enabled"] boolValue]) ICInvalidatePlayback(@"disabled");
                 ICExpireNativeCache();
@@ -1842,12 +1847,11 @@ static void ICStart(void) {
 }
 __attribute__((constructor)) static void ICInitialize(void) {
     @autoreleasepool {
+        if (!ICStartupTargetSupported()) return;
         NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
         NSString *process = NSProcessInfo.processInfo.processName;
         if (![bundle isEqualToString:@"com.apple.springboard"] &&
             ![process isEqualToString:@"SpringBoard"]) return;
-        NSOperatingSystemVersion version = NSProcessInfo.processInfo.operatingSystemVersion;
-        if (version.majorVersion < 15 || version.majorVersion > 17) return;
         dispatch_async(dispatch_get_main_queue(), ^{ ICStart(); });
     }
 }

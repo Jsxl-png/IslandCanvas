@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>专辑独立样式</string>
 			<key>footerText</key>
-			<string>此页不改变当前小岛、展开态或录屏点参数。启用专辑与替换素材分别控制；默认均关闭。这里只提供设置，不声明 MediaRemoteUI 跨容器专辑渲染已实现。</string>
+			<string>仅限首页列出的 iOS 16.0–17.3.1 原生灵动岛 iPhone；无岛与 iPad 不支持。此页不改变紧凑态、展开态或录屏点参数。专辑开关与自选素材替换分别控制，另受独立装饰总开关约束；默认均关闭。仅匹配明确的原生专辑宿主，不代表已通过 MediaRemoteUI 跨容器渲染或真机视觉验收。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -52,7 +52,7 @@
 			<key>label</key>
 			<string>专辑素材</string>
 			<key>footerText</key>
-			<string>使用独立素材页选择 PNG / GIF（原始文件不超过 8 MiB），偏好仅保存素材 UUID。导入或选用不会自动开启装饰或替换。</string>
+			<string>使用独立素材页选择静态 PNG / GIF，单文件最多 30 MiB（31,457,280 字节；31457280 bytes），仍受帧数、尺寸与解码预算限制。不接受视频，历史视频不会加载。偏好仅保存素材 UUID；导入或选用不会自动开启装饰或替换。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

@@ -19,15 +19,21 @@
  */
 
 #import <UIKit/UIKit.h>
+#import "ICOwnCacheBootstrap.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString * const ICSettingsNotification;
 FOUNDATION_EXPORT NSString * const ICSettingsPath;
 
-/* MediaRemoteUI only: call once on the main queue before ANY shared-store
- * operation. Failure leaves the root unchanged; no caller-supplied path. */
+/* MediaRemoteUI only: call on the main queue before ANY shared-store operation.
+ * The expanded runtime applies bounded retries of the SAME checks before the
+ * first success; this shared API does not schedule or enforce a retry budget.
+ * Failure leaves the root unchanged; no caller-supplied path or creation. */
 FOUNDATION_EXPORT BOOL ICUseExpandedRemoteStore(void);
+/* Last actual initialization attempt only, not a heartbeat or authorization.
+ * Closed stage/error/flags, no raw paths, UUIDs or NSError descriptions. */
+FOUNDATION_EXPORT ICOwnCacheInitStatus ICExpandedOwnCacheInitializationStatus(void);
 /* Own-process capability, initialized ONLY by the gate above. Before success,
  * path is nil and open fails; neither API initializes or accepts a path.
  * The snapshot is readonly/canonical. Open revalidates no-follow fullpath,
@@ -54,7 +60,8 @@ FOUNDATION_EXPORT NSString * _Nullable ICAssetPath(NSDictionary *asset);
 FOUNDATION_EXPORT UIImage * _Nullable ICAssetThumbnail(NSDictionary *asset);
 /* Synchronous: call on a background queue. Only this entry point reads an
  * external file URL; the original URL is never saved. Input must be a regular,
- * non-symlink file, at most 100 MiB. No library item is overwritten on failure. */
+ * non-symlink file, at most 30 MiB (31,457,280 bytes). Only supported static
+ * images/GIF are accepted. No library item is overwritten on failure. */
 FOUNDATION_EXPORT NSDictionary * _Nullable ICImportAsset(NSURL *fileURL,
     NSString * _Nullable displayName, NSError * _Nullable * _Nullable error);
 FOUNDATION_EXPORT BOOL ICRenameAsset(NSString *assetID, NSString *name,
@@ -68,7 +75,7 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
  * Playback also pauses for hidden/detached views and inactive applications. */
 @interface ICMediaView : UIView
 @property(nonatomic) double speed; /* Clamped to .25 ... 4; default 1. */
-@property(nonatomic) BOOL rotatesImages; /* Ready images/GIFs only; default NO. Video is unchanged. */
+@property(nonatomic) BOOL rotatesImages; /* Ready images/GIFs only; default NO. */
 @property(nonatomic) double rotationDuration; /* Seconds/turn at speed 1; clamped 2 ... 30; default 8. */
 @property(nonatomic, getter=isActive) BOOL active;
 @property(nonatomic) NSInteger fitMode; /* 0 aspectFit, 1 aspectFill. */

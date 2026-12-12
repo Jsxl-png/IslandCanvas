@@ -48,16 +48,28 @@ class SourceContracts(unittest.TestCase):
         self.assertEqual(re.findall(r'ICRemoteStore\s*=\s*(YES|NO)', SOURCE), ['NO', 'YES'])
         setter = function('BOOL ICUseExpandedRemoteStore(')
         self.assertIn('ICRemoteStore = YES;', setter)
-        self.assertIn('com.jsxl.islandcanvas.expanded"] copy]', setter)
-        self.assertIn('ICCanonicalOwnCache(home.fileSystemRepresentation, cache.fileSystemRepresentation, canonical)', setter)
+        self.assertIn('[ownPath stringByAppendingPathComponent:@"com.jsxl.islandcanvas.expanded"]', setter)
+        self.assertIn('ICRoot = [rootPath copy];', setter)
+        self.assertIn('ICCanonicalOwnCache(homePath, cachePath, canonical)', setter)
         self.assertNotRegex(setter, r'\b(?:mkdir|flock|ICWithStore|getenv)\s*\(')
         for token in ('NSThread.isMainThread', 'processName', 'bundleIdentifier',
                       'NSHomeDirectory()', 'URLForDirectory:NSCachesDirectory',
-                      'create:NO error:NULL', 'url.isFileURL', 'ICOpenPinnedOwnCache(',
+                      'create:NO error:&foundationError', 'url.isFileURL', 'ICOpenRemoteRootPath(canonical, strlen(canonical))',
                       'ICOwnCacheFD >= 0', 'ICOwnCacheFD = fd', 'ICOwnCachePin = st'):
             self.assertIn(token, setter)
         self.assertLess(setter.index('NSThread.isMainThread'), setter.index('pthread_mutex_lock'))
         self.assertLess(setter.index('ICOwnCacheFD >= 0'), setter.index('NSHomeDirectory()'))
+
+    def test_structured_own_cache_status_is_zero_initialized_and_snapshotted(self):
+        setter = function('BOOL ICUseExpandedRemoteStore(')
+        self.assertIn('ICOwnCacheInitStatus status = {0};', setter)
+        for field in ('status.timestamp =', 'status.stage = gate;', 'status.attempts =',
+                      'ICOwnCacheLastInitialization = status;'):
+            self.assertIn(field, setter)
+        getter = function('ICOwnCacheInitStatus ICExpandedOwnCacheInitializationStatus(')
+        self.assertIn('ICOwnCacheInitStatus status = ICOwnCacheLastInitialization;', getter)
+        self.assertLess(getter.index('pthread_mutex_lock'), getter.index('ICOwnCacheLastInitialization'))
+        self.assertLess(getter.index('ICOwnCacheLastInitialization'), getter.index('pthread_mutex_unlock'))
 
     def test_remote_read_opens_existing_readonly_lock_and_serializes(self):
         self.assertIn('root = ICOpenRemoteRoot(&failure);', REMOTE)
@@ -275,6 +287,9 @@ unsigned long long read_ino(void) { return root_ino; }
 int canonical_cache(const char *home, const char *cache, char *result) {
     return ICCanonicalOwnCache(home, cache, result);
 }
+int home_application_shape(const char *home) {
+    return ICOwnHomeApplicationShape(home);
+}
 static int own_pin_fd = -1;
 static struct stat own_pin;
 int pin_cache(const char *path) {
@@ -300,6 +315,7 @@ def native_source():
     production_root = function('static int ICOpenRemoteRoot(').replace('ICOpenRemoteRoot(', 'ICProductionRemoteRoot(').replace('@"', '"')
     cache_adapter = 'static int ICOpenExpandedOwnCache(void);\n'
     return (C_ADAPTER + '\n' + function('static int ICOpenRemoteRootPath(') + '\n' +
+            function('static BOOL ICOwnHomeApplicationShape(') + '\n' +
             function('static BOOL ICCanonicalOwnCache(') + '\n' +
             function('static int ICOpenPinnedOwnCache(') + '\n' +
             cache_adapter + production_root + '\n' +
@@ -340,6 +356,8 @@ class NativeFilesystemContracts(unittest.TestCase):
             lib.metric.argtypes = [ctypes.c_int]
             lib.set_unsupported.argtypes = [ctypes.c_int]
             lib.canonical_cache.argtypes = [ctypes.c_char_p] * 3
+            lib.home_application_shape.argtypes = [ctypes.c_char_p]
+            lib.home_application_shape.restype = ctypes.c_int
             lib.pin_cache.argtypes = lib.check_cache.argtypes = [ctypes.c_char_p]
             lib.unpin_cache.argtypes = []
             lib.opened_path.restype = lib.read_marker.restype = ctypes.c_char_p
@@ -402,6 +420,18 @@ class NativeFilesystemContracts(unittest.TestCase):
 
     def test_production_home_cache_relationship_and_only_system_alias(self):
         home = b'/var/mobile/Containers/Data/Application/12345678-1234-ABCD-abcd-123456789012'
+        shape = self.native.home_application_shape
+        shape.argtypes = [ctypes.c_char_p]
+        shape.restype = ctypes.c_int
+        for valid in (home, b'/private' + home,
+                      b'/var/mobile/Containers/Data/Application/abcdefab-cdef-abcd-efab-cdefabcdefab'):
+            self.assertEqual(shape(valid), 1)
+        for invalid in (None, b'', home + b'/',
+                        home.rsplit(b'/', 1)[0] + b'/not-a-uuid',
+                        home.replace(b'Application/', b'AppGroup/'),
+                        b'/private/private' + home):
+            with self.subTest(home=invalid):
+                self.assertEqual(shape(invalid), 0)
         for h in (home, b'/private' + home):
             for c in (home + b'/Library/Caches', b'/private' + home + b'/Library/Caches'):
                 with self.subTest(home=h, cache=c):

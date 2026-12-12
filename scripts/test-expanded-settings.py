@@ -4,6 +4,12 @@
 No device, SDK, filesystem-store simulation or third-party modules are used.
 The model specifies settings/selection transactions with an asset-validity oracle;
 actual ObjC locking, plist I/O, media decoding and on-device behavior are untested.
+Unchanged Shared regions retain exact hashes from 62efd8e (including the older
+beta6 helper/transaction hashes below). Beta12's own-cache diagnostics/retry and
+30 MiB image/GIF-only changes use focused safety contracts, NOT refreshed hashes
+of changed code or an ignored media tail. Also run test-own-cache-bootstrap.py
+and test-media-image-only.py for their production-C -O0/-O2 and source contracts;
+this standalone test does not execute those companion suites implicitly.
 Run with python3 [-O] scripts/test-expanded-settings.py. unittest assertions work
 in both modes; ordinary Python assert statements are intentionally not used.
 """
@@ -18,7 +24,8 @@ import uuid
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HEADER = (ROOT / 'Shared/ICShared.h').read_text(encoding='utf-8')
 SOURCE = (ROOT / 'Shared/ICShared.m').read_text(encoding='utf-8')
-BASELINE = '98750fbf3b10a9e06fa0129f91e6c9a6ce837030'
+# Frozen pre-beta12 commit; runtime tests never read Git or bless working-tree hashes.
+BASELINE = '62efd8efccae30f8b9cb81a444bd80b7598acc79'
 A = '12345678-1234-4ABC-8DEF-1234567890AB'
 B = 'ABCDEF12-3456-4789-ABCD-0123456789AB'
 MISSING = 'FFFFFFFF-FFFF-4FFF-8FFF-FFFFFFFFFFFF'
@@ -70,6 +77,135 @@ def block(source, signature):
 
 def sha(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def uncomment(text):
+    # Preserve literals; public documentation is not part of its signature.
+    return re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
+                  lambda m: ' ' if m.group().startswith(('/*', '//')) else m.group(), text, flags=re.S)
+
+
+def definition(source, start):
+    """Balanced definition, including one-line methods, strings and blocks."""
+    opening = source.index('{', start)
+    tokens = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[{}]', re.S)
+    depth = 0
+    for match in tokens.finditer(source, opening):
+        if match.group() == '{':
+            depth += 1
+        elif match.group() == '}':
+            depth -= 1
+            if not depth:
+                return source[start:match.end()]
+    raise ValueError('Unclosed production definition')
+
+
+def source_units(source):
+    """Inventory functions/classes/methods; extra or duplicate code cannot hide."""
+    found = {}
+
+    def add(name, body):
+        if name in found:
+            raise ValueError('Duplicate production definition: ' + name)
+        found[name] = body
+
+    for match in re.finditer(r'(?m)^(?:static )?[A-Za-z_][\w<>, *]*\b(IC\w+)\s*\(', source):
+        add(match.group(1), definition(source, match.start()))
+    for match in re.finditer(r'(?ms)^@(interface|implementation) (IC\w+)[^\n]*\n.*?^@end', source):
+        kind, name = match.group(1, 2)
+        if kind == 'interface' or name != 'ICMediaView':
+            add('@' + kind + ' ' + name, match.group())
+        else:
+            for method in re.finditer(r'(?m)^[-+] \([^)]+\)([A-Za-z_]\w*)', match.group()):
+                body = definition(match.group(), method.start())
+                signature = body.split('{', 1)[0]
+                selector = ''.join(n + ':' for n in re.findall(r'([A-Za-z_]\w*)\s*:', signature)) or method.group(1)
+                add('ICMediaView.' + selector, body)
+    return found
+
+
+# Only byte-identical units from `git show 62efd8e:Shared/ICShared.m` are hashed.
+# Changed/added units are enumerated separately, never re-hashed.
+UNCHANGED_HASHES = {
+    'ICFail': 'bbea5c902c07ab1df686cb3202ccf2641fba8139a398e5af0b5be3be0aa9f5e2',
+    'ICPosixFail': '502934aa768c4eba7e61f779f8ec636bbd47499bc18779c9d48edc0c5f98e472',
+    'ICUUID': '53fbf910f0af9bedaef04c73a2de0b86f4ed09450975caa19e86e9b37fbf25a0',
+    'ICName': 'cc327278a3f81a1481515cd45de6cabf916cd46d193cebd5e8f25836435b8eb2',
+    'ICNumber': '515322f802485a26757a57b935780952ce167b627a6a3f351c2d889b69b74ebe',
+    'ICBoolean': '71586a2316cd177efcf95dc1b7fce3aeb41dd3abd1053e71ea5fb5644e395954',
+    'ICDefaults': '199d2cbe21ac780f5310be0a8ebbde5db75d309e38c47deac71c29707a8b0eb4',
+    'ICNormalizeSettings': '71acf2dfdee7a5610e088bbe24475479f9897dd7b7dae890f070b996676325c1',
+    'ICExpandedDisplaySettings': 'db41a88e4ad850e0e2115f6368fc37fc4c551890f7bb630b1ce2611518102960',
+    'ICOpenRemoteRootPath': '3a60ac8beb71f15a705fdae188acdeadfe41e1b74c8bb18f444e102c21cf383f',
+    'ICOpenPinnedOwnCache': '69f31f15a3a1db70f7e07f333b5477907d8542dfb42d768b6816210c8a0d0d50',
+    'ICExpandedOwnCachePath': '12ed62ddc8d62d9dd7ee59d3fbeaa5e6ba126aa1d0a088befed8318c0d65a39c',
+    'ICOpenExpandedOwnCache': 'c1d6569af01686cdc2cee02caa077a0d5fc79ab3762d41ee72b05b37fc9e9862',
+    'ICOpenRemoteRoot': 'e45ee4ed4bfb4eaaffe8f59063c1a1dacf1332fb32cddd700fbf188f39182249',
+    'ICWithStore': '074dc927d62ac36697196e36a38ae3191422cff67f82a0df03134e7f5467b7b6',
+    'ICOpenLibrary': '04e9b004c34b07f973daf93dcb6c99550de8aec38e8b1d7c35a7c4e8056db07a',
+    'ICFileStat': '0feb3c37f753e6c13bda6fa2e7600f8e0c2b60033aad72f6144f5dd3783b839f',
+    'ICDataAt': 'f5daa807093702b2b2997357018293af1297971f766c4ca7d5e7bd80ba0f3835',
+    'ICWriteAll': '03c3fdbb3a01f0f7112febf0b854047bc539cee7e11ebb695d2e44c2da7b4b6d',
+    'ICAtomicData': '36454f10f0913970f2adba7c8e2e7acc86d1f9dea39e7d4c5f9d198287fd59fe',
+    'ICPlistAt': '6c2d509d6d75a9657c914a4138cf1b7b8e548e17f310a2b13f8db4a82579b68d',
+    'ICAtomicPlist': 'c296185079b2eddce97922fb1d9534f00d9ceb7eaaaf76475a0a34048e93a4d5',
+    'ICSettingsLocked': 'a9cf2d0104c8b34591c380c1aefe2e5a9b0f4bae38b19072acb92dcb4dc1423f',
+    'ICAssetLocked': 'dd823dd1aaba14323ac4ab1c0a65e7c45ae7df29712177614478d2c304143fc4',
+    'ICLibraryIDs': 'd064213b81bb20b6a66ad6fd2fdd0e19e916af20cda0339e04ea8f1977c939fc',
+    'ICRemoveDirectory': '83741dc25974abfa582517371896c1509598de98ddc8cb79d8f903395d8a5663',
+    'ICNotify': '158b2624d01851395112a168a33275cb8125e00bb87fe5546888da73ad9c565b',
+    'ICThumbnailCache': '5725c32e111723994f5d7377228bc50b9d49c53075b3f9370d343402c5549561',
+    'ICImageCost': '7e3f62d614daa6ea237876cd4deba6b2623fe095a393e89d2321221f80f4b6ab',
+    'ICRootDirectoryPath': '03e8b12822ee527c6b407ee917e98783bcea2b16b476a1ea15d433af32543bd9',
+    'ICRootDirectory': 'f318945f31660cb47146ee61c392cb7f9122df53a00c7fabf03bca6d1cd2cb94',
+    'ICReadSettings': 'b959f31d1d276e681fbcd99cd005ee2f8aea940a0cb27eee0dcf9e115fe883df',
+    'ICWriteSettings': 'a2f902bc745f86ae9fe078fe473bfec559e34c93e5bbf84192d36ce6737f9c36',
+    'ICReadLibrary': '40248edad78742a8a7d285ef5deeab95cd23511bdccfbd1ab8c41aaaf0437645',
+    'ICSelectedAsset': '740e91b032656b9f330d43d501e1b9b13cdfa6bb6f9fb84811c4511909039376',
+    'ICSelectedExpandedAsset': '6c3017eafd3e459f0762aa3e408177b3ebd591e812628bb3c6e1f36348153da7',
+    'ICAssetPath': 'cf7175ec9ea00fa7954e339e6586947e4febe0f8330211b1a9fd2bf4fe5f3970',
+    'ICDecodeThumbnail': 'd06f46665e1fd987a64e8ca4d78df69c595c62c1955cf9f69f98626d46f9db70',
+    'ICAssetThumbnail': '34f5c79387501cba35c3559f387b9be39a96b61d57fe9ace9f866b930f9c0efa',
+    'ICImageFilename': '7c407d0e5a169f3e7b05ac72100619b1414847c6306e3ed42d4fcb5583e29506',
+    'ICDimensions': '1fc94ac83f50689a5a60b33ed07e0ba44ea1980e9ee09a45c63259ed1e455b3f',
+    'ICFrameDurations': '332ea9a4a23852739ad9a912494b2735f80e21ce08e8e625de8f020be04c0f2f',
+    'ICRenameExclusive': '6bf1b065539b05a97c611bfe007730e7842976d29fe856d81587c80bd1c8739e',
+    'ICRenameAsset': '04d2ad0c7a2c66fcfd00704dee9e984f8de7e2166b6ba6cd85fab1d43dd7aa8f',
+    'ICDeleteAsset': '4f924efc47ca8ef1ae52f436bffab7d81b0328ddd6729fc84986f4e2f40e0206',
+    '@interface ICMediaTicket': '962a8c769927ddc0f9fbd724d1405ea33e9ed8ff2b73f7cfb6decb8189893349',
+    '@implementation ICMediaTicket': '8173648e9c38bf14850c0fe497956e7dfdcda694beff1daac7c8908872f75678',
+    '@interface ICGIFDecoder': '99aeb686365def0bd9528577b7cd3148e42db98293d18505dccc9b7a0629d01b',
+    '@implementation ICGIFDecoder': '200e85d5a522a45578851da8b8beb51f9be73f891ec7ff8fd65d6715b85c6edf',
+    '@interface ICDisplayProxy': 'd2749efd8a75462d5f27c4a9567b47c115d86811fc9ee3f6cfd996503f89f0ad',
+    '@implementation ICDisplayProxy': '4b7762c172b42407f6be07dcc95f63aa561e8fe4bc4e73f83804ad1316dcd797',
+    'ICMediaView.initWithFrame:': '03cf658edfea96dd9900bc00661fd2ffee68dce4a9500ba373b442faf44418e1',
+    'ICMediaView.initWithCoder:': 'f75a73e07888088d0f82b289be41ce638018d8a6bb29d0154295f9da8dc65dbf',
+    'ICMediaView.configureMediaView': '0488ae5a8e3caf7be88b40f93e30c2ffacd08fd056197f8421e154dba7f5846b',
+    'ICMediaView.applicationBecameActive': 'a804f9acbe4660fa3ac5c33f0922892e9981dca2ab1f482887abe8cf26ea7943',
+    'ICMediaView.applicationBecameInactive': 'ffede49f8d78c83bef8ad3a4f290e0c1d8cd1545f534894b37240ee4b3e0a7fd',
+    'ICMediaView.setSpeed:': 'f3158cbc242f4bdf8303d42a3b13e1243521e9d91b2f90e155b543e1b85634fc',
+    'ICMediaView.setRotatesImages:': '66e8beda2776d90b00e07235f5194fcdb6d1bca20255e0375e75aae361424e5c',
+    'ICMediaView.setRotationDuration:': 'f41b6d09c64089c47a94ccb10e49b831c2653d88b86f702f2c2f3c0930e9e73c',
+    'ICMediaView.setActive:': '273b65f869f9b4f5896e22d0e03d03f4556dca9399794d5eaa10800ce2af0d08',
+    'ICMediaView.notifyContentReadyChanged': 'acf805c72ad99d6ba27c2624a4d139b6296256efd13dce046fed22457151a099',
+    'ICMediaView.setHidden:': 'dd6b3aae1d2a256696f3f103077009036b0bd28fa6a8f3c174fda657c246e767',
+    'ICMediaView.setAlpha:': 'ade2073ba4f7036fb2049361dc3c5c5c3c0bf1bda4bb4626a747e0c45b6ad6ff',
+    'ICMediaView.didMoveToWindow': '762b4caa6b37466f0228d715d8cf1d9e745aa059a8767b59ac3af526a998f5e1',
+    'ICMediaView.didMoveToSuperview': '0ed0106621d3c411005b0500d4b114e7fc12dc474c2d07c74b046e585a6f65c5',
+    'ICMediaView.shouldPlay': '22edd11b9ba4dbffebd986da06cda9d9f8785756553e8cf649abbc68ce525181',
+    'ICMediaView.tick:': '17cdb30b4cb6a9d0f2c00631adbb07faa724ca1d6f739dddbfb768771fad15ae',
+}
+# Exact delta, not a free-form exemption for initializer/media regions.
+BETA12_CHANGED_UNITS = {
+    '@interface ICMediaView', 'ICCanonicalOwnCache', 'ICCopyInput',
+    'ICExpandedOwnCacheInitializationStatus', 'ICFileKind', 'ICImageAssetManifest',
+    'ICImageDescription', 'ICImageSignatureMatches', 'ICImportAsset',
+    'ICMediaBytesAllowed', 'ICMediaEncodedType', 'ICMediaView.dealloc',
+    'ICMediaView.layoutSubviews', 'ICMediaView.loadAsset:', 'ICMediaView.readyToPresent',
+    'ICMediaView.setContentVisible:', 'ICMediaView.setFitMode:',
+    'ICMediaView.updateImageRotation:', 'ICMediaView.updatePlayback',
+    'ICMetadataAt', 'ICOwnHomeApplicationShape', 'ICUseExpandedRemoteStore',
+}
 
 
 def defaults_entries():
@@ -229,36 +365,91 @@ class ExpandedSourceContracts(unittest.TestCase):
         self.assertEqual(sha(block(SOURCE, 'NSDictionary *ICSelectedAsset(')),
                          '740e91b032656b9f330d43d501e1b9b13cdfa6bb6f9fb84811c4511909039376')
 
-    def test_entire_media_tail_is_byte_identical(self):
-        self.assertEqual(sha(SOURCE[SOURCE.index('/* A cancellation ticket'):]),
-                         '2dd49d50d334d4bf4f44be5412298b025045c68741e20c64a0646de360f12bb7')
+    def test_media_is_image_only_but_keeps_cancellation_and_generation_barriers(self):
+        tail = SOURCE[SOURCE.index('/* A cancellation ticket'):]
+        self.assertIn('@property(atomic) BOOL cancelled;', tail)
+        self.assertNotRegex(uncomment(SOURCE),
+                            r'AVFoundation|\bAV\w+|ICVideo\w*|ICMaxVideoDuration|'
+                            r'\b(?:player|looper|videoLayer|observingVideoReady)\b|source\.mov')
+        load = source_units(SOURCE)['ICMediaView.loadAsset:']
+        steps = ['self.ticket.cancelled = YES;', '[self.decodeQueue cancelAllOperations]',
+                 'self.ticket = [ICMediaTicket new]', 'NSUInteger generation = ++self.generation;',
+                 'self.imageView.image = nil;', 'self.gif = nil;',
+                 'ICImageAssetManifest(asset) ? ICUUID(asset[@"id"]) : nil',
+                 'if (!uuid) return;', '[self.decodeQueue addOperationWithBlock:']
+        positions = [load.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+        for token in ('stored = ICAssetLocked(root, uuid)',
+                      'ICDataAt(dir, stored[@"filename"], ICMaxFileBytes, YES, NULL)',
+                      'ICMediaEncodedType(data.bytes, data.length)',
+                      'ICImageDescription(source, ^BOOL{ return ticket.cancelled; }, NULL)',
+                      '[description[@"kind"] isEqual:stored[@"kind"]]',
+                      '[description[@"filename"] isEqual:stored[@"filename"]]',
+                      'ICImageSignatureMatches(data, description[@"filename"])'):
+            self.assertIn(token, load)
+        guard = 'if (!view || ticket.cancelled || generation != view.generation) return;'
+        for body, assignment in ((load, 'view.imageView.image = image;'),
+                                 (source_units(SOURCE)['ICMediaView.tick:'], 'view.framePending = NO;')):
+            self.assertLess(body.index('dispatch_async(dispatch_get_main_queue()'), body.index(guard))
+            self.assertLess(body.index(guard), body.index(assignment))
+            self.assertIn('if (ticket.cancelled) return;', body)
+        dealloc = source_units(SOURCE)['ICMediaView.dealloc']
+        for token in ('_ticket.cancelled = YES;', '[_decodeQueue cancelAllOperations]',
+                      '[_displayLink invalidate]', 'removeAnimationForKey:ICImageRotationAnimationKey'):
+            self.assertIn(token, dealloc)
 
-    def test_header_only_adds_documented_expanded_apis(self):
-        additions = (
-            '/* Own-process capability, initialized ONLY by the gate above. Before success,\n'
-            ' * path is nil and open fails; neither API initializes or accepts a path.\n'
-            ' * The snapshot is readonly/canonical. Open revalidates no-follow fullpath,\n'
-            ' * directory/owner and process-lifetime pinned dev/inode; caller closes its fd.\n'
-            ' * No MCM sidecar is needed for this own capability. Foreign-container bridge\n'
-            ' * discovery/publication must continue to verify its MCM sidecar separately. */\n'
-            'FOUNDATION_EXPORT NSString * _Nullable ICExpandedOwnCachePath(void);\n'
-            'FOUNDATION_EXPORT int ICOpenExpandedOwnCache(void);\n',
-            '/* Pure, immutable path snapshot: never opens, creates or locks the store. */\n'
-            'FOUNDATION_EXPORT NSString *ICRootDirectoryPath(void);\n',
-            '/* MediaRemoteUI only: call once on the main queue before ANY shared-store\n'
-            ' * operation. Failure leaves the root unchanged; no caller-supplied path. */\n'
-            'FOUNDATION_EXPORT BOOL ICUseExpandedRemoteStore(void);\n',
-            '/* Pure normalized expanded-only projection for runtime and preview. Does not\n'
-            ' * inherit compact settings or enable either presentation. */\n'
-            'FOUNDATION_EXPORT NSDictionary *ICExpandedDisplaySettings(NSDictionary *settings);\n',
-            '/* Shares the media store/validation, never the compact selection. */\n'
-            'FOUNDATION_EXPORT NSDictionary * _Nullable ICSelectedExpandedAsset(void);\n',
-        )
-        old = HEADER
-        for addition in additions:
-            self.assertEqual(old.count(addition), 1)
-            old = old.replace(addition, '')
-        self.assertEqual(sha(old), '03425b1fc06e18ec0d293b8f264aa9218a052bc37156b5e31ed7b45e82c3d5f8')
+    def test_header_public_signatures_add_exactly_one_diagnostic_api(self):
+        # Frozen pre-beta12 declarations, not comments/imports/full-file bytes.
+        baseline = '''
+FOUNDATION_EXPORT NSString * const ICSettingsNotification;
+FOUNDATION_EXPORT NSString * const ICSettingsPath;
+FOUNDATION_EXPORT BOOL ICUseExpandedRemoteStore(void);
+FOUNDATION_EXPORT NSString * _Nullable ICExpandedOwnCachePath(void);
+FOUNDATION_EXPORT int ICOpenExpandedOwnCache(void);
+FOUNDATION_EXPORT NSString *ICRootDirectoryPath(void);
+FOUNDATION_EXPORT NSString *ICRootDirectory(void);
+FOUNDATION_EXPORT NSDictionary *ICReadSettings(void);
+FOUNDATION_EXPORT NSDictionary *ICExpandedDisplaySettings(NSDictionary *settings);
+FOUNDATION_EXPORT BOOL ICWriteSettings(NSDictionary *settings, NSError * _Nullable * _Nullable error);
+FOUNDATION_EXPORT NSArray<NSDictionary *> *ICReadLibrary(void);
+FOUNDATION_EXPORT NSDictionary * _Nullable ICSelectedAsset(void);
+FOUNDATION_EXPORT NSDictionary * _Nullable ICSelectedExpandedAsset(void);
+FOUNDATION_EXPORT NSString * _Nullable ICAssetPath(NSDictionary *asset);
+FOUNDATION_EXPORT UIImage * _Nullable ICAssetThumbnail(NSDictionary *asset);
+FOUNDATION_EXPORT NSDictionary * _Nullable ICImportAsset(NSURL *fileURL,
+    NSString * _Nullable displayName, NSError * _Nullable * _Nullable error);
+FOUNDATION_EXPORT BOOL ICRenameAsset(NSString *assetID, NSString *name,
+    NSError * _Nullable * _Nullable error);
+FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
+    NSError * _Nullable * _Nullable error);
+'''
+        def declarations(header):
+            return [re.sub(r'\s+', ' ', match).strip() for match in re.findall(
+                r'\bFOUNDATION_EXPORT\b[^;]+;', uncomment(header))]
+        old, current = declarations(baseline), declarations(HEADER)
+        addition = 'FOUNDATION_EXPORT ICOwnCacheInitStatus ICExpandedOwnCacheInitializationStatus(void);'
+        expected = old.copy()
+        expected.insert(3, addition)
+        self.assertEqual(current, expected)
+        self.assertEqual(len(current), len(old) + 1)
+        self.assertEqual(set(current) - set(old), {addition})
+        self.assertEqual(set(old) - set(current), set())
+        code = uncomment(HEADER)
+        self.assertEqual(re.findall(r'(?m)^#import\s+(.+)$', code),
+                         ['<UIKit/UIKit.h>', '"ICOwnCacheBootstrap.h"'])
+        media = code[code.index('@interface ICMediaView'):code.index('@end') + len('@end')]
+        expected_media = '''@interface ICMediaView : UIView
+@property(nonatomic) double speed;
+@property(nonatomic) BOOL rotatesImages;
+@property(nonatomic) double rotationDuration;
+@property(nonatomic, getter=isActive) BOOL active;
+@property(nonatomic) NSInteger fitMode;
+@property(nonatomic) BOOL contentVisible;
+@property(nonatomic, readonly) BOOL readyToPresent;
+@property(nonatomic, copy, nullable) void (^contentReadyChanged)(void);
+- (void)loadAsset:(nullable NSDictionary *)asset;
+@end'''
+        self.assertEqual(re.sub(r'\s+', ' ', media), re.sub(r'\s+', ' ', expected_media))
 
     def test_display_projection_is_normalized_pure_and_expanded_only(self):
         body = block(SOURCE, 'NSDictionary *ICExpandedDisplaySettings(')
@@ -316,33 +507,47 @@ class ExpandedSourceContracts(unittest.TestCase):
 
     def test_remote_store_uses_exact_process_bundle_and_main_thread_gate(self):
         body = block(SOURCE, 'BOOL ICUseExpandedRemoteStore(')
-        guard = ('    if (!NSThread.isMainThread ||\n'
-                 '        ![NSProcessInfo.processInfo.processName isEqualToString:@"MediaRemoteUI"] ||\n'
-                 '        ![NSBundle.mainBundle.bundleIdentifier.lowercaseString '
-                 'isEqualToString:@"com.apple.mediaremoteui"]) return NO;')
-        self.assertIn(guard, body)
+        guards = ('if (!NSThread.isMainThread) gate = ICOCThread;',
+                  'else if (![NSProcessInfo.processInfo.processName isEqualToString:@"MediaRemoteUI"]) gate = ICOCProcess;',
+                  'else if (![NSBundle.mainBundle.bundleIdentifier.lowercaseString '
+                  'isEqualToString:@"com.apple.mediaremoteui"]) gate = ICOCBundle;')
         self.assertIn('BOOL ICUseExpandedRemoteStore(void)', body)
-        self.assertLess(body.index(guard), body.index('pthread_mutex_lock(&ICOwnCacheMutex)'))
-        self.assertLess(body.index(guard), body.index('NSHomeDirectory()'))
+        self.assertIn('unsigned gate = ICOCNotAttempted;', body)
+        for guard in guards:
+            self.assertIn(guard, body)
+            self.assertLess(body.index(guard), body.index('pthread_mutex_lock(&ICOwnCacheMutex)'))
+        reject = body.index('if (gate != ICOCNotAttempted) goto finished;')
+        self.assertLess(reject, body.index('if (ICOwnCacheFD >= 0)'))
+        self.assertLess(reject, body.index('NSHomeDirectory()'))
         self.assertNotRegex(body, r'ICReadSettings|ICSettingsLocked|ICWriteSettings|ICWithStore|ICPlistAt|NSUserDefaults|ICDefaults')
 
     def test_remote_store_has_fixed_cache_destination_and_other_paths_unchanged(self):
         body = block(SOURCE, 'BOOL ICUseExpandedRemoteStore(')
         steps = ['NSHomeDirectory()', 'URLForDirectory:NSCachesDirectory',
-                 'inDomain:NSUserDomainMask appropriateForURL:nil create:NO error:NULL',
-                 'ICCanonicalOwnCache(home.fileSystemRepresentation, cache.fileSystemRepresentation, canonical)',
-                 'ICOpenPinnedOwnCache(canonical, strlen(canonical), NULL)',
-                 'ICOwnCachePin = st;', 'ICOwnCacheFD = fd;',
-                 'ICRoot = [[ICOwnCache stringByAppendingPathComponent:@"com.jsxl.islandcanvas.expanded"] copy];',
-                 'ICRemoteStore = YES;', 'return valid;']
+                 'inDomain:NSUserDomainMask appropriateForURL:nil create:NO error:&foundationError',
+                 'ICCanonicalOwnCache(homePath, cachePath, canonical)',
+                 'ICOpenRemoteRootPath(canonical, strlen(canonical))',
+                 'fstat(fd, &st)', '!S_ISDIR(st.st_mode)', 'st.st_uid != geteuid()',
+                 'NSString *ownPath = [[NSString alloc] initWithUTF8String:canonical];',
+                 'NSString *rootPath = [ownPath stringByAppendingPathComponent:@"com.jsxl.islandcanvas.expanded"];',
+                 'ICOwnCache = ownPath;', 'ICOwnCachePin = st;', 'ICOwnCacheFD = fd;',
+                 'ICRoot = [rootPath copy];', 'ICRemoteStore = YES;', 'return valid;']
         positions = [body.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(SOURCE.count(REMOTE_ROOT_DECLARATION), 1)
-        self.assertEqual(len(re.findall(r'(?m)^\s+ICRoot\s*=', SOURCE)), 1)
-        self.assertEqual(re.findall(r'(?m)^\s+ICRemoteStore\s*=\s*(YES|NO);', SOURCE), ['YES'])
-        self.assertIn('static BOOL ICRemoteStore = NO;', SOURCE)
+        code = uncomment(SOURCE)
+        self.assertEqual(re.findall(r'\bICRoot\s*=\s*([^;]+);', code),
+                         ['@"/var/mobile/Library/IslandCanvas"', '[rootPath copy]'])
+        self.assertEqual(re.findall(r'\bICRemoteStore\s*=\s*(YES|NO);', code), ['NO', 'YES'])
+        self.assertEqual(code.count('ICOwnCacheFD = fd;'), 1)
         self.assertIn('NSString * const ICSettingsPath = @"/var/mobile/Library/IslandCanvas/settings.plist";', SOURCE)
-        self.assertNotRegex(body, r'mkdir|open\(|write\(|ICNotify|ICSelectedAsset')
+        self.assertNotRegex(uncomment(body), r'\b(?:mkdir|mkdirat|open|openat|write|pwrite|getenv|realpath)\s*\(|'
+                            r'create\s*:\s*YES|O_CREAT|ICNotify|ICSelectedAsset')
+        self.assertEqual(uncomment(body).count('ICOpenRemoteRootPath('), 1)
+        remote_store = block(SOURCE, 'static BOOL ICWithStore(').split('if (ICRemoteStore) {', 1)[1].split('} else {', 1)[0]
+        self.assertLess(remote_store.index('root = ICOpenRemoteRoot(&failure);'),
+                        remote_store.index('if (root < 0) return;'))
+        self.assertNotRegex(uncomment(remote_store), r'\bmkdir|ICRoot\.fileSystemRepresentation|O_CREAT')
 
     def test_own_cache_read_source_is_pinned_readonly_and_separate_from_foreign_sidecar(self):
         gate = block(SOURCE, 'BOOL ICUseExpandedRemoteStore(')
@@ -389,45 +594,19 @@ class ExpandedSourceContracts(unittest.TestCase):
                          '        ICWithStore(^BOOL(int root, NSError **error) { (void)root; (void)error; return YES; }, NULL);\n'
                          '    return ICRootDirectoryPath();\n}')
 
-    def test_all_other_source_is_unchanged_from_beta6(self):
-        # Root/store-only beta10 changes have dedicated source/native contracts
-        # in test-expanded-root-shared.py, not a blanket new whole-file hash.
+    def test_unmodified_units_retain_frozen_beta11_hashes_and_exact_delta(self):
+        # The former beta6 whole-file restoration cannot represent an intended
+        # video removal + initializer rewrite. Inventory every definition, keep
+        # original hashes for every unchanged unit, enumerate changed units.
+        units = source_units(SOURCE)
+        self.assertEqual(set(units), set(UNCHANGED_HASHES) | BETA12_CHANGED_UNITS)
+        self.assertFalse(set(UNCHANGED_HASHES) & BETA12_CHANGED_UNITS)
+        for name, expected in UNCHANGED_HASHES.items():
+            with self.subTest(unit=name):
+                self.assertEqual(sha(units[name]), expected)
         self.assertEqual(SOURCE.count(REMOTE_ROOT_DECLARATION), 1)
-        masked = SOURCE.replace(REMOTE_ROOT_DECLARATION,
-                                'static NSString * const ICRoot = @"/var/mobile/Library/IslandCanvas";')
-        masked = masked.replace('#import <limits.h>\n', '').replace('static BOOL ICRemoteStore = NO;\n', '')
-        masked = masked.replace('#import <pthread.h>\n', '')
-        own_statics = (
-            '/* Published only by the MRUI main-thread gate. Retaining the descriptor for\n'
-            ' * process lifetime prevents inode reuse from impersonating the pinned cache. */\n'
-            'static pthread_mutex_t ICOwnCacheMutex = PTHREAD_MUTEX_INITIALIZER;\n'
-            'static NSString *ICOwnCache;\n'
-            'static int ICOwnCacheFD = -1;\n'
-            'static struct stat ICOwnCachePin;\n')
-        self.assertEqual(masked.count(own_statics), 1)
-        masked = masked.replace(own_statics, '')
-        for signature in ('static NSDictionary *ICDefaults(', 'static NSDictionary *ICNormalizeSettings(',
-                          'BOOL ICWriteSettings(', 'BOOL ICDeleteAsset(', 'static BOOL ICWithStore(',
-                          'NSString *ICRootDirectory('):
-            masked = masked.replace(block(masked, signature), signature)
-        for signature in ('NSDictionary *ICExpandedDisplaySettings(', 'NSDictionary *ICSelectedExpandedAsset(',
-                          'BOOL ICUseExpandedRemoteStore(', 'NSString *ICRootDirectoryPath(',
-                          'static int ICOpenRemoteRootPath(', 'static int ICOpenRemoteRoot(',
-                          'static BOOL ICCanonicalOwnCache(', 'static int ICOpenPinnedOwnCache(',
-                          'NSString *ICExpandedOwnCachePath(', 'int ICOpenExpandedOwnCache('):
-            masked = masked.replace(block(masked, signature), '')
-        masked = masked.replace(
-            '/* No path standardization or realpath: only Darwin\'s system /var alias may be\n'
-            ' * rewritten. O_NOFOLLOW_ANY rejects symlinks in EVERY component with one open,\n'
-            ' * without requiring read access to the container\'s shared ancestor directories. */\n', '')
-        masked = masked.replace(
-            '/* This shape/relationship check is NOT authorization by UUID. Its only\n'
-            ' * production caller supplies Foundation\'s own process home and cache URL,\n'
-            ' * behind the main-thread/process/bundle gate, never getenv("HOME") or a path\n'
-            ' * argument. Normalize ONLY the system /var alias; reject every other spelling. */\n', '')
-        # Ignore blank separators required when inserting functions.
-        masked = '\n'.join(line for line in masked.splitlines() if line.strip())
-        self.assertEqual(sha(masked), '04c881bbea365793bde394e432f8939090ddb194a9b853e8782dd6f0024b292e')
+        self.assertIn('static const NSUInteger ICMaxFileBytes = 30u * 1024u * 1024u;', SOURCE)
+        self.assertNotRegex(SOURCE, r'AVPlayer|AVQueuePlayer|AVURLAsset|ICVideoAsset|ICMaxVideoDuration')
 
 
 class ExpandedIndependentModelContracts(unittest.TestCase):

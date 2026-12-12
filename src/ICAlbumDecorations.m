@@ -15,6 +15,7 @@
 #import <string.h>
 #import <stdlib.h>
 #import "../Shared/ICShared.h"
+#import "../Shared/ICDeviceSupport.h"
 #import "../Shared/ICDecorations.h"
 #import "../Shared/ICDecorationMedia.h"
 #import "ICDecorationBridge.h"
@@ -485,7 +486,7 @@ static NSDictionary *ICADCheckedEnvelope(NSDictionary *envelope, NSString *reque
         ![envelope[@"requestID"] isKindOfClass:NSString.class] ||
         ![envelope[@"requestID"] isEqualToString:requestID] ||
         ![envelope[@"material"] isKindOfClass:NSData.class] ||
-        [envelope[@"material"] length] > 8u * 1024u * 1024u ||
+        [envelope[@"material"] length] > 30u * 1024u * 1024u ||
         ![envelope[@"publishedAt"] isKindOfClass:NSNumber.class]) return nil;
     NSDictionary *normalized = ICNormalizeDecorations(envelope[@"configuration"]);
     if (!normalized || ![normalized isEqual:envelope[@"configuration"]]) return nil;
@@ -583,6 +584,7 @@ static void ICADStart(void) {
 }
 __attribute__((constructor)) static void ICADInitialize(void) {
     @autoreleasepool {
+        if (!ICStartupTargetSupported()) return;
         char executable[PATH_MAX]; uint32_t capacity = sizeof(executable);
         if (_NSGetExecutablePath(executable, &capacity) != 0 ||
             !ICADActor(NSBundle.mainBundle.bundleIdentifier.UTF8String,

@@ -148,30 +148,28 @@ class LayoutContracts(unittest.TestCase):
         self.assertLess(APPLY.index('a.layer.hidden = YES'), APPLY.index('state.media.contentVisible = hidden'))
         self.assertIn('if (!record.layer.hidden) hidden = NO;', APPLY)
 
-    def test_output_suppression_does_not_deadlock_video_decode(self):
+    def test_output_suppression_keeps_image_and_gif_decoders_available(self):
         setter = SHARED.split('- (void)setContentVisible:', 1)[1].split('- (void)notifyContentReadyChanged', 1)[0]
-        for token in ('imageView.layer.opacity', 'videoLayer.opacity', 'setDisableActions:YES'):
+        for token in ('imageView.layer.opacity', 'setDisableActions:YES'):
             self.assertIn(token, setter)
-        for token in ('self.hidden =', 'self.active =', '[self.player pause]', '[self updatePlayback]'):
+        for token in ('self.hidden =', 'self.active =', '[self updatePlayback]'):
             self.assertNotIn(token, setter)
         self.assertIn('_contentVisible = YES', SHARED)
         self.assertIn('return view.readyToPresent;', TWEAK)
-        self.assertIn('self.videoLayer.readyForDisplay : self.imageView.image != nil', SHARED)
+        self.assertIn('return self.imageView.image != nil;', SHARED)
 
     def test_ready_notification_is_synchronous_on_main_and_generation_scoped(self):
-        observe = SHARED.split('- (void)observeValueForKeyPath:', 1)[1].split('- (void)setHidden:', 1)[0]
-        self.assertIn('generation == view.generation && object == view.videoLayer', observe)
-        self.assertIn('if (NSThread.isMainThread) commit(); else dispatch_async', observe)
-        self.assertIn('[view notifyContentReadyChanged];', SHARED)
-        self.assertIn('contentReadyChanged', HEADER)
-        self.assertIn('view.videoLayer.opacity = view.contentVisible ? 1 : 0;', SHARED)
-
-    def test_video_observer_removed_before_teardown_and_on_dealloc(self):
         load = SHARED.split('- (void)loadAsset:', 1)[1].split('- (void)tick:', 1)[0]
-        self.assertLess(load.index('removeObserver:self forKeyPath:@"readyForDisplay"'), load.index('[self.player pause]'))
-        dealloc = SHARED.split('@implementation ICMediaView', 1)[1].split('- (void)dealloc', 1)[1].split('- (void)applicationBecameActive', 1)[0]
-        self.assertIn('[_videoLayer removeObserver:self', dealloc)
-        self.assertIn('options:NSKeyValueObservingOptionNew context:&ICVideoReadyContext', load)
+        commit = load.split('dispatch_async(dispatch_get_main_queue(), ^{', 2)[-1]
+        self.assertIn('ticket.cancelled || generation != view.generation', commit)
+        self.assertLess(commit.index('generation != view.generation'), commit.index('view.imageView.image = image'))
+        self.assertLess(commit.index('view.imageView.image = image'), commit.index('[view notifyContentReadyChanged]'))
+        self.assertIn('contentReadyChanged', HEADER)
+
+    def test_video_player_and_ready_observer_are_absent(self):
+        for forbidden in ('videoLayer', 'AVQueuePlayer', 'AVPlayerLooper', 'ICVideoReadyContext',
+                          'observeValueForKeyPath:', 'readyForDisplay'):
+            self.assertNotIn(forbidden, SHARED)
 
     def test_layout_counters_do_not_defeat_unchanged_state_disk_throttle(self):
         before = STATUS.split('lastState = state;', 1)[0]

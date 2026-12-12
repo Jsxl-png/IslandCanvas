@@ -88,9 +88,9 @@ def inspect_macho(path):
                 str_off = struct.unpack_from('<I', data, offset + 8)[0]
                 dependencies.append(data[offset + str_off:offset + size].split(b'\0')[0].decode())
             offset += size
-        require(minimum == 15 << 16, (path, arch, 'minimum OS', minimum))
+        require(minimum == 16 << 16, (path, arch, 'minimum OS', minimum))
         require(signature, (path, arch, 'missing LC_CODE_SIGNATURE'))
-        records.append(dict(arch=arch, minos='15.0', signature=True, dependencies=dependencies))
+        records.append(dict(arch=arch, minos='16.0', signature=True, dependencies=dependencies))
     require(sorted(x['arch'] for x in records) == ['arm64', 'arm64e'], (path, 'missing CPU slice'))
     return records
 
@@ -102,7 +102,7 @@ def check(scheme, deb):
         subprocess.run(['dpkg-deb', '-x', str(deb), str(root)], check=True)
         arch = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Architecture'], text=True).strip()
         version = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip()
-        require(version == '0.1.0~beta11', ('Wrong Debian version', version))
+        require(version == '0.1.0~beta12', ('Wrong Debian version', version))
         require(arch == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), arch)
         source_root = pathlib.Path(__file__).resolve().parents[1]
         control_root = root / '_control'
@@ -130,8 +130,8 @@ def check(scheme, deb):
         require('expandedEnabled' in keys and 'expandedMode' not in keys and all(k.startswith('expanded') for k in keys), 'Expanded keys not isolated')
         entry_filter = plistlib.loads((library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist').read_bytes())
         require(set(entry_filter['Filter']['Bundles']) == {'com.apple.springboard', 'com.apple.MediaRemoteUI'}, 'Incorrect process filter')
-        require(info['CFBundleShortVersionString'] == '0.1.0-beta.11', 'Wrong Preferences display version')
-        require(info['CFBundleVersion'] == '11', 'Wrong Preferences build')
+        require(info['CFBundleShortVersionString'] == '0.1.0-beta.12', 'Wrong Preferences display version')
+        require(info['CFBundleVersion'] == '12', 'Wrong Preferences build')
         for marker in (b'ICExpandedState', b'ICExpandedMediaView', b'MRUActivityNowPlayingView', b'bridge-request.plist'):
             for binary in macho_slices(dylib.read_bytes()):
                 require(marker in binary, ('Expanded integration missing in slice', marker))

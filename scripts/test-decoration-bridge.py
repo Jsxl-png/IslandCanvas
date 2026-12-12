@@ -3,7 +3,7 @@
 No Darwin sandbox, CFPreferences, UIKit, process injection or device assertions.
 """
 from pathlib import Path
-import ctypes, math, re, shutil, subprocess, tempfile, unittest
+import ctypes, math, plistlib, re, shutil, subprocess, tempfile, unittest
 ROOT=Path(__file__).resolve().parents[1]
 SOURCE=(ROOT/'src/ICDecorationBridge.m').read_text()
 OLD=(ROOT/'src/ICExpandedBridge.m').read_text()
@@ -46,6 +46,62 @@ class BridgeContracts(unittest.TestCase):
         for name in names:
             with self.subTest(name=name):
                 self.assertEqual(block(SOURCE,'ICDB'+name).replace('ICDB','ICB'),block(OLD,'ICB'+name))
+    def test_raw_media_cap_and_plist_overhead_are_separate(self):
+        limit = 31457280
+        def constant(source, name):
+            return re.search(r'(?:static const \w+ '+name+r'\s*=|#define '+name+r')\s*([^;\n]+)', source)[1]
+        # Evaluate only integer arithmetic from the production declarations;
+        # independent expected values catch a wrong-but-consistent lower cap.
+        def integer(expression, symbols=None):
+            for key, value in (symbols or {}).items():
+                expression = expression.replace(key, str(value))
+            expression = re.sub(r'(?<=\d)[uUlL]+\b', '', expression)
+            self.assertRegex(expression, r'^[\d\s()+*]+$')
+            return eval(expression, {'__builtins__': {}}, {})
+        media_limit = integer(constant(SOURCE, 'ICDBMaxMediaBytes'))
+        envelope_limit = integer(constant(SOURCE, 'ICDBMaxEnvelopeBytes'),
+                                 {'ICDBMaxMediaBytes': media_limit})
+        self.assertEqual(media_limit, limit)
+        self.assertEqual(envelope_limit, limit + 16384)
+        shared = (ROOT/'Shared/ICDecorationMedia.m').read_text()
+        self.assertEqual(integer(constant(shared, 'IC_DM_BYTES')), limit)
+        self.assertIn('st->st_size <= IC_DM_BYTES', shared)
+        self.assertIn('data.length > IC_DM_BYTES', shared)
+        publish, read = block(SOURCE, 'ICDBPublish'), block(SOURCE, 'ICDecorationReadEnvelope')
+        self.assertIn('material.length > ICDBMaxMediaBytes', publish)
+        self.assertIn('material.length <= ICDBMaxMediaBytes', read)
+        self.assertLess(publish.index('material.length > ICDBMaxMediaBytes'),
+                        publish.index('ICDBOpenDestination('))
+        self.assertIn('ICDBAtomicPlist(root, "envelope.plist", envelope, ICDBMaxEnvelopeBytes)', publish)
+        for function in (publish, read):
+            self.assertIn('"envelope.plist", ICDBMaxEnvelopeBytes', function)
+        self.assertNotRegex(SOURCE, r'8u\s*\*\s*1024u\s*\*\s*1024u')
+
+    def test_real_binary_plist_fits_full_raw_cap_but_overhead_never_grants_raw_bytes(self):
+        # Python's binary plist serializer, not Foundation/Objective-C execution.
+        # Config shape mirrors normalized production config without weakening it.
+        defaults = (ROOT/'Shared/ICDecorations.h').read_text()
+        config = {key: value == 'YES' for key, value in
+                  re.findall(r'X\((\w+),\s*(YES|NO)\)', defaults)}
+        config.update({key: float(value) for key, value in
+                       re.findall(r'X\((\w+),\s*(-?[\d.]+),', defaults)})
+        config.update({key: int(value) for key, value in
+                       re.findall(r'X\((\w+),\s*(-?\d+)\)', defaults)})
+        for key in ('recordingSelectedID', 'albumSelectedID'):
+            config[key] = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'
+        self.assertEqual(len(config), 22)
+        limit = 31457280
+        for size in (0, 1, 8*1024*1024+1, limit-1, limit, limit+1):
+            raw = {'schema': 1, 'requestID': 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+                   'publishedAt': 100.0, 'configuration': config, 'material': b'\0'*size}
+            encoded = plistlib.dumps(raw, fmt=plistlib.FMT_BINARY)
+            self.assertLessEqual(len(encoded), size + 16384)
+            self.assertEqual(plistlib.loads(encoded), raw)
+            # An over-cap material can fit the framing budget; raw check is mandatory.
+            if size == limit+1:
+                self.assertLessEqual(len(encoded), limit+16384)
+                self.assertGreater(len(raw['material']), limit)
+
     def test_namespace_and_no_waveform_state(self):
         self.assertIn('@"com.jsxl.islandcanvas.decorations"',SOURCE)
         for name in ('"request.plist"','"envelope.plist"'):self.assertIn(name,SOURCE)

@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DIAGNOSTICS = (ROOT / 'Shared/ICExpandedDiagnostics.h').read_text()
 CAPABILITIES = (ROOT / 'src/ICExpandedCapabilities.h').read_text()
 RUNTIME = (ROOT / 'src/ICExpandedRuntime.m').read_text()
+PREFERENCES = (ROOT / 'prefs/ICExpandedListController.m').read_text()
 HAS_CAPABILITY = bool(re.search(r'\bICDCapabilityPacket\s*\(', DIAGNOSTICS))
 LITERAL = r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''
 
@@ -182,7 +183,7 @@ C_CODEC = r'''
 #include <stdio.h>
 #include <string.h>
 #include "Shared/ICExpandedDiagnostics.h"
-static uint64_t checks, stage_packets, health_packets, capability_packets;
+static uint64_t checks, stage_packets, health_packets, capability_packets, own_init_packets;
 #define CHECK(expr) do { ++checks; if (!(expr)) { \
     fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #expr); return 0; } } while (0)
 static unsigned count_names(unsigned kind) {
@@ -191,8 +192,8 @@ static unsigned count_names(unsigned kind) {
     return count;
 }
 static int names(void) {
-    const unsigned counts[] = {13, 14, 13, 11, 30};
-    for (unsigned k = 0; k < 5; ++k) {
+    const unsigned counts[] = {13, 14, 13, 11, 30, 18, 11};
+    for (unsigned k = 0; k < 7; ++k) {
         CHECK(count_names(k) == counts[k]);
         for (unsigned n = 0; n < counts[k]; ++n) {
             CHECK(ICDName(k, n) != NULL);
@@ -205,7 +206,7 @@ static int names(void) {
         CHECK(ICDCode(k, "") == 255);
         CHECK(ICDCode(k, "arbitrary-private-value") == 255);
     }
-    for (unsigned k = 5; k < 256; ++k) {
+    for (unsigned k = 7; k < 256; ++k) {
         CHECK(ICDName(k, 0) == NULL);
         CHECK(ICDCode(k, "success") == 255);
     }
@@ -308,20 +309,71 @@ static int capability(void) {
 #endif
     return 1;
 }
+static int own_init(void) {
+    CHECK(ICD_BUILD == 12u && ICOCStageCount == 18 && ICOCErrorCount == 11);
+    const unsigned bits[] = {ICOCErrnoKnown, ICOCRetryable, ICOCPinned, ICOCHomeApplication,
+        ICOCHomeMobile, ICOCCacheURLPresent, ICOCCacheRelated, ICOCWaiting,
+        ICOCExhausted, ICOCDelayedAckRequired};
+    for (unsigned i = 0; i < 10; ++i) CHECK(bits[i] == (1u<<i));
+    for (unsigned s = 0; s < ICOCStageCount; ++s) {
+        CHECK(!strcmp(ICDName(5, s), ICOCStageName(s)));
+        for (unsigned e = 0; e < ICOCErrorCount; ++e)
+        for (unsigned a = 0; a < 8; ++a)
+        for (unsigned f = 0; f < 1024; ++f) {
+            uint64_t p = ICDOwnInitPacket(1000, ICD_BUILD, s, e, a, f);
+            uint64_t expected = (UINT64_C(1000)<<32) | ((uint64_t)ICD_BUILD<<24) |
+                ((uint64_t)s<<19) | ((uint64_t)e<<15) | ((uint64_t)a<<12) |
+                (UINT64_C(1)<<10) | f;
+            CHECK(p == expected && ICDValid(p, 4));
+            CHECK((uint32_t)(p>>32) == 1000 && ((p>>24)&255u) == ICD_BUILD);
+            CHECK(((p>>19)&31u) == s && ((p>>15)&15u) == e);
+            CHECK(((p>>12)&7u) == a && ((p>>10)&3u) == 1u && (p&1023u) == f);
+            CHECK(ICDOwnInitPacket((uint32_t)(p>>32), (unsigned)((p>>24)&255u),
+                (unsigned)((p>>19)&31u), (unsigned)((p>>15)&15u),
+                (unsigned)((p>>12)&7u), (unsigned)(p&1023u)) == p);
+            ++own_init_packets;
+        }
+    }
+    for (unsigned e = 0; e < ICOCErrorCount; ++e)
+        CHECK(!strcmp(ICDName(6, e), ICOCErrorName(e)));
+    for (unsigned s = ICOCStageCount; s < 256; ++s)
+        CHECK(ICDOwnInitPacket(1, 12, s, 0, 0, 0) == 0);
+    for (unsigned e = ICOCErrorCount; e < 256; ++e)
+        CHECK(ICDOwnInitPacket(1, 12, 0, e, 0, 0) == 0);
+    for (unsigned f = 1024; f < 4096; ++f)
+        CHECK(ICDOwnInitPacket(1, 12, 0, 0, 0, f) == 0);
+    CHECK(ICDOwnInitPacket(1, 12, UINT_MAX, 0, 0, 0) == 0);
+    CHECK(ICDOwnInitPacket(1, 12, 0, UINT_MAX, 0, 0) == 0);
+    CHECK(ICDOwnInitPacket(1, 12, 0, 0, 0, UINT_MAX) == 0);
+    for (unsigned a = 8; a < 4096; ++a)
+        CHECK(ICDOwnInitPacket(1, 12, 17, 10, a, 1023) ==
+              ICDOwnInitPacket(1, 12, 17, 10, 7, 1023));
+    CHECK(ICDOwnInitPacket(1, 12, 17, 10, UINT_MAX, 1023) ==
+          ICDOwnInitPacket(1, 12, 17, 10, 7, 1023));
+    /* Every bit in a kind-4 body is used. Reject invalid field values, rather
+     * than incorrectly rejecting legitimate high stage/error/attempt bits. */
+    for (unsigned s = 0; s < 32; ++s)
+    for (unsigned e = 0; e < 16; ++e)
+    for (unsigned a = 0; a < 8; ++a) {
+        uint64_t p = (UINT64_C(1000)<<32) | (UINT64_C(12)<<24) |
+            ((uint64_t)s<<19) | ((uint64_t)e<<15) | ((uint64_t)a<<12) |
+            (UINT64_C(1)<<10) | 1023u;
+        CHECK(ICDValid(p, 4) == (s < ICOCStageCount && e < ICOCErrorCount));
+        if (s >= ICOCStageCount || e >= ICOCErrorCount) CHECK(!ICDFresh(p, 4, 1000));
+    }
+    return 1;
+}
 static uint64_t sample(uint32_t stamp, unsigned build, unsigned kind) {
     if (kind < 2) return ICDStagePacket(stamp, build, kind, 0, 0, 0, 0);
     if (kind == 2) return ICDHealthPacket(stamp, build, 0, 0, 0);
 #ifdef IC_TEST_CAPABILITY
     if (kind == 3) return ICDCapabilityPacket(stamp, build, 0, 0, 0);
 #endif
+    if (kind == 4) return ICDOwnInitPacket(stamp, build, 0, 0, 0, 0);
     return 0;
 }
 static unsigned packet_kinds(void) {
-#ifdef IC_TEST_CAPABILITY
-    return 4;
-#else
-    return 3;
-#endif
+    return 5;
 }
 static int malformed(void) {
     for (unsigned kind = 0; kind < packet_kinds(); ++kind) {
@@ -389,10 +441,10 @@ static int freshness(void) {
     return 1;
 }
 int main(void) {
-    if (!names() || !stage() || !health() || !capability() || !malformed() || !freshness()) return 1;
+    if (!names() || !stage() || !health() || !capability() || !own_init() || !malformed() || !freshness()) return 1;
     printf("codec checks=%" PRIu64 " stage=%" PRIu64 " health=%" PRIu64
-           " capability=%" PRIu64 " kinds=%u\n", checks, stage_packets, health_packets,
-           capability_packets, packet_kinds());
+           " capability=%" PRIu64 " own-init=%" PRIu64 " kinds=%u\n", checks, stage_packets, health_packets,
+           capability_packets, own_init_packets, packet_kinds());
     return 0;
 }
 '''
@@ -472,6 +524,8 @@ class NativeProductionCodec(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # Fail, never silently replace native execution with a Python model.
+        if not HAS_CAPABILITY:
+            raise RuntimeError('The legacy capability codec must remain covered')
         cls.compiler = shutil.which('cc') or shutil.which('gcc')
         if not cls.compiler:
             raise RuntimeError('cc/gcc required for the production C codec tests')
@@ -501,8 +555,7 @@ class NativeProductionCodec(unittest.TestCase):
             with self.subTest(optimization=optimization):
                 output = self.compile_run(self.codec, optimization)
                 self.assertIn('stage=123552 health=1966080', output)
-                self.assertIn('capability=49152 kinds=4' if HAS_CAPABILITY else
-                              'capability=0 kinds=3', output)
+                self.assertIn('capability=49152 own-init=1622016 kinds=5', output)
 
     def test_extracted_scalar_helpers_O0_O2(self):
         for optimization in ('-O0', '-O2'):
@@ -511,18 +564,51 @@ class NativeProductionCodec(unittest.TestCase):
 
 
 class ProtocolSourceContracts(unittest.TestCase):
+    def test_own_cache_hint_is_closed_unauthenticated_attempt_sample(self):
+        hint = block(PREFERENCES, 'static NSDictionary *ICExpandedHint(')
+        self.assertIn('ICD_OWN_INIT_TOPIC', hint)
+        self.assertIn('if (kind >= 5)', hint)
+        self.assertIn('if (result != NOTIFY_STATUS_OK || !ICDValid(packet,kind))', hint)
+        self.assertIn('@"fresh"', hint)
+        self.assertIn('@"timestamp"', hint)
+        self.assertIn('@"reportedBuild"', hint)
+        self.assertIn('@"identityAuthenticated":@NO', hint)
+        self.assertIn('ICDName(5,(unsigned)((packet>>19)&31u))', hint)
+        self.assertIn('ICDName(6,(unsigned)((packet>>15)&15u))', hint)
+        self.assertIn('@"attemptCountCapped7"', hint)
+        for name in ('errnoKnown', 'retryable', 'pinned', 'homeApplication', 'homeMobile',
+                     'cacheURLPresent', 'cacheRelated', 'waiting', 'retriesExhausted',
+                     'delayedAckRequired'):
+            self.assertIn('@"' + name + '"', hint)
+        self.assertIn('initialization-attempt-not-heartbeat', hint)
+        report = block(PREFERENCES, '- (void)showExpandedRuntimeStatus {')
+        self.assertIn('ICExpandedHint(4,now)', report)
+        self.assertIn('@"ownCacheInitialization":ownCacheInitialization', report)
+        self.assertIn('ownCacheInitialization[@"stage"]', report)
+        self.assertIn('ownCacheInitialization[@"error"]', report)
+        own = hint.split('} else {', 1)[1]
+        self.assertNotRegex(own, r'displayAuthorization|(?:notify|sample)[^;]*(?:auth|grant)')
+
     def test_init_failure_has_observable_readonly_mode_without_source_store_fallback(self):
         runtime = code_only(RUNTIME)
         start = block(runtime,'static void ICXStart(void) {')
-        self.assertLess(start.index('notify_register_check'), start.index('ICUseExpandedRemoteStore()'))
-        failure = block(start,'if (!ICUseExpandedRemoteStore())')
-        for token in ('ICXPublishDiagnostics()', 'own-cache-unavailable', 'ICXInstall()', 'ICXScan()', 'return;'):
-            self.assertIn(token,failure)
-        self.assertNotRegex(failure,r'ICXReadStore\(|ICXRequestStore\(|ICReadSettings\(|ICExpandedWriteRuntimeStatus\(')
+        self.assertLess(start.index('notify_register_check'), start.index('ICXTryOwnCache(NO)'))
+        self.assertNotIn('ICUseExpandedRemoteStore()', start)
+        self.assertIn('ICXBridgeAckRequired = YES;', start)
+        self.assertIn('if (ICOCRetryDue(ICXOwnInitialization.attempts,ICXOwnRetryAt,CACurrentMediaTime())', start)
+        self.assertIn('ICXTryOwnCache(YES)', start)
+        self.assertNotRegex(start,r'ICXReadStore\(|ICXRequestStore\(|ICReadSettings\(|ICExpandedWriteRuntimeStatus\(')
+        retry = block(runtime,'static BOOL ICXTryOwnCache(')
+        self.assertIn('BOOL ready = ICUseExpandedRemoteStore();', retry)
+        self.assertIn('ICExpandedOwnCacheInitializationStatus()', retry)
+        self.assertIn('if (ready) ICXActivateStore(delayed);', retry)
         writer = block(runtime,'static void ICXWriteStatus(void) {')
         self.assertLess(writer.index('ICXPublishDiagnostics()'),writer.index('if (!ICXStoreReady) return;'))
         self.assertLess(writer.index('if (!ICXStoreReady) return;'),writer.index('ICExpandedWriteRuntimeStatus'))
-        self.assertIn('ICXStoreReady = YES;',start)
+        activate = block(runtime,'static void ICXActivateStore(')
+        self.assertIn('ICXStoreReady = YES;',activate)
+        self.assertIn('ICXRequestStore(YES);',activate)
+        self.assertIn('ICXReadStore();',activate)
 
     def test_completion_samples_follow_generation_and_request_guards(self):
         runtime = code_only(RUNTIME)
@@ -538,13 +624,14 @@ class ProtocolSourceContracts(unittest.TestCase):
 
     def test_fixed_distinct_topics_no_external_data(self):
         topics = dict(re.findall(r'#define (ICD_\w+_TOPIC) "([^"]+)"', DIAGNOSTICS))
-        names = ['REQUEST', 'READ', 'HEALTH'] + (['CAPABILITY'] if HAS_CAPABILITY else [])
+        names = ['REQUEST', 'READ', 'HEALTH', 'CAPABILITY', 'OWN_INIT']
         values = [topics[f'ICD_{name}_TOPIC'] for name in names]
+        self.assertEqual(len(topics), 5)
         self.assertEqual(len(values), len(set(values)))
         for name, value in zip(names, values):
-            self.assertEqual(value, 'com.jsxl.islandcanvas.expanded.diagnostic.' + name.lower() + '.v1')
+            self.assertEqual(value, 'com.jsxl.islandcanvas.expanded.diagnostic.' + name.lower().replace('_', '-') + '.v1')
         self.assertNotRegex(code_only(DIAGNOSTICS), r'#(?:include|import).*Foundation|notify_(?:set|get)_state')
-        self.assertRegex(DIAGNOSTICS, r'#define ICD_BUILD 11u\b')
+        self.assertRegex(DIAGNOSTICS, r'#define ICD_BUILD 12u\b')
         self.assertRegex(DIAGNOSTICS, r'#define ICD_WIRE 1u\b')
 
 

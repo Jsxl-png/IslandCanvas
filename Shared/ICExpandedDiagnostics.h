@@ -8,12 +8,14 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
-#define ICD_BUILD 11u
+#include "ICOwnCacheBootstrap.h"
+#define ICD_BUILD 12u
 #define ICD_WIRE 1u
 #define ICD_REQUEST_TOPIC "com.jsxl.islandcanvas.expanded.diagnostic.request.v1"
 #define ICD_READ_TOPIC "com.jsxl.islandcanvas.expanded.diagnostic.read.v1"
 #define ICD_HEALTH_TOPIC "com.jsxl.islandcanvas.expanded.diagnostic.health.v1"
 #define ICD_CAPABILITY_TOPIC "com.jsxl.islandcanvas.expanded.diagnostic.capability.v1"
+#define ICD_OWN_INIT_TOPIC "com.jsxl.islandcanvas.expanded.diagnostic.own-init.v1"
 #define ICD_MAX_AGE 10u
 /* Request/read flags; never consumed by the display/ack gate. */
 enum { ICDPersisted=1u, ICDNotified=2u, ICDAckRequired=4u, ICDAwaiting=8u, ICDBridgeFresh=16u };
@@ -33,6 +35,8 @@ static inline const char *ICDName(unsigned kind, unsigned code) {
         case 2: values=root; count=sizeof(root)/sizeof(*root); break;
         case 3: values=error; count=sizeof(error)/sizeof(*error); break;
         case 4: values=health; count=sizeof(health)/sizeof(*health); break;
+        case 5: return ICOCStageName(code);
+        case 6: return ICOCErrorName(code);
         default: return NULL;
     }
     return code<count ? values[code] : NULL;
@@ -67,9 +71,23 @@ static inline uint64_t ICDCapabilityPacket(uint32_t stamp, unsigned build,
 static inline unsigned ICDCapabilityFlags(uint64_t packet) {
     return (unsigned)((packet&1023u) | (((packet>>12)&15u)<<10));
 }
+/* Initialization attempt sample, NOT a heartbeat, authorization or an ack.
+ * kind 4 is selected by its fixed topic, not authenticated by packet contents.
+ * Attempts saturate at 7; flags are the ten ICOC* status bits, with no errno,
+ * Foundation description, path, identifier or process-identity payload. */
+static inline uint64_t ICDOwnInitPacket(uint32_t stamp, unsigned build,
+    unsigned stage, unsigned error, unsigned attempts, unsigned flags) {
+    if (!stamp || !build || build>255u || !ICOCStageName(stage) ||
+        !ICOCErrorName(error) || flags>1023u) return 0;
+    if (attempts>7u) attempts=7u;
+    return ((uint64_t)stamp<<32) | ((uint64_t)build<<24) | ((uint64_t)stage<<19) |
+        ((uint64_t)error<<15) | ((uint64_t)attempts<<12) | ((uint64_t)ICD_WIRE<<10) | flags;
+}
 static inline int ICDValid(uint64_t packet, unsigned kind) {
     if (!packet || !(uint32_t)(packet>>32) || !((packet>>24)&255u) ||
         ((packet>>10)&3u)!=ICD_WIRE) return 0;
+    if (kind==4u) return ICOCStageName((unsigned)((packet>>19)&31u)) &&
+        ICOCErrorName((unsigned)((packet>>15)&15u));
     if (kind==3u) return ((packet>>22)&3u)<=2u;
     if (kind==2u) return ICDName(4,(unsigned)((packet>>18)&63u))!=NULL;
     if (kind>1u || (packet&1023u)>31u) return 0;

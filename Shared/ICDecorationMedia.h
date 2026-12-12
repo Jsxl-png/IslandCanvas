@@ -17,7 +17,10 @@ NS_ASSUME_NONNULL_BEGIN
 // Both functions are synchronous BACKGROUND-ONLY APIs; main-thread calls fail
 // closed with nil. ReadMaterial accepts only a UUID in the existing SOURCE
 // library, never a path or a remote-store ID. Decode inspects bytes with ImageIO,
-// not filenames. Input must not be mutated concurrently with the call.
+// not filenames. Only static PNG / GIF, up to 30MB (31457280 bytes).
+// Encoded-byte acceptance does NOT guarantee decode: existing frame, dimension,
+// cumulative canvas-pixel and RGBA budgets still apply. Animated PNG is rejected.
+// Input must not be mutated concurrently with the call.
 FOUNDATION_EXPORT NSData * _Nullable ICDecorationReadMaterial(NSString *uuid);
 FOUNDATION_EXPORT ICDecorationFrames * _Nullable ICDecorationDecode(NSData *data);
 

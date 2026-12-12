@@ -2,6 +2,7 @@
  * service, recursive container discovery, or compact selection fallback. */
 #import "ICExpandedBridge.h"
 #import "../Shared/ICShared.h"
+#import "../Shared/ICDeviceSupport.h"
 #import <dispatch/dispatch.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -23,7 +24,7 @@ NSString * const ICExpandedBridgeChangedNotification = @"com.jsxl.islandcanvas.e
 static NSString * const ICBRequestName = @"com.jsxl.islandcanvas.expanded.bridge.request";
 static NSString * const ICBApplicationRoot = @"/private/var/mobile/Containers/Data/Application";
 static NSString * const ICBMirrorName = @"com.jsxl.islandcanvas.expanded";
-static const size_t ICBMaxMediaBytes = 100u * 1024u * 1024u;
+static const size_t ICBMaxMediaBytes = 30u * 1024u * 1024u;
 static const size_t ICBMaxPlistBytes = 64u * 1024u;
 static const size_t ICBMaxStatusBytes = 16u * 1024u;
 static const size_t ICBMaxRequestBytes = 4u * 1024u;
@@ -67,7 +68,7 @@ static NSDictionary *ICBSettings(NSDictionary *s) {
 static NSDictionary *ICBKinds(void) {
     return @{ @"media.jpg":@"image", @"media.png":@"image", @"media.heic":@"image",
         @"media.heif":@"image", @"media.tif":@"image", @"media.bmp":@"image",
-        @"media.webp":@"image", @"media.gif":@"gif", @"media.mov":@"video", @"media.mp4":@"video" };
+        @"media.webp":@"image", @"media.gif":@"gif" };
 }
 static NSDictionary *ICBMetadata(NSDictionary *raw) {
     if (![raw isKindOfClass:NSDictionary.class]) return nil;
@@ -75,6 +76,7 @@ static NSDictionary *ICBMetadata(NSDictionary *raw) {
     if (![filename isKindOfClass:NSString.class]) return nil;
     NSString *kind = ICBKinds()[filename];
     if (!uuid || !kind || ![kind isEqual:raw[@"kind"]] ||
+        (raw[@"type"] && ![kind isEqual:raw[@"type"]]) ||
         ![raw[@"name"] isKindOfClass:NSString.class] || ![raw[@"duration"] isKindOfClass:NSNumber.class]) return nil;
     NSString *name = [[raw[@"name"] componentsSeparatedByCharactersInSet:NSCharacterSet.controlCharacterSet]
         componentsJoinedByString:@""];
@@ -83,7 +85,7 @@ static NSDictionary *ICBMetadata(NSDictionary *raw) {
         [name rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 128)]];
     double duration = [raw[@"duration"] doubleValue];
     BOOL image = [kind isEqualToString:@"image"];
-    double maximum = [kind isEqualToString:@"gif"] ? 3600 : 21600;
+    double maximum = [kind isEqualToString:@"gif"] ? 3600 : 0;
     if (!name.length || name.length > 256 || !isfinite(duration) || duration < 0 || duration > maximum ||
         (image ? duration != 0 : duration <= 0)) return nil;
     return @{ @"id":uuid, @"name":name, @"filename":filename, @"kind":kind, @"duration":@(duration) };
@@ -299,8 +301,9 @@ static BOOL ICBStableMedia(struct stat a, struct stat b) {
         a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec && a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec &&
         a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec;
 }
-/* Stage only. The caller validates the source again, under its .lock, before
- * installing this file. Video bytes never enter NSData or an mmap. */
+/* Stage only. The caller validates the image/GIF source again, under its
+ * .lock, before installing this file. Copy in bounded chunks, never NSData
+ * or an mmap of the entire media file. */
 static NSString *ICBCopyMedia(int source, int destination, struct stat initial) {
     NSString *temp = [@".bridge-" stringByAppendingString:NSUUID.UUID.UUIDString];
     int fd = openat(destination, temp.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
@@ -729,6 +732,7 @@ static BOOL ICBIsProcess(NSString *name, NSString *bundle) {
         [NSBundle.mainBundle.bundleIdentifier.lowercaseString isEqualToString:bundle];
 }
 void ICExpandedBridgeStart(void) {
+    if (!ICStartupTargetSupported()) return;
     if (!ICBIsProcess(@"SpringBoard", @"com.apple.springboard")) return;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -750,7 +754,10 @@ void ICExpandedBridgeStart(void) {
     });
 }
 __attribute__((constructor)) static void ICBInitialize(void) {
-    @autoreleasepool { ICExpandedBridgeStart(); }
+    @autoreleasepool {
+        if (!ICStartupTargetSupported()) return;
+        ICExpandedBridgeStart();
+    }
 }
 
 /* Diagnostics have a closed vocabulary: never interpolate caller data, paths

@@ -20,7 +20,7 @@ select_theos() {
 for scheme do select_theos "$scheme"; done
 for scheme do
     select_theos "$scheme"
-    THEOS="$selected_theos" make clean FINALPACKAGE=1 THEOS_PACKAGE_SCHEME="$scheme" TARGET=iphone:clang:16.5:15.0
-    THEOS="$selected_theos" make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME="$scheme" TARGET=iphone:clang:16.5:15.0
+    THEOS="$selected_theos" make clean FINALPACKAGE=1 THEOS_PACKAGE_SCHEME="$scheme" TARGET=iphone:clang:16.5:16.0
+    THEOS="$selected_theos" make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME="$scheme" TARGET=iphone:clang:16.5:16.0
     printf 'Finished %s. Packages: %s/packages/\n' "$scheme" "$PWD"
 done

@@ -10,7 +10,15 @@ match = re.search(r'// BEGIN PORTABLE RECORDING HELPERS\n(.*?)// END PORTABLE RE
 if not match:
     raise SystemExit('FAIL: portable helper region absent')
 helpers = match.group(1)
+constructor = text.split('static void ICRConstructor(void)', 1)[1]
+# ICRActor keeps its portable major-only signature; it is actor evidence only.
+# The real entry point first applies the shared exact version + hardware policy.
 checks = {
+    'closed target policy before actor and dispatch':
+        '#import "../Shared/ICDeviceSupport.h"' in text and
+        'if (!ICStartupTargetSupported()) return;' in constructor and
+        constructor.index('ICStartupTargetSupported()') < constructor.index('ICRIsActor()') <
+        constructor.index('dispatch_async('),
     'exact mobile SpringBoard identity': 'getuid(), geteuid()' in text and 'NSProcessInfo.processInfo.operatingSystemVersion.majorVersion' in text,
     'runtime signature validation before hook': 'ICRSignature(method, result, 0)' in text,
     'all five narrow SB hooks': all(s in text for s in (
@@ -23,7 +31,7 @@ checks = {
     'no global view hooks or hierarchy scan': 'MSHookMessageEx(UIView' not in text and 'objc_getClassList' not in text and 'subviews' in text,
     'no broad animation removal': 'removeAllAnimations' not in text,
     'generation checked publication': 'if (ICRAcceptGeneration(generation, ICRGeneration))' in text,
-    'source byte limit': 'data.length <= 8u * 1024u * 1024u' in text,
+    'source byte limit': 'data.length <= 30u * 1024u * 1024u' in text,
     'weak host registry': 'weakObjectsHashTable' in text,
     'settings domain notification': 'ICDecorationsChangedNotification' in text,
     'owned transparent excluded from recapture': 'ICRCaptureImage(self.ownsImage, latest == self.transparent,' in text,

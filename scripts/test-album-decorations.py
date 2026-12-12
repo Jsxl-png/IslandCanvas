@@ -45,6 +45,12 @@ class AlbumContracts(unittest.TestCase):
                         start.index('ICADReady = YES'))
         self.assertLess(start.index('ICUseExpandedRemoteStore()'), start.index('ICADChanged()'))
         constructor = SOURCE.split('static void ICADInitialize(void)', 1)[1]
+        self.assertIn('#import "../Shared/ICDeviceSupport.h"', SOURCE)
+        self.assertIn('if (!ICStartupTargetSupported()) return;', constructor)
+        self.assertLess(constructor.index('ICStartupTargetSupported()'),
+                        constructor.index('_NSGetExecutablePath'))
+        self.assertLess(constructor.index('ICADActor('), constructor.index('dispatch_async('))
+        # The portable actor helper is identity evidence, not the full target policy.
         for item in ('_NSGetExecutablePath', 'ICADActor(', 'getuid(), geteuid()',
                      'operatingSystemVersion.majorVersion', 'dispatch_get_main_queue()', 'ICADStart()'):
             self.assertIn(item, constructor)
@@ -84,7 +90,7 @@ class AlbumContracts(unittest.TestCase):
 
     def test_strict_envelope_and_byte_change_decode_cache(self):
         checked = region('static NSDictionary *ICADCheckedEnvelope(', 'static void ICADRead(void) {')
-        for item in ('envelope.count != 5', '[envelope[@"schema"] isEqual:@1]', '8u * 1024u * 1024u',
+        for item in ('envelope.count != 5', '[envelope[@"schema"] isEqual:@1]', '30u * 1024u * 1024u',
                      'ICNormalizeDecorations(envelope[@"configuration"])',
                      '[normalized isEqual:envelope[@"configuration"]]',
                      'isEqualToString:requestID', 'ICADLease(now, published, 0, 1)'):

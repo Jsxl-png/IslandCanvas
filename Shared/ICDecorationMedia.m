@@ -14,7 +14,7 @@
 #import <math.h>
 
 // BEGIN PORTABLE DECORATION MEDIA HELPERS
-#define IC_DM_BYTES (8u * 1024u * 1024u)
+#define IC_DM_BYTES (30u * 1024u * 1024u)
 #define IC_DM_PIXELS (32ull * 1024ull * 1024ull)
 #define IC_DM_RGBA (32ull * 1024ull * 1024ull)
 #define IC_DM_FRAMES 160u
@@ -190,7 +190,8 @@ static ICDecorationFrames *ICDMDecodeSource(CGImageSourceRef source, int encoded
     if ((gif && encodedType != 2) || (!gif &&
         (![type isEqualToString:@"public.png"] || encodedType != 1))) return nil;
     size_t count = CGImageSourceGetCount(source);
-    if (!ICDMCount(count) || CGImageSourceGetStatus(source) != kCGImageStatusComplete) return nil;
+    if (!ICDMCount(count) || (!gif && count != 1) ||
+        CGImageSourceGetStatus(source) != kCGImageStatusComplete) return nil;
     NSDictionary *root = CFBridgingRelease(CGImageSourceCopyProperties(source, NULL));
     uint64_t totalPixels = 0, rootPixels = 0;
     if ((root[(id)kCGImagePropertyPixelWidth] || root[(id)kCGImagePropertyPixelHeight]) &&

@@ -1,4 +1,20 @@
-# IslandCanvas 0.1.0 beta 1 — build evidence
+## Beta 12 当前候选 — 本地验收
+
+2026-12-12，分支 `beta12-own-cache-bootstrap`，尚未发布、尚无本轮云端包或设备加载/视觉证据。此章节独立于下方 beta 1 历史记录。
+
+- 系统闭区间 iOS 16.0–17.3.1；仅 iPhone 14 Pro/Pro Max、15/Plus/Pro/Pro Max 六型号。包依赖上下界、入口精确系统/硬件 gate 与每个 Mach-O 的 16.0 部署下界分别校验。
+- 仅静态图片/GIF，30 MiB = 31,457,280 字节；库、导入、展开桥、录屏、专辑接收和 decoder 使用同一原始容量上限。旧视频拒绝加载且不自动删除。PNG/GIF 装饰仍保留尺寸、帧数、累计解码预算。
+- 旧紧凑模式仅作运行时 `mode=1` 投影，不写回用户配置，不提供兼容浮窗；未变紧凑逻辑仍以原哈希约束，精确逆转本轮版本、启动 gate 和模式投影后复核，而非刷新整文件哈希。
+- 展开首次 own-cache pin 前仅对闭集瞬态 syscall 失败按 1/2/4/8/16/30 秒退避（总计最多7次）；这是运行时调度预算，不是 Shared API 自身强制预算。成功 pin 不换 inode；延迟恢复先锁存严格 ack，再建立新请求和代次。初始化诊断不授权显示。
+- 完整 `scripts/test-*.py` 普通/`-O` 各 **547 项**通过，无 skip，测试输入 hash 稳定。包括真实纯 C helper `-O0/-O2` 执行、文件描述符夹具、独立模型与源码契约；不等于执行了 UIKit、ImageIO、Foundation、Darwin sandbox 或 notify IPC。
+- 14 生产源文件 × arm64/arm64e，以 `-target ...-apple-ios16.0`、ARC、`-Wall -Wextra -Werror` 严格对象编译 **28/28**通过，输入 hash 稳定。这里只是对象编译，尚不能当完整链接/签名/打包证明。
+- 真机矩阵全部待验；不称缓存首次失败具体根因已证实、展开波形视觉已修好或六播放器全兼容。正式构建/发布记录和下载校验只在实际完成后另行记录。
+
+本轮完整范围见 [BETA12-SUPPORT.md](BETA12-SUPPORT.md)，设备步骤见 [DEVICE-TESTS.md](DEVICE-TESTS.md)。
+
+---
+
+# IslandCanvas 0.1.0 beta 1 — 历史构建证据（非 beta12 支持范围）
 
 Date: 2026-12-10. **No device installation, injection or runtime validation was performed.**
 

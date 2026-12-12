@@ -20,7 +20,6 @@
 
 #import "ICShared.h"
 #import <ImageIO/ImageIO.h>
-#import <AVFoundation/AVFoundation.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dispatch/dispatch.h>
 #import <notify.h>
@@ -49,14 +48,14 @@ static pthread_mutex_t ICOwnCacheMutex = PTHREAD_MUTEX_INITIALIZER;
 static NSString *ICOwnCache;
 static int ICOwnCacheFD = -1;
 static struct stat ICOwnCachePin;
-static const NSUInteger ICMaxFileBytes = 100u * 1024u * 1024u;
+static ICOwnCacheInitStatus ICOwnCacheLastInitialization;
+static const NSUInteger ICMaxFileBytes = 30u * 1024u * 1024u;
 static const NSUInteger ICMaxPlistBytes = 64u * 1024u;
 static const NSUInteger ICMaxThumbnailBytes = 512u * 1024u;
 static const NSUInteger ICMaxLibraryItems = 1000;
 static const NSUInteger ICMaxGIFFrames = 1000;
 static const NSUInteger ICThumbnailPixels = 192;
 static const double ICMaxGIFDuration = 3600.0;
-static const double ICMaxVideoDuration = 21600.0;
 static NSString * const ICImageRotationAnimationKey = @"com.jsxl.islandcanvas.image-rotation";
 
 static BOOL ICFail(NSError **error, NSInteger code, NSString *message) {
@@ -186,10 +185,9 @@ static int ICOpenRemoteRootPath(const char *path, size_t length) {
  * production caller supplies Foundation's own process home and cache URL,
  * behind the main-thread/process/bundle gate, never getenv("HOME") or a path
  * argument. Normalize ONLY the system /var alias; reject every other spelling. */
-static BOOL ICCanonicalOwnCache(const char *home, const char *cache, char result[PATH_MAX]) {
-    if (!home || !cache) return NO;
+static BOOL ICOwnHomeApplicationShape(const char *home) {
+    if (!home) return NO;
     if (!strncmp(home, "/private/var/", 13)) home += 8;
-    if (!strncmp(cache, "/private/var/", 13)) cache += 8;
     const char *parent = "/var/mobile/Containers/Data/Application/";
     size_t prefix = strlen(parent), homeLength = strlen(home);
     if (homeLength != prefix + 36 || strncmp(home, parent, prefix)) return NO;
@@ -198,6 +196,13 @@ static BOOL ICCanonicalOwnCache(const char *home, const char *cache, char result
         if (i == 8 || i == 13 || i == 18 || i == 23) { if (c != '-') return NO; }
         else if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))) return NO;
     }
+    return YES;
+}
+static BOOL ICCanonicalOwnCache(const char *home, const char *cache, char result[PATH_MAX]) {
+    if (!ICOwnHomeApplicationShape(home) || !cache) return NO;
+    if (!strncmp(home, "/private/var/", 13)) home += 8;
+    if (!strncmp(cache, "/private/var/", 13)) cache += 8;
+    size_t homeLength = strlen(home);
     if (strlen(cache) != homeLength + strlen("/Library/Caches") ||
         strncmp(cache, home, homeLength) || strcmp(cache + homeLength, "/Library/Caches")) return NO;
     if (strlen(cache) + 9 > PATH_MAX) return NO;
@@ -218,35 +223,105 @@ static int ICOpenPinnedOwnCache(const char *path, size_t length, const struct st
     return fd;
 }
 BOOL ICUseExpandedRemoteStore(void) {
-    if (!NSThread.isMainThread ||
-        ![NSProcessInfo.processInfo.processName isEqualToString:@"MediaRemoteUI"] ||
-        ![NSBundle.mainBundle.bundleIdentifier.lowercaseString isEqualToString:@"com.apple.mediaremoteui"]) return NO;
+    unsigned gate = ICOCNotAttempted;
+    if (!NSThread.isMainThread) gate = ICOCThread;
+    else if (![NSProcessInfo.processInfo.processName isEqualToString:@"MediaRemoteUI"]) gate = ICOCProcess;
+    else if (![NSBundle.mainBundle.bundleIdentifier.lowercaseString isEqualToString:@"com.apple.mediaremoteui"]) gate = ICOCBundle;
+    NSTimeInterval wall = NSDate.date.timeIntervalSince1970;
     pthread_mutex_lock(&ICOwnCacheMutex);
-    if (ICOwnCacheFD >= 0) { pthread_mutex_unlock(&ICOwnCacheMutex); return YES; }
-    NSString *home = NSHomeDirectory();
-    NSURL *url = [NSFileManager.defaultManager URLForDirectory:NSCachesDirectory
-        inDomain:NSUserDomainMask appropriateForURL:nil create:NO error:NULL];
-    NSString *cache = url.isFileURL ? url.path : nil;
-    char canonical[PATH_MAX];
-    BOOL valid = home.length && cache.length &&
-        [home rangeOfString:@"\0"].location == NSNotFound &&
-        [cache rangeOfString:@"\0"].location == NSNotFound &&
-        ICCanonicalOwnCache(home.fileSystemRepresentation, cache.fileSystemRepresentation, canonical);
+    ICOwnCacheInitStatus status = {0};
+    status.timestamp = isfinite(wall) && wall > 0 && wall <= UINT32_MAX ? (uint32_t)wall : 0;
+    status.stage = gate;
+    status.attempts = (gate == ICOCNotAttempted && ICOwnCacheFD < 0 &&
+        ICOwnCacheLastInitialization.attempts < ICOC_MAX_ATTEMPTS) ?
+        ICOwnCacheLastInitialization.attempts + 1 : ICOwnCacheLastInitialization.attempts;
+    BOOL valid = NO;
     int fd = -1;
-    if (valid) {
-        if (@available(iOS 15.0, *)) fd = ICOpenPinnedOwnCache(canonical, strlen(canonical), NULL);
+    if (gate != ICOCNotAttempted) goto finished;
+    if (ICOwnCacheFD >= 0) {
+        status.stage = ICOCAlreadyPinned; status.flags = ICOCPinned;
+        valid = YES; goto finished; /* Never close or re-pin this identity. */
     }
-    struct stat st;
-    valid = fd >= 0 && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid();
-    if (valid) {
-        ICOwnCache = [[NSString alloc] initWithUTF8String:canonical];
-        ICOwnCachePin = st;
-        ICOwnCacheFD = fd; /* Never close or re-pin this process-lifetime identity. */
-        ICRoot = [[ICOwnCache stringByAppendingPathComponent:@"com.jsxl.islandcanvas.expanded"] copy];
-        ICRemoteStore = YES;
-    } else if (fd >= 0) close(fd);
+    @try {
+        do {
+            NSString *home = NSHomeDirectory();
+            if (!home.length) { status.stage = ICOCHomeUnavailable; break; }
+            NSError *foundationError = nil;
+            NSURL *url = [NSFileManager.defaultManager URLForDirectory:NSCachesDirectory
+                inDomain:NSUserDomainMask appropriateForURL:nil create:NO error:&foundationError];
+            if (!url.isFileURL || !url.path.length) {
+                status.stage = ICOCCacheURL;
+                status.error = ICOCErrorOther;
+                /* Foundation descriptions may contain paths. Never publish them.
+                 * No errno is fabricated for a non-syscall failure. */
+                if ([foundationError.domain isEqualToString:NSPOSIXErrorDomain])
+                    status.error = ICOCClassifyErrno((int)foundationError.code);
+                break;
+            }
+            status.flags |= ICOCCacheURLPresent;
+            NSString *cache = url.path;
+            const char *homePath = home.UTF8String, *cachePath = cache.UTF8String;
+            if (!homePath || !cachePath || strlen(homePath) != [home lengthOfBytesUsingEncoding:NSUTF8StringEncoding] ||
+                strlen(cachePath) != [cache lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) {
+                status.stage = ICOCPathEncoding; status.error = ICOCErrorInvalid; break;
+            }
+            if (!strcmp(homePath,"/var/mobile") || !strcmp(homePath,"/private/var/mobile"))
+                status.flags |= ICOCHomeMobile;
+            if (!ICOwnHomeApplicationShape(homePath)) {
+                status.stage = ICOCHomeShape; status.error = ICOCErrorInvalid; break;
+            }
+            status.flags |= ICOCHomeApplication;
+            char canonical[PATH_MAX];
+            if (!ICCanonicalOwnCache(homePath, cachePath, canonical)) {
+                status.stage = ICOCCacheRelationship; status.error = ICOCErrorInvalid; break;
+            }
+            status.flags |= ICOCCacheRelated;
+            if (@available(iOS 15.0, *)) {
+                status.stage = ICOCOpen;
+                fd = ICOpenRemoteRootPath(canonical, strlen(canonical));
+            } else {
+                status.stage = ICOCUnsupported; status.error = ICOCErrorUnsupported; break;
+            }
+            if (fd < 0) {
+                int saved = errno; /* Capture the failing call before anything else. */
+                status.error = ICOCClassifyErrno(saved); status.flags |= ICOCErrnoKnown;
+                if (ICOCCanRetry(status.stage,saved)) status.flags |= ICOCRetryable;
+                break;
+            }
+            struct stat st;
+            status.stage = ICOCStat;
+            if (fstat(fd, &st) < 0) {
+                int saved = errno;
+                status.error = ICOCClassifyErrno(saved); status.flags |= ICOCErrnoKnown;
+                if (ICOCCanRetry(status.stage,saved)) status.flags |= ICOCRetryable;
+                break;
+            }
+            if (!S_ISDIR(st.st_mode)) { status.stage = ICOCType; status.error = ICOCErrorNotDirectory; break; }
+            if (st.st_uid != geteuid()) { status.stage = ICOCOwner; status.error = ICOCErrorDenied; break; }
+            status.stage = ICOCIdentity; /* Exact Foundation-derived path before the first pin. */
+            NSString *ownPath = [[NSString alloc] initWithUTF8String:canonical];
+            NSString *rootPath = [ownPath stringByAppendingPathComponent:@"com.jsxl.islandcanvas.expanded"];
+            if (!ownPath || !rootPath) { status.stage = ICOCPathEncoding; status.error = ICOCErrorInvalid; break; }
+            ICOwnCache = ownPath; ICOwnCachePin = st;
+            ICOwnCacheFD = fd; fd = -1;
+            ICRoot = [rootPath copy]; ICRemoteStore = YES;
+            status.stage = ICOCReady; status.flags |= ICOCPinned; valid = YES;
+        } while (0);
+    } @catch (__unused NSException *exception) {
+        status.stage = ICOCException; status.error = ICOCErrorOther;
+        status.flags &= ~(unsigned)ICOCRetryable;
+    }
+finished:
+    if (fd >= 0) close(fd);
+    ICOwnCacheLastInitialization = status;
     pthread_mutex_unlock(&ICOwnCacheMutex);
     return valid;
+}
+ICOwnCacheInitStatus ICExpandedOwnCacheInitializationStatus(void) {
+    pthread_mutex_lock(&ICOwnCacheMutex);
+    ICOwnCacheInitStatus status = ICOwnCacheLastInitialization;
+    pthread_mutex_unlock(&ICOwnCacheMutex);
+    return status;
 }
 NSString *ICExpandedOwnCachePath(void) {
     pthread_mutex_lock(&ICOwnCacheMutex);
@@ -414,6 +489,37 @@ static BOOL ICAtomicPlist(int dir, NSString *name, NSDictionary *dict, NSError *
 static NSDictionary *ICSettingsLocked(int root) {
     return ICNormalizeSettings(ICPlistAt(root, @"settings.plist") ?: ICDefaults());
 }
+// BEGIN PORTABLE IMAGE-ONLY MEDIA HELPERS
+static int ICMediaBytesAllowed(uint64_t length) {
+    return length > 0 && length <= ICMaxFileBytes;
+}
+/* A closed set matching the existing ImageIO UTI map. No extension-based
+ * decoder selection and no AVFoundation fallback, including renamed movies. */
+static int ICMediaEncodedType(const unsigned char *bytes, size_t length) {
+    if (!bytes || !ICMediaBytesAllowed(length)) return 0;
+    if (length >= 8 && !memcmp(bytes, "\211PNG\r\n\032\n", 8)) return 2;
+    if (length >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff) return 1;
+    if (length >= 10 && (!memcmp(bytes, "GIF87a", 6) || !memcmp(bytes, "GIF89a", 6))) return 3;
+    if (length >= 8 && (!memcmp(bytes, "II\052\000", 4) || !memcmp(bytes, "MM\000\052", 4))) return 6;
+    if (length >= 26 && !memcmp(bytes, "BM", 2)) return 7;
+    if (length >= 12 && !memcmp(bytes, "RIFF", 4) && !memcmp(bytes + 8, "WEBP", 4)) return 8;
+    if (length >= 16 && !memcmp(bytes + 4, "ftyp", 4)) {
+        uint32_t box = ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) |
+            ((uint32_t)bytes[2] << 8) | bytes[3];
+        if (box < 16 || box > length || (box & 3)) return 0;
+        int heif = 0;
+        for (size_t i = 8; i + 4 <= box; i += 4) {
+            if (i == 12) continue; // minor_version is not a compatible brand.
+            if (!memcmp(bytes + i, "heic", 4) || !memcmp(bytes + i, "heix", 4) ||
+                !memcmp(bytes + i, "hevc", 4) || !memcmp(bytes + i, "hevx", 4)) return 4;
+            if (!memcmp(bytes + i, "mif1", 4) || !memcmp(bytes + i, "msf1", 4)) heif = 5;
+        }
+        return heif;
+    }
+    return 0;
+}
+// END PORTABLE IMAGE-ONLY MEDIA HELPERS
+
 static NSString *ICFileKind(id filename) {
     if (![filename isKindOfClass:NSString.class]) return nil;
     static NSDictionary *names;
@@ -421,9 +527,15 @@ static NSString *ICFileKind(id filename) {
     dispatch_once(&once, ^{
         names = @{ @"media.jpg":@"image", @"media.png":@"image", @"media.heic":@"image",
             @"media.heif":@"image", @"media.tif":@"image", @"media.bmp":@"image",
-            @"media.webp":@"image", @"media.gif":@"gif", @"media.mov":@"video", @"media.mp4":@"video" };
+            @"media.webp":@"image", @"media.gif":@"gif" };
     });
     return names[filename];
+}
+static BOOL ICImageAssetManifest(NSDictionary *asset) {
+    if (![asset isKindOfClass:NSDictionary.class]) return NO;
+    NSString *kind = ICFileKind(asset[@"filename"]);
+    return kind && [kind isEqual:asset[@"kind"]] &&
+        (!asset[@"type"] || [kind isEqual:asset[@"type"]]);
 }
 static NSDictionary *ICMetadataAt(int library, NSString *assetID) {
     if (!ICUUID(assetID)) return nil;
@@ -433,9 +545,9 @@ static NSDictionary *ICMetadataAt(int library, NSString *assetID) {
     NSString *name = ICName(raw[@"name"]), *kind = ICFileKind(raw[@"filename"]);
     id number = raw[@"duration"];
     double duration = [number isKindOfClass:NSNumber.class] ? [number doubleValue] : NAN;
-    double maximum = [kind isEqualToString:@"gif"] ? ICMaxGIFDuration : ICMaxVideoDuration;
-    BOOL valid = [ICUUID(raw[@"id"]) isEqualToString:assetID] && name && kind &&
-        [kind isEqual:raw[@"kind"]] && isfinite(duration) && duration >= 0 && duration <= maximum &&
+    double maximum = [kind isEqualToString:@"gif"] ? ICMaxGIFDuration : 0;
+    BOOL valid = [ICUUID(raw[@"id"]) isEqualToString:assetID] && name && ICImageAssetManifest(raw) &&
+        isfinite(duration) && duration >= 0 && duration <= maximum &&
         ([kind isEqualToString:@"image"] ? duration == 0 : duration > 0) &&
         ICFileStat(dir, raw[@"filename"], ICMaxFileBytes, NULL, NULL);
     close(dir);
@@ -677,6 +789,14 @@ static NSArray<NSNumber *> *ICFrameDurations(CGImageSourceRef source, BOOL (^can
     }
     return durations;
 }
+static BOOL ICImageSignatureMatches(NSData *data, NSString *filename) {
+    int encoded = ICMediaEncodedType(data.bytes, data.length);
+    if ([filename isEqualToString:@"media.heic"] || [filename isEqualToString:@"media.heif"])
+        return encoded == 4 || encoded == 5; // ImageIO still must identify HEIC/HEIF.
+    NSDictionary *codes = @{@"media.jpg":@1, @"media.png":@2, @"media.gif":@3,
+        @"media.tif":@6, @"media.bmp":@7, @"media.webp":@8};
+    return encoded && [codes[filename] intValue] == encoded;
+}
 static NSDictionary *ICImageDescription(CGImageSourceRef source, BOOL (^cancelled)(void), NSError **error) {
     NSString *filename = ICImageFilename(source);
     size_t count = CGImageSourceGetCount(source);
@@ -684,6 +804,9 @@ static NSDictionary *ICImageDescription(CGImageSourceRef source, BOOL (^cancelle
         ICFail(error, 11, @"Unsupported, incomplete, or oversized image."); return nil;
     }
     BOOL gif = [filename isEqualToString:@"media.gif"];
+    if (!gif && count != 1) {
+        ICFail(error, 11, @"Only static images or GIF animation are supported."); return nil;
+    }
     NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
     if (!ICDimensions(props, gif, error)) return nil;
     NSArray *delays = gif ? ICFrameDurations(source, cancelled, error) : @[];
@@ -694,80 +817,8 @@ static NSDictionary *ICImageDescription(CGImageSourceRef source, BOOL (^cancelle
         @"duration":@(duration), @"delays":delays };
 }
 
-/* Restrict AVFoundation to the one copied local file. In particular, QuickTime
- * reference movies must not cause a read from another local path or the web. */
-static AVURLAsset *ICVideoAsset(NSURL *url, BOOL (^cancelled)(void), NSError **error) {
-    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:@{
-        AVURLAssetPreferPreciseDurationAndTimingKey:@YES,
-        AVURLAssetAllowsCellularAccessKey:@NO,
-        AVURLAssetReferenceRestrictionsKey:@(AVAssetReferenceRestrictionForbidAll) }];
-    NSArray *keys = @[@"tracks", @"duration", @"playable", @"hasProtectedContent"];
-    dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    [asset loadValuesAsynchronouslyForKeys:keys completionHandler:^{ dispatch_semaphore_signal(done); }];
-    BOOL loaded = NO;
-    for (NSUInteger i = 0; i < 150; ++i) {
-        if (cancelled && cancelled()) { [asset cancelLoading]; ICFail(error, 8, @"Loading cancelled."); return nil; }
-        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC)) == 0) {
-            loaded = YES; break;
-        }
-    }
-    if (!loaded) { [asset cancelLoading]; ICFail(error, 12, @"Video inspection timed out."); return nil; }
-    for (NSString *key in keys) {
-        NSError *failure = nil;
-        if ([asset statusOfValueForKey:key error:&failure] != AVKeyValueStatusLoaded) {
-            if (error) *error = failure ?: [NSError errorWithDomain:@"com.jsxl.islandcanvas.media"
-                code:13 userInfo:@{NSLocalizedDescriptionKey:@"Video could not be inspected."}];
-            return nil;
-        }
-    }
-    double seconds = CMTimeGetSeconds(asset.duration);
-    NSArray<AVAssetTrack *> *tracks = [asset tracksWithMediaType:AVMediaTypeVideo];
-    if (!asset.playable || asset.hasProtectedContent || !tracks.count || !isfinite(seconds) ||
-        seconds <= 0 || seconds > ICMaxVideoDuration) {
-        ICFail(error, 14, @"Video must be playable, unprotected, finite, and at most six hours."); return nil;
-    }
-    if (tracks.count > 4) { ICFail(error, 15, @"Video contains too many video tracks."); return nil; }
-    for (AVAssetTrack *track in tracks) {
-        CGSize size = track.naturalSize;
-        double width = fabs(size.width), height = fabs(size.height);
-        if (!isfinite(width) || !isfinite(height) || width < 1 || height < 1 ||
-            width > 8192 || height > 8192 || width * height > 40000000) {
-            ICFail(error, 15, @"Video dimensions exceed the decoding limits."); return nil;
-        }
-    }
-    return asset;
-}
-static UIImage *ICVideoThumbnail(AVAsset *asset, NSError **error) {
-    AVAssetImageGenerator *generator = [[AVAssetImageGenerator alloc] initWithAsset:asset];
-    generator.maximumSize = CGSizeMake(ICThumbnailPixels, ICThumbnailPixels);
-    generator.appliesPreferredTrackTransform = YES;
-    generator.requestedTimeToleranceBefore = CMTimeMakeWithSeconds(.25, 600);
-    generator.requestedTimeToleranceAfter = CMTimeMakeWithSeconds(.25, 600);
-    CMTime time = CMTimeMakeWithSeconds(fmin(.1, CMTimeGetSeconds(asset.duration) / 2), 600);
-    dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    __block UIImage *image = nil;
-    __block NSError *failure = nil;
-    [generator generateCGImagesAsynchronouslyForTimes:@[[NSValue valueWithCMTime:time]]
-        completionHandler:^(CMTime requested, CGImageRef cg, CMTime actual,
-            AVAssetImageGeneratorResult result, NSError *issue) {
-            (void)requested; (void)actual;
-            if (result == AVAssetImageGeneratorSucceeded && cg &&
-                CGImageGetWidth(cg) <= ICThumbnailPixels && CGImageGetHeight(cg) <= ICThumbnailPixels)
-                image = [UIImage imageWithCGImage:cg scale:1 orientation:UIImageOrientationUp];
-            failure = issue;
-            dispatch_semaphore_signal(done);
-        }];
-    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0) {
-        [generator cancelAllCGImageGeneration]; ICFail(error, 16, @"Video thumbnail timed out."); return nil;
-    }
-    if (!image) {
-        if (failure && error) *error = failure;
-        else ICFail(error, 17, @"Video thumbnail could not be decoded.");
-    }
-    return image;
-}
 static BOOL ICCopyInput(int input, int stage, off_t expectedSize, NSError **error) {
-    int output = openat(stage, "source.mov", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    int output = openat(stage, "source.image", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (output < 0) return ICPosixFail(error, @"Create imported media");
     uint8_t buffer[65536];
     NSUInteger copied = 0;
@@ -777,7 +828,7 @@ static BOOL ICCopyInput(int input, int stage, off_t expectedSize, NSError **erro
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) { ok = ICPosixFail(error, @"Read source media"); break; }
         if (!n) break;
-        if ((NSUInteger)n > ICMaxFileBytes - copied) { ok = ICFail(error, 18, @"Media exceeds 100 MiB."); break; }
+        if ((NSUInteger)n > ICMaxFileBytes - copied) { ok = ICFail(error, 18, @"Image/GIF exceeds 30MB (31457280 bytes)."); break; }
         if (!ICWriteAll(output, buffer, (NSUInteger)n, error)) { ok = NO; break; }
         copied += (NSUInteger)n;
     }
@@ -810,7 +861,7 @@ NSDictionary *ICImportAsset(NSURL *fileURL, NSString *displayName, NSError **err
     if (input < 0) { ICPosixFail(error, @"Open imported media"); return nil; }
     struct stat st;
     if (fstat(input, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (uint64_t)st.st_size > ICMaxFileBytes) {
-        close(input); ICFail(error, 22, @"Media must be a nonempty regular file, at most 100 MiB."); return nil;
+        close(input); ICFail(error, 22, @"Image/GIF must be a nonempty regular file, at most 30MB (31457280 bytes)."); return nil;
     }
     NSString *assetID = NSUUID.UUID.UUIDString;
     NSString *stageName = [@".import-" stringByAppendingString:assetID];
@@ -830,30 +881,31 @@ NSDictionary *ICImportAsset(NSURL *fileURL, NSString *displayName, NSError **err
     NSDictionary *result = nil;
     do {
         if (!ICCopyInput(input, stage, st.st_size, error)) break;
-        NSData *data = ICDataAt(stage, @"source.mov", ICMaxFileBytes, YES, error);
-        if (!data) break;
+        NSData *data = ICDataAt(stage, @"source.image", ICMaxFileBytes, YES, error);
+        if (!data || !ICMediaEncodedType(data.bytes, data.length)) {
+            ICFail(error, 11, @"Unsupported image/GIF signature; video is not supported."); break;
+        }
         CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data,
             (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO});
         NSDictionary *description = nil;
         UIImage *thumbnail = nil;
         if (source) {
             description = ICImageDescription(source, nil, error);
+            if (description && !ICImageSignatureMatches(data, description[@"filename"])) {
+                ICFail(error, 11, @"Image signature does not match its decoded type."); description = nil;
+            }
             if (description) thumbnail = ICDecodeThumbnail(source, 0);
             CFRelease(source);
             if (!description) break;
         } else {
-            NSURL *url = [NSURL fileURLWithPath:[[[ICRoot stringByAppendingPathComponent:@"Library"]
-                stringByAppendingPathComponent:stageName] stringByAppendingPathComponent:@"source.mov"]];
-            AVURLAsset *video = ICVideoAsset(url, nil, error);
-            if (!video) break;
-            thumbnail = ICVideoThumbnail(video, error);
-            description = @{ @"filename":@"media.mov", @"kind":@"video", @"duration":@(CMTimeGetSeconds(video.duration)) };
+            ICFail(error, 11, @"Only supported static images/GIF are accepted; video is not supported.");
+            break;
         }
         if (!thumbnail) { ICFail(error, 23, @"Media preview could not be decoded."); break; }
         NSData *png = UIImagePNGRepresentation(thumbnail);
         if (!png.length || png.length > ICMaxThumbnailBytes) { ICFail(error, 24, @"Media preview exceeds the storage limit."); break; }
         NSString *filename = description[@"filename"];
-        if (renameat(stage, "source.mov", stage, filename.fileSystemRepresentation) < 0) {
+        if (renameat(stage, "source.image", stage, filename.fileSystemRepresentation) < 0) {
             ICPosixFail(error, @"Name imported media"); break;
         }
         NSString *name = ICName(displayName) ?: ICName(fileURL.lastPathComponent.stringByDeletingPathExtension) ?: @"Untitled";
@@ -955,9 +1007,6 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
 @class ICDisplayProxy;
 @interface ICMediaView ()
 @property(nonatomic, strong) UIImageView *imageView;
-@property(nonatomic, strong) AVQueuePlayer *player;
-@property(nonatomic, strong) AVPlayerLooper *looper;
-@property(nonatomic, strong) AVPlayerLayer *videoLayer;
 @property(nonatomic, strong) CADisplayLink *displayLink;
 @property(nonatomic, strong) NSOperationQueue *decodeQueue;
 @property(nonatomic, strong) ICMediaTicket *ticket;
@@ -966,7 +1015,6 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
 @property(nonatomic) NSUInteger frameIndex;
 @property(nonatomic) BOOL framePending;
 @property(nonatomic) BOOL applicationActive;
-@property(nonatomic) BOOL observingVideoReady;
 @property(nonatomic) double gifClock;
 @property(nonatomic) double lastTimestamp;
 - (void)tick:(CADisplayLink *)link;
@@ -981,7 +1029,6 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
 - (void)tick:(CADisplayLink *)link { [self.view tick:link]; }
 @end
 
-static char ICVideoReadyContext;
 @implementation ICMediaView
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) [self configureMediaView];
@@ -1017,9 +1064,6 @@ static char ICVideoReadyContext;
     [_decodeQueue cancelAllOperations];
     [_displayLink invalidate];
     [_imageView.layer removeAnimationForKey:ICImageRotationAnimationKey];
-    if (_observingVideoReady)
-        [_videoLayer removeObserver:self forKeyPath:@"readyForDisplay" context:&ICVideoReadyContext];
-    [_player pause]; [_looper disableLooping]; [_player removeAllItems];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 - (void)applicationBecameActive { self.applicationActive = YES; [self updatePlayback]; }
@@ -1046,40 +1090,23 @@ static char ICVideoReadyContext;
     if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ self.fitMode = fitMode; }); return; }
     _fitMode = fitMode == 1 ? 1 : 0;
     self.imageView.contentMode = _fitMode ? UIViewContentModeScaleAspectFill : UIViewContentModeScaleAspectFit;
-    self.videoLayer.videoGravity = _fitMode ? AVLayerVideoGravityResizeAspectFill : AVLayerVideoGravityResizeAspect;
 }
 - (BOOL)readyToPresent {
-    return self.videoLayer ? self.videoLayer.readyForDisplay : self.imageView.image != nil;
+    return self.imageView.image != nil;
 }
 - (void)setContentVisible:(BOOL)contentVisible {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ self.contentVisible = contentVisible; }); return;
     }
     _contentVisible = contentVisible;
-    /* Suppress output only, not the UIView/decoder. Video must still buffer a
-     * first frame while original system content remains the visible output. */
+    /* Suppress output only; keep the validated image/GIF decoder available. */
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     self.imageView.layer.opacity = contentVisible ? 1 : 0;
-    self.videoLayer.opacity = contentVisible ? 1 : 0;
     [CATransaction commit];
 }
 - (void)notifyContentReadyChanged {
     void (^handler)(void) = self.contentReadyChanged;
     if (handler) handler();
-}
-- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
-                      change:(NSDictionary<NSKeyValueChangeKey,id> *)change context:(void *)context {
-    if (context != &ICVideoReadyContext) {
-        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context]; return;
-    }
-    NSUInteger generation = self.generation;
-    __weak typeof(self) weakSelf = self;
-    void (^commit)(void) = ^{
-        ICMediaView *view = weakSelf;
-        if (view && generation == view.generation && object == view.videoLayer)
-            [view notifyContentReadyChanged];
-    };
-    if (NSThread.isMainThread) commit(); else dispatch_async(dispatch_get_main_queue(), commit);
 }
 - (void)setHidden:(BOOL)hidden {
     if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ self.hidden = hidden; }); return; }
@@ -1093,9 +1120,6 @@ static char ICVideoReadyContext;
 - (void)didMoveToSuperview { [super didMoveToSuperview]; [self updatePlayback]; }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    self.videoLayer.frame = self.bounds;
-    [CATransaction commit];
     [self updatePlayback];
 }
 - (BOOL)shouldPlay {
@@ -1117,7 +1141,7 @@ static char ICVideoReadyContext;
 - (void)updateImageRotation:(BOOL)playing {
     CALayer *layer = self.imageView.layer;
     if (!self.rotatesImages || !playing || !self.imageView.image ||
-        self.imageView.hidden || self.player || self.videoLayer) {
+        self.imageView.hidden) {
         [layer removeAnimationForKey:ICImageRotationAnimationKey];
         return;
     }
@@ -1141,12 +1165,6 @@ static char ICVideoReadyContext;
     BOOL paused = !playing || !self.gif;
     if (self.displayLink.paused != paused) self.lastTimestamp = 0;
     self.displayLink.paused = paused;
-    if (self.player) {
-        self.player.muted = YES; self.player.volume = 0;
-        if (playing) {
-            if (fabs(self.player.rate - self.speed) > .001) [self.player playImmediatelyAtRate:(float)self.speed];
-        } else [self.player pause];
-    }
 }
 - (void)loadAsset:(NSDictionary *)asset {
     if (!NSThread.isMainThread) {
@@ -1159,18 +1177,11 @@ static char ICVideoReadyContext;
     self.ticket = [ICMediaTicket new];
     ICMediaTicket *ticket = self.ticket;
     NSUInteger generation = ++self.generation;
-    if (self.observingVideoReady) {
-        [self.videoLayer removeObserver:self forKeyPath:@"readyForDisplay" context:&ICVideoReadyContext];
-        self.observingVideoReady = NO;
-    }
-    [self.player pause]; [self.looper disableLooping]; [self.player removeAllItems];
-    [self.videoLayer removeFromSuperlayer];
-    self.player = nil; self.looper = nil; self.videoLayer = nil;
     self.imageView.image = nil; self.imageView.hidden = NO;
     self.gif = nil; self.gifClock = 0; self.lastTimestamp = 0;
     self.framePending = NO; self.frameIndex = NSNotFound;
     [self updatePlayback];
-    NSString *uuid = [asset isKindOfClass:NSDictionary.class] ? ICUUID(asset[@"id"]) : nil;
+    NSString *uuid = ICImageAssetManifest(asset) ? ICUUID(asset[@"id"]) : nil;
     if (!uuid) return;
     __weak typeof(self) weakSelf = self;
     [self.decodeQueue addOperationWithBlock:^{
@@ -1181,7 +1192,7 @@ static char ICVideoReadyContext;
             ICWithStore(^BOOL(int root, NSError **error) {
                 (void)error;
                 stored = ICAssetLocked(root, uuid);
-                if (!stored || [stored[@"kind"] isEqualToString:@"video"]) return YES;
+                if (!stored) return YES;
                 int library = ICOpenLibrary(root, NO, NULL);
                 int dir = library >= 0 ? openat(library, uuid.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
                 if (dir >= 0) { data = ICDataAt(dir, stored[@"filename"], ICMaxFileBytes, YES, NULL); close(dir); }
@@ -1191,15 +1202,13 @@ static char ICVideoReadyContext;
             if (!stored || ticket.cancelled) return;
             UIImage *image = nil;
             ICGIFDecoder *gif = nil;
-            AVURLAsset *video = nil;
-            if ([stored[@"kind"] isEqualToString:@"video"]) {
-                NSString *path = ICAssetPath(stored);
-                if (path) video = ICVideoAsset([NSURL fileURLWithPath:path], ^BOOL{ return ticket.cancelled; }, NULL);
-            } else if (data) {
+            if (data && ICMediaEncodedType(data.bytes, data.length)) {
                 CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data,
                     (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO});
                 NSDictionary *description = source ? ICImageDescription(source, ^BOOL{ return ticket.cancelled; }, NULL) : nil;
-                if (description && [description[@"kind"] isEqual:stored[@"kind"]]) {
+                if (description && [description[@"kind"] isEqual:stored[@"kind"]] &&
+                    [description[@"filename"] isEqual:stored[@"filename"]] &&
+                    ICImageSignatureMatches(data, description[@"filename"])) {
                     if ([stored[@"kind"] isEqualToString:@"gif"]) {
                         gif = [ICGIFDecoder new]; gif.source = source; source = NULL;
                         gif.delays = description[@"delays"]; gif.duration = [description[@"duration"] doubleValue];
@@ -1214,26 +1223,6 @@ static char ICVideoReadyContext;
                 if (!view || ticket.cancelled || generation != view.generation) return;
                 view.imageView.image = image;
                 view.gif = image ? gif : nil; view.frameIndex = image ? 0 : NSNotFound;
-                if (video) {
-                    AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:video];
-                    item.preferredForwardBufferDuration = 2;
-                    item.preferredMaximumResolution = CGSizeMake(640, 640);
-                    AVQueuePlayer *player = [AVQueuePlayer queuePlayerWithItems:@[]];
-                    player.muted = YES; player.volume = 0;
-                    player.preventsDisplaySleepDuringVideoPlayback = NO;
-                    player.automaticallyWaitsToMinimizeStalling = YES;
-                    view.player = player;
-                    view.looper = [AVPlayerLooper playerLooperWithPlayer:player templateItem:item];
-                    view.videoLayer = [AVPlayerLayer playerLayerWithPlayer:player];
-                    view.videoLayer.opacity = view.contentVisible ? 1 : 0;
-                    view.videoLayer.frame = view.bounds;
-                    view.videoLayer.videoGravity = view.fitMode ? AVLayerVideoGravityResizeAspectFill : AVLayerVideoGravityResizeAspect;
-                    [view.layer addSublayer:view.videoLayer];
-                    view.imageView.hidden = YES;
-                    [view.videoLayer addObserver:view forKeyPath:@"readyForDisplay"
-                        options:NSKeyValueObservingOptionNew context:&ICVideoReadyContext];
-                    view.observingVideoReady = YES;
-                }
                 [view updatePlayback];
                 /* Content is still suppressed for native presentations. The
                  * synchronous coordinator validates/hides/reveals in one CA

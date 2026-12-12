@@ -337,7 +337,9 @@ state.root.window != ICXContinuityWindow
 
     def test_exact_hooks_scope_no_enum_no_parent(self):
         init = block(R,'static void ICExpandedInitialize(void)')
-        self.need(init,'@"com.apple.mediaremoteui"\n@"MediaRemoteUI"\nversion < 16 || version > 17')
+        self.need(init,'@"com.apple.mediaremoteui"\n@"MediaRemoteUI"\nif (!ICStartupTargetSupported()) return;')
+        self.order(init,'ICStartupTargetSupported()', 'bundleIdentifier.lowercaseString', 'dispatch_async(')
+        self.assertNotIn('version < 16 || version > 17', init)
         install = fn('Install')
         self.assertEqual(re.findall(r'NSClassFromString\(@"([^"]+)"\)',install),
                          ['MRUActivityNowPlayingView','MRUWaveformView','MRUActivityNowPlayingViewController'])
@@ -409,7 +411,7 @@ layer.hidden = hidden
             self.assertEqual(fn('Poll').count(token),2)
 
     def test_token_ack_order_heartbeat_and_events(self):
-        request, read, start = map(fn,('RequestStore','ReadStore','Start'))
+        request, read, start = map(fn,('RequestStore','ReadStore','ActivateStore'))
         self.order(request,'++ICXReadGeneration','NSUUID.UUID.UUIDString','ICXAwaitingBridge = YES',
                    'ICXInvalidate()','ICXPublishedAt = 0','ICXRefresh()',
                    'ICExpandedRequestMirrorWithStatus(request, &status)')
@@ -438,7 +440,7 @@ if (ICXAwaitingBridge) ICXRequestStore(NO)
 ICXReadStore(); ICXPoll(NO)''')
 
     def test_bootstrap_nil_ack_and_permanent_settings_barrier(self):
-        request, read, start = map(fn,('RequestStore','ReadStore','Start'))
+        request, read, start = map(fn,('RequestStore','ReadStore','ActivateStore'))
         self.assertRegex(R,r'static BOOL ICXBridgeAckRequired(?:\s*=\s*NO)?\s*[,;]')
         settings = block(start,'notify_register_dispatch(ICSettingsNotification')
         self.order(settings,'ICXBridgeAckRequired = YES','ICXRequestStore(YES)')
@@ -447,7 +449,9 @@ ICXReadStore(); ICXPoll(NO)''')
         # Static zero initialization (or explicit NO) only; a successful ack must
         # NEVER clear this process-lifetime settings barrier.
         assignments = re.findall(r'\bICXBridgeAckRequired\s*=(?!=)\s*(\w+)',R)
-        self.assertIn(assignments,(['YES'],['NO','YES']))
+        self.assertIn(assignments,(['YES','YES','YES'],['NO','YES','YES','YES']))
+        self.assertIn('if (delayed) ICXBridgeAckRequired = YES;', start)
+        self.assertIn('ICXBridgeAckRequired = YES;', fn('Start'))
         guard = '''if (!valid || !ICXRequestedID ||
             (acknowledged ? ![acknowledged isEqualToString:ICXRequestedID] : ICXBridgeAckRequired))'''
         self.assertIn(re.sub(r'\s+','',guard),re.sub(r'\s+','',read))
@@ -545,7 +549,7 @@ ICXRequestNotified = [status[@"requestNotified"] boolValue]''')
             bridgeReadState requestStage requestPersisted requestNotified requestRootStage
             requestRootError readStage readRootStage readRootError'''.split())
         self.assertRegex(status,r'@"diagnosticSchema"\s*:\s*@4\b')
-        self.assertRegex(status,r'@"version"\s*:\s*@"0\.1\.0-beta\.11"')
+        self.assertRegex(status,r'@"version"\s*:\s*@"0\.1\.0-beta\.12"')
         for key,value in [('bridgeAwaitingAck','@(ICXAwaitingBridge)'),
                           ('bridgeAckRequired','@(ICXBridgeAckRequired)'),
                           ('bridgeReadState','ICXBridgeReadState'),
@@ -631,22 +635,86 @@ ICXRequestNotified = [status[@"requestNotified"] boolValue]''')
 
 
 class Compact(unittest.TestCase):
-    # Compact beta.8 baseline (743a276), SHA-256; allow only beta.8 -> beta.11.
+    # Compact beta.8 baseline (743a276), SHA-256. Only the diagnostic version,
+    # closed startup policy and exact native-only settings projection differ;
+    # reverse those precise edits before hashing. No other layout/playback or
+    # floating-view implementation changes are hidden.
     # Hardcoded hashes enforce depth-1 checkout too; never skip or invoke git.
-    def test_tweak_only_diagnostic_version(self):
+    def test_tweak_only_diagnostic_version_and_startup_target_gate(self):
         b = (ROOT/'src/Tweak.m').read_bytes()
-        old,new = b'@"version":@"0.1.0-beta.8"',b'@"version":@"0.1.0-beta.11"'
+        old,new = b'@"version":@"0.1.0-beta.8"',b'@"version":@"0.1.0-beta.12"'
         self.assertEqual(b.count(new),1)
         self.assertEqual(b.count(old),0)
-        self.assertEqual(hashlib.sha256(b.replace(new,old)).hexdigest(),
+        added_import = b'#import "../Shared/ICDeviceSupport.h"\n'
+        self.assertEqual(b.count(added_import),1)
+        current_constructor = b'''__attribute__((constructor)) static void ICInitialize(void) {
+    @autoreleasepool {
+        if (!ICStartupTargetSupported()) return;
+        NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
+        NSString *process = NSProcessInfo.processInfo.processName;
+        if (![bundle isEqualToString:@"com.apple.springboard"] &&
+            ![process isEqualToString:@"SpringBoard"]) return;
+        dispatch_async(dispatch_get_main_queue(), ^{ ICStart(); });
+    }
+}'''
+        baseline_constructor = b'''__attribute__((constructor)) static void ICInitialize(void) {
+    @autoreleasepool {
+        NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
+        NSString *process = NSProcessInfo.processInfo.processName;
+        if (![bundle isEqualToString:@"com.apple.springboard"] &&
+            ![process isEqualToString:@"SpringBoard"]) return;
+        NSOperatingSystemVersion version = NSProcessInfo.processInfo.operatingSystemVersion;
+        if (version.majorVersion < 15 || version.majorVersion > 17) return;
+        dispatch_async(dispatch_get_main_queue(), ^{ ICStart(); });
+    }
+}'''
+        self.assertEqual(b.count(current_constructor),1)
+        native_projection = b'''                /* Native-only runtime projection; preserve the stored legacy
+                 * mode for rollback, but never activate a compatibility window. */
+                NSMutableDictionary *nativeSettings = [settings mutableCopy] ?: [NSMutableDictionary dictionary];
+                nativeSettings[@"mode"] = @1;
+                ICSettings = [nativeSettings copy];'''
+        self.assertEqual(b.count(native_projection), 1)
+        reload = block(b.decode(), 'static void ICReloadSettings(void) {')
+        self.assertLess(reload.index('generation != ICStoreGeneration'), reload.index('nativeSettings[@"mode"] = @1'))
+        self.assertLess(reload.index('ICSettings = [nativeSettings copy]'), reload.index('ICRefresh()'))
+        self.assertNotIn('ICWriteSettings', reload)
+        restored = b.replace(native_projection, b'                ICSettings = settings ?: @{};')
+        restored = restored.replace(added_import,b'').replace(current_constructor,baseline_constructor).replace(new,old)
+        self.assertEqual(hashlib.sha256(restored).hexdigest(),
                          '4f3ed87dc49ccc1fd08cc71751affb619c28d566b668237ba4fa5d9dde495d36')
 
-    def test_shared_media_tail(self):
-        b = (ROOT/'Shared/ICShared.m').read_bytes()
-        tag = b'/* A cancellation ticket crosses worker/main queues; UIView state never does. */'
-        self.assertEqual(b.count(tag),1)
-        self.assertEqual(hashlib.sha256(b[b.index(tag):]).hexdigest(),
-                         '2dd49d50d334d4bf4f44be5412298b025045c68741e20c64a0646de360f12bb7')
+    def test_shared_image_lifecycle_preserved_and_video_removed(self):
+        # beta12 intentionally removes the video implementation: never bless a
+        # new whole-tail hash. Keep baseline hashes for unchanged GIF/cancel and
+        # visibility/setter logic; validate the changed loader's new boundaries.
+        s = (ROOT/'Shared/ICShared.m').read_text()
+        tag = '/* A cancellation ticket crosses worker/main queues; UIView state never does. */'
+        self.assertEqual(s.count(tag), 1)
+        decoder = s[s.index(tag):s.index('@class ICDisplayProxy;')]
+        self.assertEqual(hashlib.sha256(decoder.encode()).hexdigest(),
+                         '2b684ef129acc45b63253f8d145a73783a0d31fa52638439914fe0a9f8b1d3c8')
+        unchanged = {
+            '- (void)configureMediaView {': '0488ae5a8e3caf7be88b40f93e30c2ffacd08fd056197f8421e154dba7f5846b',
+            '- (BOOL)shouldPlay {': '22edd11b9ba4dbffebd986da06cda9d9f8785756553e8cf649abbc68ce525181',
+            '- (void)setSpeed:': 'f3158cbc242f4bdf8303d42a3b13e1243521e9d91b2f90e155b543e1b85634fc',
+            '- (void)setRotatesImages:': '66e8beda2776d90b00e07235f5194fcdb6d1bca20255e0375e75aae361424e5c',
+            '- (void)setRotationDuration:': 'f41b6d09c64089c47a94ccb10e49b831c2653d88b86f702f2c2f3c0930e9e73c',
+            '- (void)setActive:': '273b65f869f9b4f5896e22d0e03d03f4556dca9399794d5eaa10800ce2af0d08',
+            '- (void)setHidden:': 'dd6b3aae1d2a256696f3f103077009036b0bd28fa6a8f3c174fda657c246e767',
+            '- (void)setAlpha:': 'ade2073ba4f7036fb2049361dc3c5c5c3c0bf1bda4bb4626a747e0c45b6ad6ff',
+        }
+        for marker, expected in unchanged.items():
+            self.assertEqual(hashlib.sha256(block(s, marker).encode()).hexdigest(), expected, marker)
+        self.assertNotRegex(s, r'AVQueuePlayer|AVPlayerLayer|AVURLAsset|ICVideoAsset')
+        load = block(s, '- (void)loadAsset:')
+        for token in ('ICImageAssetManifest(asset)', 'ICMediaEncodedType(data.bytes, data.length)',
+                      'ICImageSignatureMatches(data, description[@"filename"])',
+                      'ticket.cancelled', 'generation != view.generation',
+                      '[view notifyContentReadyChanged]'):
+            self.assertIn(token, load)
+        self.assertLess(load.index('ICImageAssetManifest(asset)'), load.index('[self.decodeQueue addOperationWithBlock:'))
+        self.assertIn('return self.imageView.image != nil;', block(s, '- (BOOL)readyToPresent'))
 
     def test_complete_selected_asset(self):
         s = (ROOT/'Shared/ICShared.m').read_bytes().decode()

@@ -143,11 +143,14 @@ class DecorationsContracts(unittest.TestCase):
             if name != 'Decorations':
                 self.assertTrue(any(i.get('action') == 'editNumericValue' for i in page['items']))
         copy = ''.join(i.get('footerText', '') for p in PAGES.values() for i in p['items'])
-        self.assertIn('不隐藏非录屏点', copy)
+        self.assertIn('不隐藏麦克风、摄像头等非录屏点', copy)
         self.assertIn('麦克风', copy)
         self.assertIn('摄像头', copy)
         self.assertIn('不代表', copy)
-        self.assertIn('8 MiB', copy)
+        self.assertIn('30 MiB', copy)
+        self.assertIn('31,457,280 字节', copy)
+        self.assertIn('不接受视频', copy)
+        self.assertNotIn('8 MiB', copy)
 
 
 class ProductionCHelpers(unittest.TestCase):

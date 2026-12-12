@@ -34,7 +34,7 @@ static NSString *ICDMPhysicalPath(NSString *path) {
 // BEGIN PORTABLE DECORATION EXTERNAL READER
 static int ICDMExternalStat(const struct stat *st) {
     return S_ISREG(st->st_mode) && st->st_nlink == 1 && st->st_uid == geteuid() &&
-        st->st_size > 0 && (uint64_t)st->st_size <= 8u * 1024u * 1024u;
+        st->st_size > 0 && (uint64_t)st->st_size <= 30u * 1024u * 1024u;
 }
 static int ICDMExternalSame(const struct stat *a, const struct stat *b) {
 #ifdef __APPLE__
@@ -104,7 +104,7 @@ static NSDictionary *ICDMImportURL(NSURL *url, NSString *name, NSError **error) 
     NSData *data = ICDMReadExternal(url);
     if (scoped) [url stopAccessingSecurityScopedResource];
     if (!data || !ICDecorationDecode(data)) {
-        if (error) *error = ICDMMaterialError(@"仅接受完整 PNG/GIF 原文件：不超过 8 MiB、160 帧、4096 像素单边及累计解码预算。不会转换图片或展平 GIF。");
+        if (error) *error = ICDMMaterialError(@"仅接受完整 PNG/GIF 原文件：不超过30MB（31457280字节）、160 帧、4096 像素单边及累计解码预算。30MB以内也可能因解码预算被拒绝；不支持视频或动态PNG。不会转换图片或展平 GIF。");
         return nil;
     }
     NSString *temp = ICDMPhysicalPath(NSTemporaryDirectory());
@@ -328,7 +328,7 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     return section == 0 ? @"只更改本页独立选择；不影响小岛/展开态，也不自动开启任何开关。" :
-        @"仅原文件 PNG/GIF，8 MiB、160 帧、单边 4096 像素、累计 32 MiPixels。可用右上角从文件或照片导入；不转换格式。";
+        @"仅静态PNG/GIF原文件，最多30MB（31457280字节）、160 帧、单边 4096 像素、累计 32 MiPixels。30MB以内不保证均可解码；不支持视频或动态PNG。可用右上角从文件或照片导入；不转换格式。";
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"DecorationMaterial"];
@@ -437,7 +437,7 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
 - (void)chooseImport {
     if (self.busy || self.presentedViewController) return;
     UIAlertController *choice = [UIAlertController alertControllerWithTitle:@"导入 PNG / GIF 原文件"
-        message:@"照片中其他格式将被拒绝；不会将 GIF 转换为 PNG，也不会自动选择或开启功能。"
+        message:@"仅静态PNG/GIF，单个最多30MB（31457280字节）；仍受160帧、4096单边像素及累计解码预算限制，30MB以内不保证均可解码。不支持视频；不会展平GIF或自动选择、开启功能。"
         preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
     [choice addAction:[UIAlertAction actionWithTitle:@"从文件导入" style:UIAlertActionStyleDefault

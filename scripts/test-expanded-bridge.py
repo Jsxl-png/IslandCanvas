@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Static source contracts + independent abstract models ONLY.
+"""Static source contracts + exact portable C FD gate + abstract models.
 
 Does NOT execute Objective-C, inspect a device/container, contact a network,
-exercise sandbox/entitlement/LS APIs, or prove cross-process scheduling. Run
+exercise sandbox/entitlement/LS APIs, or prove cross-process scheduling. The
+bounded-regular production helper runs on Linux FDs at C -O0 and -O2. Run
 both `python3 scripts/test-expanded-bridge.py` and `python3 -O ...`; unittest
 assertions (not Python assert statements) remain active with optimization.
 """
 from pathlib import Path
 import copy
+import ctypes
 import math
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 import uuid
 
@@ -31,7 +37,7 @@ RANGES = {
 }
 A = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'
 B = 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB'
-MAX_MEDIA = 100 * 1024 * 1024
+MAX_MEDIA = 30 * 1024 * 1024
 ROOT_STAGES = frozenset('''not-attempted path container-shape container-open container-identity
     library-open caches-open mirror-open mirror-create mirror-stat mirror-mode mirror-owner ready'''.split())
 ROOT_ERRORS = frozenset('''none denied missing symlink not-directory invalid changed io resource
@@ -480,14 +486,48 @@ class SourceContracts(unittest.TestCase):
         self.assertIn('isFileURL', proxy)
         self.assertNotRegex(SOURCE, r'enumeratorAtPath|subpathsAtPath|contentsOfDirectoryAtPath|dlopen|NSURLSession')
 
-    def test_streaming_media_copy_not_whole_video_data(self):
+    def test_streaming_image_copy_bounded_and_no_whole_file_allocation(self):
         copying = body('static NSString *ICBCopyMedia(')
         for token in ('buffer[64u * 1024u]', 'remaining = initial.st_size', 'ICBStableMedia', 'fsync(fd)', 'ICBWriteAll'):
             self.assertIn(token, copying)
         self.assertNotRegex(copying, r'NSData|mmap|dataWithContents|readToEnd')
-        self.assertIn('ICBMaxMediaBytes = 100u * 1024u * 1024u', SOURCE)
+        self.assertIn('ICBMaxMediaBytes = 30u * 1024u * 1024u', SOURCE)
         self.assertIn('existingStat.st_size == sourceStat.st_size', SOURCE)
         self.assertIn('renameat(', SOURCE)
+
+    def test_image_gif_manifest_exactly_matches_shared_closed_set(self):
+        expected = {'media.jpg': 'image', 'media.png': 'image', 'media.heic': 'image',
+                    'media.heif': 'image', 'media.tif': 'image', 'media.bmp': 'image',
+                    'media.webp': 'image', 'media.gif': 'gif'}
+        kinds = dict(re.findall(r'@"(media\.[a-z]+)"\s*:\s*@"([a-z]+)"',
+                                body('static NSDictionary *ICBKinds(')))
+        self.assertEqual(kinds, expected)
+        shared_kinds = SHARED.split('static NSString *ICFileKind(', 1)[1].split(
+            'static BOOL ICImageAssetManifest(', 1)[0]
+        self.assertEqual(dict(re.findall(r'@"(media\.[a-z]+)"\s*:\s*@"([a-z]+)"',
+                                        shared_kinds)), expected)
+        metadata = body('static NSDictionary *ICBMetadata(')
+        for token in ('ICBKinds()[filename]', '![kind isEqual:raw[@"kind"]]',
+                      '(raw[@"type"] && ![kind isEqual:raw[@"type"]])',
+                      '[kind isEqualToString:@"gif"] ? 3600 : 0',
+                      '(image ? duration != 0 : duration <= 0)'):
+            self.assertIn(token, metadata)
+        self.assertNotIn('@"video"', SOURCE)
+        self.assertNotIn('@"media.mov"', SOURCE)
+        self.assertNotIn('@"media.mp4"', SOURCE)
+
+    def test_cap_is_enforced_on_source_reuse_and_mirror_final_snapshot(self):
+        opening = body('static NSDictionary *ICBOpenAsset(')
+        self.assertLess(opening.index('ICBMetadata('), opening.index('*media = openat('))
+        self.assertIn('ICBBoundedRegular(*media, ICBMaxMediaBytes, st)', opening)
+        publish = body('static ICBResult ICBPublish(')
+        self.assertIn('ICBMetadata(ICSelectedExpandedAsset())', publish)
+        self.assertEqual(publish.count('ICBOpenAsset('), 2)  # Initial and final source reads.
+        self.assertIn('ICBBoundedRegular(existing, ICBMaxMediaBytes, &existingStat)', publish)
+        reader = body('BOOL ICExpandedReadMirrorWithStatus(')
+        self.assertIn('ICBOpenAsset(root, expandedID, &dir, &media, &st)', reader)
+        self.assertIn('ICSelectedExpandedAsset()', reader)
+        self.assertNotIn('ICSelectedAsset()', reader)
 
     def test_final_source_lock_prevents_stale_commit_manifest_last(self):
         publish = body('static ICBResult ICBPublish(')
@@ -793,10 +833,74 @@ class SourceContracts(unittest.TestCase):
         self.assertNotIn('ICBRelayStatus(', status)
 
 
+class ProductionMediaFDGate(unittest.TestCase):
+    """Execute the verbatim bounded-regular helper, not Objective-C/IPC."""
+    @classmethod
+    def setUpClass(cls):
+        compiler = shutil.which('cc') or shutil.which('clang')
+        if not compiler:
+            raise RuntimeError('native C compiler required')
+        cls.temp = tempfile.TemporaryDirectory(prefix='ic-expanded-fd-')
+        cls.addClassCleanup(cls.temp.cleanup)
+        directory = Path(cls.temp.name)
+        constant = re.search(r'static const size_t ICBMaxMediaBytes = [^;]+;', SOURCE).group()
+        function = ('static BOOL ICBBoundedRegular(int fd, size_t limit, struct stat *out) {' +
+                    body('static BOOL ICBBoundedRegular(') + '}')
+        source = directory / 'production.c'
+        source.write_text('#include <sys/stat.h>\n#include <unistd.h>\n#include <stdint.h>\n'
+                          '#include <stddef.h>\ntypedef int BOOL;\n' + constant + '\n' + function +
+                          '\nint allowed(int fd) { return ICBBoundedRegular(fd, ICBMaxMediaBytes, NULL); }\n')
+        cls.libraries = []
+        for optimization in ('-O0', '-O2'):
+            library = directory / (optimization + '.so')
+            subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', optimization,
+                            '-shared', '-fPIC', str(source), '-o', str(library)], check=True)
+            lib = ctypes.CDLL(str(library))
+            lib.allowed.argtypes = [ctypes.c_int]
+            lib.allowed.restype = ctypes.c_int
+            cls.libraries.append(lib)
+
+    def test_exact_31457280_boundary_on_real_sparse_fds(self):
+        self.assertEqual(MAX_MEDIA, 31457280)
+        # TemporaryFile unlinks its inode (nlink=0), which production must reject.
+        # Keep a real directory entry so the positive fixture has exactly one link.
+        with tempfile.NamedTemporaryFile() as media:
+            for size, expected in ((0, 0), (1, 1), (8*1024*1024+1, 1),
+                                   (MAX_MEDIA-1, 1), (MAX_MEDIA, 1), (MAX_MEDIA+1, 0),
+                                   (100*1024*1024, 0)):
+                os.ftruncate(media.fileno(), size)
+                for lib in self.libraries:
+                    with self.subTest(size=size):
+                        self.assertEqual(lib.allowed(media.fileno()), expected)
+
+    def test_real_hardlinks_directory_fifo_and_nofollow_open_fail_closed(self):
+        with tempfile.TemporaryDirectory(prefix='ic-expanded-types-') as name:
+            root = Path(name)
+            media, link, fifo = root/'media.png', root/'hardlink', root/'fifo'
+            media.write_bytes(b'one byte is sufficient for the FD size gate')
+            os.link(media, link)
+            os.mkfifo(fifo)
+            (root/'symlink').symlink_to(media)
+            descriptors = [os.open(media, os.O_RDONLY), os.open(root, os.O_RDONLY),
+                           os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)]
+            try:
+                for lib in self.libraries:
+                    for fd in (-1, *descriptors):
+                        self.assertEqual(lib.allowed(fd), 0)
+                with self.assertRaises(OSError):
+                    os.open(root/'symlink', os.O_RDONLY | os.O_NOFOLLOW)
+                link.unlink()
+                for lib in self.libraries:
+                    self.assertEqual(lib.allowed(descriptors[0]), 1)
+            finally:
+                for fd in descriptors:
+                    os.close(fd)
+
+
 class AbstractBehavior(unittest.TestCase):
     def setUp(self):
         self.enabled = {'expandedEnabled': True, 'expandedSelectedID': A}
-        self.asset = {'id': A, 'filename': 'media.mp4', 'size': 97, 'name': 'Private display name'}
+        self.asset = {'id': A, 'filename': 'media.png', 'size': 97, 'name': 'Private display name'}
 
     def test_default_disabled_never_inherits_compact(self):
         config = project({'enabled': True, 'mode': 2, 'selectedID': B, 'speed': 4})
@@ -864,7 +968,7 @@ class AbstractBehavior(unittest.TestCase):
         for config, asset in (
             (dict(self.enabled, expandedOpacity=.5), self.asset),
             (dict(self.enabled, expandedSelectedID=B), dict(self.asset, id=B)),
-            (self.enabled, dict(self.asset, filename='media.mov')),
+            (self.enabled, dict(self.asset, filename='media.gif')),
             (self.enabled, dict(self.asset, size=98)),
             (dict(self.enabled, expandedEnabled=False), self.asset),
         ):
@@ -1183,7 +1287,7 @@ class RequestAckBehavior(unittest.TestCase):
     def setUp(self):
         self.enabled = {'expandedEnabled': True, 'expandedSelectedID': A}
         self.disabled = dict(self.enabled, expandedEnabled=False)
-        self.asset = {'id': A, 'filename': 'media.mp4', 'size': 97}
+        self.asset = {'id': A, 'filename': 'media.png', 'size': 97}
 
     def published(self, token=A, settings=None):
         model = PublicationModel()

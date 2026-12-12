@@ -4,7 +4,6 @@
 #import <Foundation/Foundation.h>
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-#import <AVFoundation/AVFoundation.h>
 #import <ImageIO/ImageIO.h>
 #import <sys/stat.h>
 #import <fcntl.h>
@@ -13,7 +12,7 @@
 #import <math.h>
 #import <string.h>
 
-// Required frameworks: Foundation UIKit Preferences PhotosUI UniformTypeIdentifiers AVFoundation ImageIO.
+// Required frameworks: Foundation UIKit Preferences PhotosUI UniformTypeIdentifiers ImageIO.
 // No Photos authorization request, private photo APIs, or third-party UI frameworks are used.
 NSNotificationName const ICPrefsLibraryDidChangeNotification = @"ICPrefsLibraryDidChange";
 static void ICPreferencesChanged(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef info) {
@@ -48,11 +47,9 @@ static NSString *ICAssetName(NSDictionary *asset) {
 static NSString *ICKindLabel(NSDictionary *asset) {
     NSString *kind = asset[@"kind"];
     if ([kind isEqualToString:@"gif"]) return @"GIF 动图";
-    if ([kind isEqualToString:@"video"]) return @"视频";
     return @"图片";
 }
 static NSString *ICSymbol(NSDictionary *asset) {
-    if ([asset[@"kind"] isEqualToString:@"video"]) return @"film";
     if ([asset[@"kind"] isEqualToString:@"gif"]) return @"photo.on.rectangle.angled";
     return @"photo";
 }
@@ -81,14 +78,14 @@ static NSURL *ICStageProviderURL(NSURL *url, NSString *type, NSError **error) {
     if (!url.isFileURL) { if (error) *error = ICPrefsError(@"只能导入本地媒体文件。"); return nil; }
     int input = open(url.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     struct stat st;
-    const uint64_t limit = 100ull * 1024ull * 1024ull;
+    const uint64_t limit = 30ull * 1024ull * 1024ull;
     if (input < 0) {
         if (error) *error = ICPrefsError([NSString stringWithFormat:@"无法读取文件：%s", strerror(errno)]);
         return nil;
     }
     if (fstat(input, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (uint64_t)st.st_size > limit) {
         close(input);
-        if (error) *error = ICPrefsError(@"请选择非空的普通媒体文件，单个文件不得超过 100 MiB。");
+        if (error) *error = ICPrefsError(@"仅支持静态图片/GIF，单个文件不得超过 30MB（31457280字节）。");
         return nil;
     }
     NSString *extension = url.pathExtension;
@@ -128,17 +125,15 @@ typedef void (^ICStageCompletion)(NSURL *file, NSError *error);
 static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion completion) {
     NSString *type = nil;
     BOOL gif = [provider hasItemConformingToTypeIdentifier:UTTypeGIF.identifier];
-    BOOL video = [provider hasItemConformingToTypeIdentifier:UTTypeMovie.identifier] || [provider hasItemConformingToTypeIdentifier:UTTypeVideo.identifier];
     if (gif) type = UTTypeGIF.identifier; // Never flatten GIF with UIImage fallback.
     if (!type) {
         for (NSString *registered in provider.registeredTypeIdentifiers) {
             UTType *candidate = [UTType typeWithIdentifier:registered];
-            if (video ? ([candidate conformsToType:UTTypeMovie] || [candidate conformsToType:UTTypeVideo]) : [candidate conformsToType:UTTypeImage]) {
+            if ([candidate conformsToType:UTTypeImage]) {
                 type = registered; break;
             }
         }
     }
-    if (!type && video) type = UTTypeMovie.identifier;
     if (!type && [provider hasItemConformingToTypeIdentifier:UTTypeImage.identifier]) type = UTTypeImage.identifier;
     if (!type) { completion(nil, ICPrefsError(@"无法取得受支持的媒体原文件，请改从“文件”导入。")); return nil; }
     NSString *requestedType = type;
@@ -346,7 +341,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     symbol.tintColor = UIColor.tertiaryLabelColor;
     symbol.contentMode = UIViewContentModeScaleAspectFit;
     UILabel *label = [UILabel new];
-    label.text = self.busy ? @"正在导入素材…" : @"还没有素材\n点右上角 ＋ 导入 GIF、图片或视频";
+    label.text = self.busy ? @"正在导入素材…" : @"还没有素材\n点右上角 ＋ 导入 静态图片/GIF（单个最多30MB/31457280字节）";
     label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     label.adjustsFontForContentSizeCategory = YES;
     label.textColor = UIColor.secondaryLabelColor;
@@ -371,8 +366,8 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (self.busy) return [NSString stringWithFormat:@"正在导入 %lu / %lu，请保持设置在前台…", (unsigned long)MIN(self.importIndex + 1, self.importTotal), (unsigned long)self.importTotal];
     return self.expandedSelection ?
-        @"此处只选用展开态素材，不改变当前小岛选用项或任何开关。导入素材共用，视频静音循环；重命名或删除会影响共用素材，删除会清空引用此素材的选用项，不改变开关或其他参数。" :
-        @"此处只选用当前小岛素材，不改变展开态选用项或任何开关。导入素材共用，视频静音循环；重命名或删除会影响共用素材，删除会清空引用此素材的选用项，不改变开关或其他参数。";
+        @"此处只选用展开态素材，不改变当前小岛选用项或任何开关。导入素材共用，仅支持静态图片/GIF，单个最多30MB（31457280字节）；重命名或删除会影响共用素材，删除会清空引用此素材的选用项，不改变开关或其他参数。" :
+        @"此处只选用当前小岛素材，不改变展开态选用项或任何开关。导入素材共用，仅支持静态图片/GIF，单个最多30MB（31457280字节）；重命名或删除会影响共用素材，删除会清空引用此素材的选用项，不改变开关或其他参数。";
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     ICCoverCell *cell = [tableView dequeueReusableCellWithIdentifier:@"asset" forIndexPath:indexPath];
@@ -382,7 +377,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     cell.nameLabel.text = ICAssetName(asset);
     BOOL selected = [self.selectedID isEqualToString:assetID];
     NSString *kind = ICKindLabel(asset);
-    if ([asset[@"kind"] isEqualToString:@"video"] && [asset[@"duration"] doubleValue] > 0) {
+    if ([asset[@"kind"] isEqualToString:@"gif"] && [asset[@"duration"] doubleValue] > 0) {
         kind = [kind stringByAppendingFormat:@" · %.1f 秒", [asset[@"duration"] doubleValue]];
     }
     cell.kindLabel.text = selected ? [kind stringByAppendingFormat:@" · %@已选用", ICScopeName(self.expandedSelection)] : kind;
@@ -434,10 +429,10 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 }
 - (void)addMaterial {
     if (self.busy) return;
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"导入素材" message:@"从照片选取无需授予整个照片图库权限；GIF 优先读取原文件以保留动画。每次最多选取 20 项。" preferredStyle:UIAlertControllerStyleActionSheet];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"导入素材" message:@"从照片选取无需授予整个照片图库权限；GIF 优先读取原文件以保留动画。仅支持静态图片/GIF，不支持视频；单个最多30MB（31457280字节），仍受尺寸、帧数和解码预算限制。每次最多选取 20 项。" preferredStyle:UIAlertControllerStyleActionSheet];
     [sheet addAction:[UIAlertAction actionWithTitle:@"从照片选择" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         PHPickerConfiguration *configuration = [PHPickerConfiguration new];
-        configuration.filter = [PHPickerFilter anyFilterMatchingSubfilters:@[PHPickerFilter.imagesFilter, PHPickerFilter.videosFilter]];
+        configuration.filter = PHPickerFilter.imagesFilter;
         configuration.selectionLimit = 20;
         configuration.preferredAssetRepresentationMode = PHPickerConfigurationAssetRepresentationModeCurrent;
         PHPickerViewController *picker = [[PHPickerViewController alloc] initWithConfiguration:configuration];
@@ -445,7 +440,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
         [self presentViewController:picker animated:YES completion:nil];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"从文件导入" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeGIF, UTTypeImage, UTTypeMovie, UTTypeVideo] asCopy:NO];
+        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeGIF, UTTypeImage] asCopy:NO];
         picker.delegate = self;
         picker.allowsMultipleSelection = YES;
         [self presentViewController:picker animated:YES completion:nil];
@@ -685,8 +680,8 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (!self.asset && section == 0) return @"此素材已被移除，请返回素材库。";
     if (section == 0) return self.expandedSelection ?
-        @"此处放大预览仅使用展开态的速度、裁切与旋转设置；实际大小、位置和透明度请返回展开态独立设置调整。视频始终静音。" :
-        @"此处为当前小岛放大预览，使用当前小岛的速度和适配方式；实际大小、位置和透明度请返回主设置调整。视频始终静音。";
+        @"此处放大预览仅使用展开态的速度、裁切与旋转设置；实际大小、位置和透明度请返回展开态独立设置调整。仅支持静态图片/GIF，不支持视频。" :
+        @"此处为当前小岛放大预览，使用当前小岛的速度和适配方式；实际大小、位置和透明度请返回主设置调整。仅支持静态图片/GIF，不支持视频。";
     if (section == 2) return self.expandedSelection ?
         @"选用只改变展开态素材，不影响当前小岛，也不会打开任何开关。重命名和删除针对共用素材；删除会清空引用此素材的选用项，不改变开关或其他参数，且不可撤销。" :
         @"选用只改变当前小岛素材，不影响展开态，也不会打开任何开关。重命名和删除针对共用素材；删除会清空引用此素材的选用项，不改变开关或其他参数，且不可撤销。";

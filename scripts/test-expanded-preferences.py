@@ -50,7 +50,7 @@ RANGES = {
 }
 COMPACT_ORDER = ['enabled', 'mode', 'speed', 'size', 'opacity', 'fitMode',
                  'showWhenPaused', 'rotateArtwork', 'rotationDuration', 'offsetX', 'offsetY']
-COMPACT_DEFAULTS = [False, 0, 1, 28, 1, 0, False, False, 8, 0, 0]
+COMPACT_DEFAULTS = [False, 1, 1, 28, 1, 0, False, False, 8, 0, 0]
 ROOT_STAGES = frozenset('''not-attempted path container-shape container-open container-identity
     library-open caches-open mirror-open mirror-create mirror-stat mirror-mode mirror-owner ready'''.split())
 ROOT_ERRORS = frozenset('''none denied missing symlink not-directory invalid changed io resource
@@ -121,7 +121,8 @@ class ExpandedPreferencesContracts(unittest.TestCase):
                 self.assertEqual((items[key]['min'], items[key]['max']), bounds)
                 self.assertEqual(items[key]['height'], 100)
                 self.assertEqual(items[key]['cellClass'], 'ICSliderCell')
-        self.assertEqual(items['mode']['validValues'], [0, 1, 2])
+        self.assertEqual(items['mode']['validValues'], [1])
+        self.assertEqual(items['mode']['validTitles'], ['仅原生'])
         self.assertEqual(items['fitMode']['validValues'], [0, 1])
         for key, item in items.items():
             with self.subTest(key=key):

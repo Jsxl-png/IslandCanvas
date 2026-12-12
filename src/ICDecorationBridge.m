@@ -7,6 +7,7 @@
 #import "../Shared/ICDecorations.h"
 #import "../Shared/ICDecorationMedia.h"
 #import "../Shared/ICShared.h"
+#import "../Shared/ICDeviceSupport.h"
 #import <dispatch/dispatch.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -31,7 +32,11 @@ static NSString * const ICDBApplicationRoot = @"/private/var/mobile/Containers/D
 static NSString * const ICDBMirrorName = @"com.jsxl.islandcanvas.decorations";
 static const size_t ICDBMaxPlistBytes = 64u * 1024u;
 static const size_t ICDBMaxRequestBytes = 4u * 1024u;
-static const size_t ICDBMaxEnvelopeBytes = 8u * 1024u * 1024u + 16384u;
+/* Raw encoded media shares ICDecorationReadMaterial/ICDecorationDecode's
+ * 30 MiB (31457280 byte) cap. Binary-plist framing has a separate allowance;
+ * that allowance must never increase the material acceptance limit. */
+static const size_t ICDBMaxMediaBytes = 30u * 1024u * 1024u;
+static const size_t ICDBMaxEnvelopeBytes = ICDBMaxMediaBytes + 16384u;
 static const NSUInteger ICDBMaxContainers = 2048;
 static const NSTimeInterval ICDBLockTimeout = .25;
 static const NSTimeInterval ICDBContainerCooldown = 10.0;
@@ -431,7 +436,7 @@ NSDictionary *ICDecorationReadEnvelope(NSString *requestID) {
         [config isEqual:raw[@"configuration"]] && [raw[@"requestID"] isEqual:requestID] &&
         [raw[@"publishedAt"] isKindOfClass:NSNumber.class] &&
         ICDBFresh([raw[@"publishedAt"] doubleValue], NSDate.date.timeIntervalSince1970, 6) &&
-        [material isKindOfClass:NSData.class] && material.length <= 8u * 1024u * 1024u;
+        [material isKindOfClass:NSData.class] && material.length <= ICDBMaxMediaBytes;
     NSDictionary *request = lock >= 0 ? ICDBPrivatePlist(root, "request.plist", ICDBMaxRequestBytes) : nil;
     valid = valid && [request[@"requestID"] isEqual:requestID] && [request[@"schema"] isEqual:@1];
     int current = valid ? ICDBOwnRoot(NO) : -1;
@@ -465,7 +470,7 @@ static void ICDBPublish(BOOL forced) {
     // Source acquisition precedes all target locks. A missing/deleted/invalid
     // replacement never blanks the original; styles can remain independent.
     NSData *material = replace ? ICDecorationReadMaterial(config[@"albumSelectedID"]) : nil;
-    if (material.length > 8u * 1024u * 1024u) return;
+    if (material.length > ICDBMaxMediaBytes) return;
     material = material ?: NSData.data;
     NSDictionary *finalConfig = ICReadDecorations();
     if (![finalConfig isEqual:config] || generation != ICDBGenerationSnapshot()) return;
@@ -525,6 +530,7 @@ static void ICDBSchedule(BOOL event) {
     });
 }
 void ICDecorationBridgeStart(void) {
+    if (!ICStartupTargetSupported()) return;
     if (!ICDecorationsCanAccessSource() ||
         ![NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"]) return;
     static dispatch_once_t once;
@@ -547,5 +553,8 @@ void ICDecorationBridgeStart(void) {
     });
 }
 __attribute__((constructor)) static void ICDBInitialize(void) {
-    @autoreleasepool { ICDecorationBridgeStart(); }
+    @autoreleasepool {
+        if (!ICStartupTargetSupported()) return;
+        ICDecorationBridgeStart();
+    }
 }

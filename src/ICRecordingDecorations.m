@@ -18,6 +18,7 @@ extern void MSHookMessageEx(Class target, SEL selector, IMP replacement, IMP *or
 #import <stdlib.h>
 #import "../Shared/ICDecorations.h"
 #import "../Shared/ICShared.h"
+#import "../Shared/ICDeviceSupport.h"
 #import "../Shared/ICDecorationMedia.h"
 
 // BEGIN PORTABLE RECORDING HELPERS
@@ -586,7 +587,7 @@ static void ICRStartReload(void) {
             NSString *uuid = settings[@"recordingSelectedID"];
             if ([settings[@"enabled"] boolValue] && [settings[@"recordingEnabled"] boolValue] && uuid.length) {
                 data = ICDecorationReadMaterial(uuid);
-                if (data.length && data.length <= 8u * 1024u * 1024u) frames = ICDecorationDecode(data);
+                if (data.length && data.length <= 30u * 1024u * 1024u) frames = ICDecorationDecode(data);
             }
             ICRSnapshot *snapshot = ICRFramesValid(frames) ?
                 [[ICRSnapshot alloc] initWithSettings:settings frames:frames material:data] : nil;
@@ -659,6 +660,7 @@ static void ICRInstall(void) {
 }
 __attribute__((constructor)) static void ICRConstructor(void) {
     @autoreleasepool {
+        if (!ICStartupTargetSupported()) return;
         if (!ICRIsActor()) return;
         dispatch_async(dispatch_get_main_queue(), ^{ ICRInstall(); });
     }

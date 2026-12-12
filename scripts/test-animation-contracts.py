@@ -106,10 +106,10 @@ class AnimationContracts(unittest.TestCase):
         self.assertIn('isfinite(rotationDuration) ? fmin(30, fmax(2, rotationDuration)) : 8', duration)
         self.assertIn('isfinite(speed) ? fmin(4, fmax(.25, speed)) : 1', method('- (void)setSpeed:(double)speed'))
 
-    def test_rotation_requires_playing_ready_image_and_excludes_video(self):
+    def test_rotation_requires_playing_ready_image(self):
         guard = ROTATION.split('/* Never change', 1)[0]
         for condition in ('!self.rotatesImages', '!playing', '!self.imageView.image',
-                          'self.imageView.hidden', 'self.player', 'self.videoLayer'):
+                          'self.imageView.hidden'):
             self.assertIn(condition, guard)
         self.assertIn('[layer removeAnimationForKey:' + KEY + '];', guard)
         self.assertIn('return;', guard)
@@ -164,7 +164,7 @@ class AnimationContracts(unittest.TestCase):
         self.assertLess(LOAD.index(guard), LOAD.index('view.imageView.image = image'))
         self.assertLess(LOAD.index('view.imageView.image = image'), LOAD.index('[view updatePlayback]'))
         self.assertLess(LOAD.index('view.gif = image ? gif : nil'), LOAD.index('[view updatePlayback]'))
-        self.assertLess(LOAD.index('view.imageView.hidden = YES'), LOAD.index('[view updatePlayback]'))
+        self.assertNotIn('view.imageView.hidden = YES', LOAD)
         self.assertIn(guard, method('- (void)tick:(CADisplayLink *)link'))
 
     def test_container_clip_hit_testing_and_model_transform_are_untouched(self):
@@ -174,11 +174,9 @@ class AnimationContracts(unittest.TestCase):
         self.assertNotRegex(MEDIA, r'(?:clipsToBounds|masksToBounds)\s*=\s*NO')
         self.assertNotRegex(ROTATION, r'fillMode|removedOnCompletion|\.speed\s*=|gifClock|displayLink')
 
-    def test_video_stays_muted_and_audio_session_is_not_modified(self):
-        self.assertNotIn('AVAudioSession', SOURCE)
-        self.assertIn('self.player.muted = YES; self.player.volume = 0;', method('- (void)updatePlayback'))
-        self.assertIn('player.muted = YES; player.volume = 0;', LOAD)
-        self.assertIn('[self.player playImmediatelyAtRate:(float)self.speed]', method('- (void)updatePlayback'))
+    def test_video_execution_and_audio_session_are_absent(self):
+        for forbidden in ('AVAudioSession', 'AVPlayer', 'AVURLAsset', 'ICVideoAsset', 'videoLayer', 'self.player'):
+            self.assertNotIn(forbidden, SOURCE)
         self.assertNotRegex(SOURCE, r'dlopen\(|dlsym\(|#import.*(?:substrate|libhooker)')
 
 
