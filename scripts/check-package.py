@@ -32,6 +32,22 @@ def check_postinst(path, expected=None):
     return hashlib.sha256(data).hexdigest()
 
 
+def check_plist_resource(resource, expected):
+    require(resource.is_file() and not resource.is_symlink() and resource.stat().st_size > 0,
+            ('Missing regular decoration resource', resource.name))
+    parsed = plistlib.loads(resource.read_bytes())
+    source = plistlib.loads(expected.read_bytes())
+    require(isinstance(parsed, dict) and isinstance(parsed.get('items'), list),
+            ('Invalid decoration resource', resource.name))
+    # Theos converts staged XML plists to binary on macOS. Compare the entire
+    # parsed document in one canonical encoding, not its transport bytes.
+    # Canonical serialization preserves BOOL/integer/real types, unlike ==.
+    require(plistlib.dumps(parsed, fmt=plistlib.FMT_XML, sort_keys=True) ==
+            plistlib.dumps(source, fmt=plistlib.FMT_XML, sort_keys=True),
+            ('Packaged decoration resource differs from source', resource.name))
+    return parsed
+
+
 def macho_slices(blob):
     magic = struct.unpack_from('>I', blob)[0]
     if magic == 0xcafebabe:
@@ -122,13 +138,7 @@ def check(scheme, deb):
         require(b'ICExpandedListController' in prefs.read_bytes(), 'Expanded preferences class missing')
         # Independent decorations must survive staging in both package schemes.
         for name in ('Decorations.plist', 'RecordingStyle.plist', 'AlbumStyle.plist'):
-            resource = bundle / name
-            require(resource.is_file() and resource.stat().st_size > 0, ('Missing decoration resource', name))
-            require(resource.read_bytes() == (source_root / 'prefs/Resources' / name).read_bytes(),
-                    ('Packaged decoration resource differs from source', name))
-            parsed = plistlib.loads(resource.read_bytes())
-            require(isinstance(parsed, dict) and isinstance(parsed.get('items'), list),
-                    ('Invalid decoration resource', name))
+            check_plist_resource(bundle / name, source_root / 'prefs/Resources' / name)
         for binary in macho_slices(dylib.read_bytes()):
             for marker in (b'ICRState', b'ICADState', b'ICDecorationImageView',
                            b'com.jsxl.islandcanvas.decorations', b'request.plist',
