@@ -4,9 +4,9 @@
 
 使用独立编写的 Objective-C 运行时和设置面板，在带原生灵动岛的设备上对右侧小型媒体附件进行保守适配；素材仅支持静态图片与 GIF，单文件最多 30 MiB（31,457,280 字节）。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
 
-**本分支：0.1.0-beta.12，未发布、未设备验收的 own-cache 启动恢复与实时诊断候选。不是已证实的 sandbox 根因修复，也未证明展开波形已被替换。展开态仍默认关闭并独立选材；紧凑小岛沿用 beta 6 的显示／播放基线，另有本版系统／机型与图片素材限制；图标不变。**
+**本分支：0.1.0-beta.13，未设备验收的 Darwin 打开标志与分层版本诊断候选。修复确定的 `O_NOFOLLOW_ANY | O_NOFOLLOW` 冲突，与 beta12 `cache-open / invalid` 现场高度吻合，但不把它当成原始 errno、sandbox 根因或可见波形成功认证。展开态仍默认关闭并独立选材；紧凑小岛沿用 beta 6 的显示／播放基线，另有 beta12 系统／机型与图片素材限制；图标不变。构建／发布事实以交付时报告为准。**
 
-实际 beta 10 包没有 `postinst`（no postinst）；只重启 SpringBoard、旧 MediaRemoteUI 仍驻留，或诊断失写，都可能继续留下 beta 9 文件。beta 12 的包脚本仅在 `configure` 时对固定 **MediaRemoteUI / SpringBoard** 各尝试一次 `TERM`；不强杀、不循环、不重启用户空间，也不结束音乐 App。缺工具、进程不存在或信号失败均清晰报告但不令安装失败；发出信号不保证宿主已重启或加载新版。开发 `make install` 的双目标不代替包脚本。
+实际 beta 10 包没有 `postinst`（no postinst）；只重启 SpringBoard、旧 MediaRemoteUI 仍驻留，或诊断失写，都可能继续留下 beta 9 文件。beta 13 的包脚本仅在 `configure` 时对固定 **Preferences / MediaRemoteUI / SpringBoard** 各尝试一次 `TERM`；不强杀、不循环、不重启用户空间，也不结束音乐 App。缺工具、进程不存在或信号失败均清晰报告但不令安装失败；发出信号不保证宿主已重启或加载新版。开发 `make install` 的三目标不代替包脚本。
 
 本候选把 **own-cache trusted pin** 与 **foreign sidecar** 身份检查分离；不把外部容器元数据不可达误归为自身缓存 pin 失败，也不因此放宽读桥、根或素材验证。**source/config** 是源配置，**remote adopted** 是读取端实际采纳状态，不能混为一谈。独立 **64-bit notify** 请求／读取／health 心跳各自带独立 timestamp，仅为未经认证诊断提示；不证明进程身份、ack、租期、素材资格或视觉成功。能力诊断独立于 bridge 成败，不能授予显示资格。旧文件必须明确视为 **stale**；心跳新鲜也不使旧快照有效。文件失写不等于新版一定未运行。
 
@@ -16,6 +16,7 @@
 
 普通 Info 和携带明确正播放状态的通知，只有在已有有效音频样本时，才允许原有同一输出在重验期间延续：最多首次未验证事件后 **0.75 秒**，且不超过旧样本的七秒有效期；后续通知不会续期。这个取舍存在短暂未知媒体窗口，**不保证同播放器音频切换其他媒体时零误覆盖**。负／未知播放状态、播放器变化、锁屏、中断仍立即撤销。
 
+- [Beta 13：Darwin 打开标志与分层版本证据](docs/BETA13-DARWIN-OPEN.md)
 - [Beta 12：系统／机型范围、图片素材限制与缓存恢复诊断](docs/BETA12-SUPPORT.md)
 - [Beta 11 实时诊断与双宿主升级（历史）](docs/BETA11-LIVE-DIAGNOSTICS.md)
 - [Beta 10 桥根目录访问候选与 schema 3（历史；pin 与诊断语义以 Beta 12 为准）](docs/BETA10-ROOT-ACCESS.md)
@@ -25,8 +26,8 @@
 - [Beta 5 布局稳定性修复与验证边界（历史）](docs/BETA5-STABILITY.md)
 - [Beta 4 样本分析、实现范围与测试边界](docs/BETA4-ANALYSIS.md)
 - [已发布的 beta 5](https://github.com/Jsxl-png/IslandCanvas/releases/tag/v0.1.0-beta.5)
-- [当前 beta 12 检查结果与历史 beta 1 构建记录](docs/BUILD-REPORT.md)
-- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta12-own-cache-bootstrap)
+- [当前 beta 13 检查结果与历史 beta 1 构建记录](docs/BUILD-REPORT.md)
+- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta13-waveform-cache-version)
 
 构建成功不等于全机型兼容，仍需按设备测试清单验收。
 

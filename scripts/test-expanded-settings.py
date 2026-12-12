@@ -603,7 +603,18 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         self.assertFalse(set(UNCHANGED_HASHES) & BETA12_CHANGED_UNITS)
         for name, expected in UNCHANGED_HASHES.items():
             with self.subTest(unit=name):
-                self.assertEqual(sha(units[name]), expected)
+                body = units[name]
+                if name == 'ICOpenRemoteRootPath':
+                    # One audited Darwin flag cleanup, not a refreshed function
+                    # hash: ANY still rejects symlinks in every path component.
+                    current = '    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);'
+                    baseline = '    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOFOLLOW_ANY | O_CLOEXEC);'
+                    self.assertEqual(body.count(current), 1)
+                    self.assertNotIn(baseline, body)
+                    self.assertIn('#if defined(O_NOFOLLOW_ANY)', body)
+                    self.assertIn('errno = ENOTSUP; return -1;', body)
+                    body = body.replace(current, baseline)
+                self.assertEqual(sha(body), expected)
         self.assertEqual(SOURCE.count(REMOTE_ROOT_DECLARATION), 1)
         self.assertIn('static const NSUInteger ICMaxFileBytes = 30u * 1024u * 1024u;', SOURCE)
         self.assertNotRegex(SOURCE, r'AVPlayer|AVQueuePlayer|AVURLAsset|ICVideoAsset|ICMaxVideoDuration')

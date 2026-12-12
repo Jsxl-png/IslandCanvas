@@ -1,3 +1,11 @@
+## Beta 13 当前候选 — Darwin 标志与版本诊断
+
+分支 `beta13-waveform-cache-version`。三处全路径打开移除 Darwin 明确拒绝的冲突 O_NOFOLLOW，保留 ANY 与身份校验；报告 schema2 分开编译版本、缓存/磁盘 metadata 与文件新鲜度。安装仅 configure 对 Preferences / MediaRemoteUI / SpringBoard 各一次 TERM 尝试。
+
+本章节不预填测试数量、不预报云端成功、不把 semantic shim/对象编译当设备运行。最终冻结树测试、双架构对象、构建及下载复验以交付时外部 BUILD-REPORT 为准。当前没有真机视觉/六播放器验收。详见 [BETA13-DARWIN-OPEN.md](BETA13-DARWIN-OPEN.md)。下方 beta12 内容是当时冻结前历史记录，不是当前发布状态。
+
+---
+
 ## Beta 12 当前候选 — 本地验收
 
 2026-12-12，分支 `beta12-own-cache-bootstrap`，尚未发布、尚无本轮云端包或设备加载/视觉证据。此章节独立于下方 beta 1 历史记录。

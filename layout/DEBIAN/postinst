@@ -30,20 +30,22 @@ if [ -z "$killall_path" ]; then
     fi
 fi
 if [ -z "$killall_path" ]; then
-    printf '%s\n' 'IslandCanvas beta 11: killall unavailable; neither SpringBoard nor MediaRemoteUI refreshed. Use the normal bootstrap/package-manager reload action, then verify BOTH live versions.' >&2
+    printf '%s\n' 'IslandCanvas beta 13: killall unavailable; Preferences, MediaRemoteUI and SpringBoard were not refreshed. Use the normal bootstrap/package-manager reload action, then reopen Settings and verify each version source.' >&2
     exit 0
 fi
 
 refresh_host() {
     # The only callers below supply literal names; never use package arguments.
     if "$killall_path" -TERM "$1"; then
-        printf '%s\n' "IslandCanvas beta 11: sent TERM to $1; its next system launch can load this build. Not a live-version or visual-success check."
+        printf '%s\n' "IslandCanvas beta 13: sent TERM to $1; its next system launch can load this build. Not a live-version or visual-success check."
     else
         status=$?
-        printf '%s\n' "IslandCanvas beta 11: $1 TERM failed (killall status $status); host may be absent or access denied. No retry/force; installation continues. Use normal bootstrap reload and verify BOTH live versions." >&2
+        printf '%s\n' "IslandCanvas beta 13: $1 TERM failed (killall status $status); host may be absent or access denied. No retry/force; installation continues. Use normal bootstrap reload, reopen Settings and verify each version source." >&2
     fi
 }
-# Refresh expanded host first so SpringBoard teardown cannot skip its attempt.
+# Refresh Settings and the expanded host before SpringBoard teardown. Each
+# fixed host receives one TERM; a successful signal is not a loaded-version test.
+refresh_host Preferences
 refresh_host MediaRemoteUI
 refresh_host SpringBoard
 exit 0

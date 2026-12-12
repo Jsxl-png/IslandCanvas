@@ -2,9 +2,10 @@
 """Shared beta10 root/read contracts + extracted C filesystem control flow.
 
 Executes the production C path opener and ICWithStore's dispatch body with only
-ObjC/error/queue adapters. The Linux test-only O_NOFOLLOW_ANY adapter walks local
-temporary directories; production uses ONE Darwin fullpath open, never this walk.
-This does NOT run Objective-C, dispatch scheduling, Darwin O_NOFOLLOW_ANY, sandbox,
+ObjC/error/queue adapters. The Linux test-only O_NOFOLLOW_ANY adapter models
+Darwin's conflicting-flag EINVAL and walks local temporary directories for links;
+production uses ONE Darwin fullpath open, never this walk. This is NOT Darwin
+kernel execution and does NOT run Objective-C, dispatch scheduling, sandbox,
 entitlements, device/container APIs or Bridge publication/identity checks.
 Run python3 [-O] scripts/test-expanded-root-shared.py; no Python assert statements.
 """
@@ -100,7 +101,8 @@ class SourceContracts(unittest.TestCase):
 
     def test_remote_root_is_single_fullpath_nofollow_no_unsafe_fallback(self):
         opener = function('static int ICOpenRemoteRootPath(')
-        self.assertIn('O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOFOLLOW_ANY | O_CLOEXEC', opener)
+        self.assertIn('O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC', opener)
+        self.assertNotRegex(opener, r'\b(?:O_NOFOLLOW|O_SYMLINK)\b')
         self.assertEqual(len(re.findall(r'\bopen\(', opener)), 1)
         self.assertNotRegex(opener, r'openat\(|realpath\(|O_CREAT|O_RDWR|O_WRONLY')
         self.assertIn('#if defined(O_NOFOLLOW_ANY)', opener)
@@ -139,6 +141,9 @@ C_ADAPTER = r'''
 #include <unistd.h>
 #ifdef HAVE_ANY
 #define O_NOFOLLOW_ANY 0x20000000
+#ifndef O_SYMLINK
+#define O_SYMLINK 0x00200000
+#endif
 #else
 #undef O_NOFOLLOW_ANY
 #endif
@@ -178,6 +183,8 @@ static int probe_open(const char *path, int flags) {
     int fd;
 #ifdef HAVE_ANY
     if (flags & O_NOFOLLOW_ANY) {
+        /* XNU xnu-8792.61.2 bsd/vfs/vfs_vnops.c:415: reject BEFORE lookup. */
+        if (flags & (O_NOFOLLOW | O_SYMLINK)) { errno = EINVAL; return -1; }
         if (unsupported) { errno = EINVAL; return -1; }
         fd = local_nofollow(path);
     } else
@@ -254,6 +261,18 @@ int run_root(const char *path, size_t length) {
     error_value = errno;
     if (fd >= 0) close(fd);
     return fd >= 0;
+}
+int run_conflicting_flags(const char *path, int symlink_flag) {
+    reset();
+#ifdef HAVE_ANY
+    int fd = probe_open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC |
+                              (symlink_flag ? O_SYMLINK : O_NOFOLLOW));
+    error_value = errno;
+    if (fd >= 0) close(fd);
+    return fd >= 0;
+#else
+    (void)path; (void)symlink_flag; error_value = ENOTSUP; return 0;
+#endif
 }
 int run_swap(const char *path, const char *backup, const char *replacement) {
     swap_backup = backup; swap_replacement = replacement;
@@ -350,6 +369,7 @@ class NativeFilesystemContracts(unittest.TestCase):
                 raise RuntimeError('Native helper compilation failed:\n' + result.stderr)
             lib = ctypes.CDLL(str(binary))
             lib.run_root.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+            lib.run_conflicting_flags.argtypes = [ctypes.c_char_p, ctypes.c_int]
             lib.run_store.argtypes = [ctypes.c_char_p, ctypes.c_int]
             lib.run_production_store.argtypes = [ctypes.c_char_p]
             lib.run_swap.argtypes = [ctypes.c_char_p] * 3
@@ -604,6 +624,19 @@ class NativeFilesystemContracts(unittest.TestCase):
         self.assertEqual(self.native.run_root(oversized, len(oversized)), 0)
         self.assertEqual(self.native.metric(0), errno.ENAMETOOLONG)
         self.assertEqual(self.native.metric(1), 0)
+
+    def test_host_shim_rejects_both_darwin_flag_conflicts_before_lookup(self):
+        root = self.fixture()
+        before = self.snapshot(root)
+        for path in (root, self.base / 'missing'):
+            for symlink_flag in (0, 1):
+                with self.subTest(path=path, symlink_flag=symlink_flag):
+                    self.assertEqual(self.native.run_conflicting_flags(os.fsencode(path), symlink_flag), 0)
+                    self.assertEqual(self.native.metric(0), errno.EINVAL)
+                    self.assertEqual(self.native.metric(1), 1)
+                    self.assertEqual(self.native.metric(2), 0)
+                    self.assertEqual(self.native.metric(6), 0)
+        self.assertEqual(self.snapshot(root), before)
 
     def test_unsupported_compile_or_kernel_flags_fail_closed_without_retry(self):
         root = self.fixture()

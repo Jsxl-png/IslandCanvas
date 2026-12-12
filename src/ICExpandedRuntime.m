@@ -520,7 +520,7 @@ static void ICXWriteStatus(void) {
     ICExpandedState *state = ICXChosen;
     UIView *root = state.root;
     NSDictionary *status = @{
-        @"version":@"0.1.0-beta.12", @"diagnosticSchema":@4, @"reason":ICXReason ?: @"unknown",
+        @"version":@IC_BUILD_VERSION, @"diagnosticSchema":@4, @"reason":ICXReason ?: @"unknown",
         @"enabled":@([ICXSettings[@"enabled"] boolValue]), @"assetSelected":@(ICXAsset != nil),
         @"playbackAllowed":@(ICXPlaybackAllowed()), @"locked":@(ICXLocked),
         @"hostCount":@(ICXStates.allObjects.count), @"ready":@(state.media.readyToPresent),

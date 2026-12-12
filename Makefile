@@ -4,8 +4,8 @@ ARCHS = arm64 arm64e
 THEOS_PACKAGE_SCHEME ?= rootless
 
 # Theos development `make install` only; packaged installs independently refresh
-# BOTH fixed hosts in layout/DEBIAN/postinst on configure (never music apps).
-INSTALL_TARGET_PROCESSES = SpringBoard MediaRemoteUI
+# the three fixed hosts in layout/DEBIAN/postinst on configure (never music apps).
+INSTALL_TARGET_PROCESSES = Preferences MediaRemoteUI SpringBoard
 
 ifeq ($(filter $(THEOS_PACKAGE_SCHEME),rootless roothide),)
 $(error THEOS_PACKAGE_SCHEME must be rootless or roothide)

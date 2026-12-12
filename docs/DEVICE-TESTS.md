@@ -1,9 +1,9 @@
-# IslandCanvas beta12 — 设备验收矩阵
+# IslandCanvas beta13 — 设备验收矩阵
 
-**当前范围仅 iOS 16.0–17.3.1，且带原生灵动岛的六种受支持 iPhone。全部真机用例未验收。** 当前步骤见 [BETA12-SUPPORT.md](BETA12-SUPPORT.md)，下方 beta1 内容仅作历史记录，不能采用其中旧范围、视频或浮窗测试作为本版契约。
+**当前范围仅 iOS 16.0–17.3.1，且带原生灵动岛的六种受支持 iPhone。全部真机用例未验收。** 修正及诊断步骤见 [BETA13-DARWIN-OPEN.md](BETA13-DARWIN-OPEN.md)，继承范围见 [BETA12-SUPPORT.md](BETA12-SUPPORT.md)，下方 beta1 内容仅作历史记录，不能采用其中旧范围、视频或浮窗测试作为本版契约。
 
 - 硬件：iPhone 14 Pro / Pro Max、15 / Plus / Pro / Pro Max；iOS15、17.3.2及以后、无岛、iPad、模拟器和未知机型应在入口拒绝，不安装Hook或发布桥。
-- 仅Rootless/RootHide，安装匹配bootstrap的一种；firmware依赖 >=16.0且<=17.3.1。双宿主刷新不等于新版加载成功，须分别核当前版本、时间和即时证据。
+- 仅Rootless/RootHide，安装匹配bootstrap的一种；firmware依赖 >=16.0且<=17.3.1。Preferences/MediaRemoteUI/SpringBoard 三目标 TERM 尝试不等于新版加载成功，须分别核当前版本、时间和即时证据。
 - 模式UI只有仅原生；旧mode0/2在运行时投影到1而不写回存储，原生未匹配不能退回浮窗。四设置分别选材、开关、调整，不互相启用。
 - 素材只静态图片/GIF，装饰独立PNG/GIF；验证0、30MiB-1、恰30MiB、30MiB+1、改名视频、历史MOV/MP4、损坏或过解码预算数据。上限31,457,280字节；视频不得发布或加载，不自动删除原文件。Photos/Files安全URL、取消/后台返回、失败无半成品、GIF不展平和预览/切换/删除均待验。
 - 汽水、酷狗、QQ、系统音乐、网易云、Spotify逐App分别验证紧凑/展开播放、暂停、切歌、锁屏/AOD、方向、离窗复用、停用和内存警告；不以某一App或机型推广全部组合。

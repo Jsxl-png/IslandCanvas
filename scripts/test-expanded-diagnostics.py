@@ -310,7 +310,8 @@ static int capability(void) {
     return 1;
 }
 static int own_init(void) {
-    CHECK(ICD_BUILD == 12u && ICOCStageCount == 18 && ICOCErrorCount == 11);
+    CHECK(ICD_BUILD == IC_BUILD_NUMBER && IC_BUILD_NUMBER == 13u);
+    CHECK(ICOCStageCount == 18 && ICOCErrorCount == 11);
     const unsigned bits[] = {ICOCErrnoKnown, ICOCRetryable, ICOCPinned, ICOCHomeApplication,
         ICOCHomeMobile, ICOCCacheURLPresent, ICOCCacheRelated, ICOCWaiting,
         ICOCExhausted, ICOCDelayedAckRequired};
@@ -389,7 +390,15 @@ static int malformed(void) {
         for (unsigned build = 0; build < 512; ++build) {
             uint64_t q = sample(1000, build, kind);
             CHECK((q != 0) == (build > 0 && build <= 255));
-            if (q) CHECK(ICDValid(q, kind) && ((q>>24)&255) == build);
+            if (q) {
+                CHECK(ICDValid(q, kind) && ((q>>24)&255) == build);
+                /* Every valid build, old or new, has identical age semantics.
+                 * A structurally fresh notify packet never authenticates identity. */
+                CHECK(ICDFresh(q, kind, 1000));
+                CHECK(ICDFresh(q, kind, 1010));
+                CHECK(!ICDFresh(q, kind, 1011));
+                CHECK(!ICDFresh(q, kind, 999));
+            }
         }
         CHECK(sample(1000, UINT_MAX, kind) == 0);
         CHECK(sample(0, ICD_BUILD, kind) == 0);
@@ -631,7 +640,8 @@ class ProtocolSourceContracts(unittest.TestCase):
         for name, value in zip(names, values):
             self.assertEqual(value, 'com.jsxl.islandcanvas.expanded.diagnostic.' + name.lower().replace('_', '-') + '.v1')
         self.assertNotRegex(code_only(DIAGNOSTICS), r'#(?:include|import).*Foundation|notify_(?:set|get)_state')
-        self.assertRegex(DIAGNOSTICS, r'#define ICD_BUILD 12u\b')
+        self.assertRegex(DIAGNOSTICS, r'(?m)^#include "ICBuildVersion\.h"$')
+        self.assertRegex(DIAGNOSTICS, r'(?m)^#define ICD_BUILD IC_BUILD_NUMBER$')
         self.assertRegex(DIAGNOSTICS, r'#define ICD_WIRE 1u\b')
 
 

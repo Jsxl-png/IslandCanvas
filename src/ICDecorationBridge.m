@@ -104,7 +104,7 @@ static int ICDBOpenAbsolute(NSString *path) {
      * rejects links at EVERY component without opening shared ancestors for
      * directory reading. Unsupported kernels fail closed; no weaker fallback. */
     int fd = open(path.fileSystemRepresentation,
-        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOFOLLOW_ANY | O_CLOEXEC);
+        O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
     if (fd < 0) return -1;
     struct stat st;
     int error = 0;

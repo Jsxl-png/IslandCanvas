@@ -20,8 +20,8 @@ def check_postinst(path, expected=None):
     require(text.startswith('#!/bin/sh\n'), 'postinst must use POSIX sh')
     require('case "${1:-}" in\n    configure) ;;\n    *) exit 0 ;;\nesac' in text,
             'postinst must be configure-only')
-    require(re.findall(r'^refresh_host (\w+)$', text, re.M) == ['MediaRemoteUI', 'SpringBoard'],
-            'postinst must refresh exactly the two fixed hosts once')
+    require(re.findall(r'^refresh_host (\w+)$', text, re.M) == ['Preferences', 'MediaRemoteUI', 'SpringBoard'],
+            'postinst must refresh exactly the three fixed hosts once')
     require(text.count('"$killall_path" -TERM "$1"') == 1, 'Only bounded TERM is allowed')
     require(not re.search(r'\b(?:kill|pkill|killall5|reboot|ldrestart|sbreload|launchctl|eval|exec|while|until|for)\b|-(?:9|KILL)\b',
                           '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('#'))),
@@ -102,7 +102,7 @@ def check(scheme, deb):
         subprocess.run(['dpkg-deb', '-x', str(deb), str(root)], check=True)
         arch = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Architecture'], text=True).strip()
         version = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip()
-        require(version == '0.1.0~beta12', ('Wrong Debian version', version))
+        require(version == '0.1.0~beta13', ('Wrong Debian version', version))
         require(arch == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), arch)
         source_root = pathlib.Path(__file__).resolve().parents[1]
         control_root = root / '_control'
@@ -130,8 +130,8 @@ def check(scheme, deb):
         require('expandedEnabled' in keys and 'expandedMode' not in keys and all(k.startswith('expanded') for k in keys), 'Expanded keys not isolated')
         entry_filter = plistlib.loads((library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist').read_bytes())
         require(set(entry_filter['Filter']['Bundles']) == {'com.apple.springboard', 'com.apple.MediaRemoteUI'}, 'Incorrect process filter')
-        require(info['CFBundleShortVersionString'] == '0.1.0-beta.12', 'Wrong Preferences display version')
-        require(info['CFBundleVersion'] == '12', 'Wrong Preferences build')
+        require(info['CFBundleShortVersionString'] == '0.1.0-beta.13', 'Wrong Preferences display version')
+        require(info['CFBundleVersion'] == '13', 'Wrong Preferences build')
         for marker in (b'ICExpandedState', b'ICExpandedMediaView', b'MRUActivityNowPlayingView', b'bridge-request.plist'):
             for binary in macho_slices(dylib.read_bytes()):
                 require(marker in binary, ('Expanded integration missing in slice', marker))

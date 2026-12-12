@@ -9,7 +9,8 @@
 #include <stddef.h>
 #include <string.h>
 #include "ICOwnCacheBootstrap.h"
-#define ICD_BUILD 12u
+#include "ICBuildVersion.h"
+#define ICD_BUILD IC_BUILD_NUMBER
 #define ICD_WIRE 1u
 #define ICD_REQUEST_TOPIC "com.jsxl.islandcanvas.expanded.diagnostic.request.v1"
 #define ICD_READ_TOPIC "com.jsxl.islandcanvas.expanded.diagnostic.read.v1"

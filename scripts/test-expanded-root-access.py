@@ -2,10 +2,11 @@
 """Root access regression: source contracts and syscall-shim C execution.
 
 Executes the production pure-C directory helper and errno switch with scripted
-syscalls, NOT Darwin open(), O_NOFOLLOW_ANY, a sandbox, Objective-C, or a device.
-The shim deliberately does not model kernel symlink/sandbox enforcement. Source
-contracts cover those flags and pinned-descriptor ordering; deployment still
-requires real Darwin validation. No device/network/git operations are performed.
+syscalls, NOT Darwin kernel open(), a sandbox, Objective-C, or a device. The
+own-cache shim models Darwin ANY+NOFOLLOW/SYMLINK conflicts as EINVAL, but does
+not model kernel symlink/sandbox enforcement. Source contracts cover those
+flags and pinned-descriptor ordering; deployment still requires real Darwin
+validation. No device/network/git operations are performed.
 """
 import ctypes
 import errno
@@ -316,6 +317,9 @@ typedef int BOOL;
 #define YES 1
 #define NO 0
 #define O_NOFOLLOW_ANY 0x20000000
+#ifndef O_SYMLINK
+#define O_SYMLINK 0x00200000
+#endif
 typedef struct { const char *stage; int error; } ICBRootDiagnostic;
 static const char *fixed_cache = "/private/var/mobile/Containers/Data/Application/12345678-1234-1234-1234-123456789012/Library/Caches";
 static const char *fixed_root = "/private/var/mobile/Containers/Data/Application/12345678-1234-1234-1234-123456789012/Library/Caches/com.jsxl.islandcanvas.expanded";
@@ -325,7 +329,11 @@ static int opens, relative_opens, sidecars, creates, chmods, closes, bad;
 static struct stat pin;
 static int fake_open(const char *path, int flags) {
     opens++;
-    if (strcmp(path, fixed_cache) || flags != (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOFOLLOW_ANY | O_CLOEXEC)) bad++;
+    /* Darwin semantic shim, not a kernel execution: XNU rejects conflicts. */
+    if ((flags & O_NOFOLLOW_ANY) && (flags & (O_NOFOLLOW | O_SYMLINK))) {
+        errno = EINVAL; return -1;
+    }
+    if (strcmp(path, fixed_cache) || flags != (O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)) bad++;
     if (cache_error) { errno = cache_error; return -1; }
     return 11;
 }
@@ -391,6 +399,11 @@ void setup(int gate, int root, int error, int owner, int inode, int device,
     memset(&pin, 0, sizeof(pin)); pin.st_dev = 7; pin.st_ino = 42;
     detail = (ICBRootDiagnostic){ "not-attempted", 0 };
 }
+int conflicting_probe(int symlink_flag) {
+    return fake_open(fixed_cache, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC |
+                                  (symlink_flag ? O_SYMLINK : O_NOFOLLOW));
+}
+int last_errno(void) { return errno; }
 int own_probe(int create) { return ICBOpenOwnMirror(create, NULL, NULL, &detail); }
 int foreign_probe(void) { return ICBOpenDestination(NO); }
 int metric(int key) {
@@ -427,6 +440,16 @@ int root_error(void) { return detail.error; }
         self.assertEqual(self.native.root_error(), error)
         self.assertEqual(self.native.metric(6), 0)
 
+    def test_host_shim_rejects_any_with_nofollow_or_symlink_before_mirror(self):
+        for symlink_flag in (0, 1):
+            with self.subTest(symlink_flag=symlink_flag):
+                self.setup_case()
+                self.assertEqual(self.native.conflicting_probe(symlink_flag), -1)
+                self.assertEqual(self.native.last_errno(), errno.EINVAL)
+                self.assertEqual(self.native.metric(0), 1)
+                self.assertEqual(sum(self.native.metric(i) for i in range(1, 5)), 0)
+                self.assertEqual(self.native.metric(6), 0)
+
     def test_own_read_write_succeed_even_when_foreign_sidecar_denies(self):
         for create in (0, 1):
             with self.subTest(create=create):
@@ -449,7 +472,8 @@ int root_error(void) { return detail.error; }
                 self.assertEqual(sum(self.native.metric(i) for i in range(5)), 0)
 
     def test_cache_denial_symlink_missing_and_wrong_kind_never_open_mirror(self):
-        for error in (errno.EACCES, errno.ELOOP, errno.ENOENT, errno.ENOTDIR, errno.ENOTSUP):
+        for error in (errno.EACCES, errno.ELOOP, errno.ENOENT, errno.ENOTDIR,
+                      errno.EINVAL, errno.ENOTSUP, errno.ENOSYS):
             with self.subTest(error=error):
                 self.setup_case(error=error)
                 self.assertEqual(self.native.own_probe(1), -1)
@@ -505,8 +529,10 @@ class RootSourceContracts(unittest.TestCase):
     def test_absolute_open_is_fullpath_any_nofollow_no_ancestor_walk_or_fallback(self):
         opened = function('ICBOpenAbsolute')
         self.assertRegex(opened, r'open\(path\.fileSystemRepresentation,\s*'
-                         r'O_RDONLY\s*\|\s*O_DIRECTORY\s*\|\s*O_NOFOLLOW\s*\|\s*'
+                         r'O_RDONLY\s*\|\s*O_DIRECTORY\s*\|\s*'
                          r'O_NOFOLLOW_ANY\s*\|\s*O_CLOEXEC\)')
+        flags = re.search(r'\bopen\([^,]+,\s*([^;]+)\)', opened).group(1)
+        self.assertNotRegex(flags, r'\b(?:O_NOFOLLOW|O_SYMLINK)\b')
         self.assertEqual(len(re.findall(r'\bopen\(', opened)), 1)
         self.assertNotRegex(opened, r'\bopenat\(|componentsSeparatedBy|for\s*\(|while\s*\(|'
                                    r'realpath|stringByResolvingSymlinksInPath|#if|#else')

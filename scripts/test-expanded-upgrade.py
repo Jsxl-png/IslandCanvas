@@ -37,7 +37,7 @@ class UpgradeContracts(unittest.TestCase):
     def test_development_install_is_not_package_refresh(self):
         makefile = (ROOT / 'Makefile').read_text()
         self.assertEqual(re.findall(r'^INSTALL_TARGET_PROCESSES\s*=\s*(.*)$', makefile, re.M),
-                         ['SpringBoard MediaRemoteUI'])
+                         ['Preferences MediaRemoteUI SpringBoard'])
         self.assertIn('layout/DEBIAN/postinst', makefile)
 
     def test_resolver_does_not_use_inherited_path_or_test_backdoor(self):
@@ -53,7 +53,7 @@ class UpgradeContracts(unittest.TestCase):
 
     def test_fixed_targets_and_no_dangerous_or_unbounded_action(self):
         calls = re.findall(r'^refresh_host (.*)$', TEXT, re.M)
-        self.assertEqual(calls, ['MediaRemoteUI', 'SpringBoard'])
+        self.assertEqual(calls, ['Preferences', 'MediaRemoteUI', 'SpringBoard'])
         active = '\n'.join(line for line in TEXT.splitlines() if not line.startswith('#'))
         self.assertNotRegex(active, r'(?i)\b(?:kill|pkill|killall5|reboot|ldrestart|launchctl|sbreload|while|until|for|eval|exec)\b|-(?:9|KILL)\b')
         self.assertEqual(TEXT.count('"$killall_path" -TERM "$1"'), 1)
@@ -99,7 +99,7 @@ class UpgradeContracts(unittest.TestCase):
             CHECKER.check_postinst(path)
             with self.assertRaises(ValueError): CHECKER.check_postinst(path, POSTINST)
 
-    def run_harness(self, args, statuses=(0, 0), missing=False):
+    def run_harness(self, args, statuses=(0, 0, 0), missing=False):
         with tempfile.TemporaryDirectory(prefix='islandcanvas-fake-upgrade-') as tmp:
             root = Path(tmp)
             fake = root / 'fake-killall'
@@ -107,6 +107,7 @@ class UpgradeContracts(unittest.TestCase):
             fake.write_text('#!/bin/sh\n'
                             'printf "%s\\n" "$*" >> "$IC_FAKE_LOG"\n'
                             'case "$2" in\n'
+                            ' Preferences) exit "$IC_FAKE_PREFS" ;;\n'
                             ' MediaRemoteUI) exit "$IC_FAKE_MRUI" ;;\n'
                             ' SpringBoard) exit "$IC_FAKE_SB" ;;\n'
                             ' *) exit 99 ;;\nesac\n')
@@ -120,7 +121,8 @@ class UpgradeContracts(unittest.TestCase):
             self.assertNotIn('/usr/bin/killall', harness)
             script = root / 'harness.sh'
             script.write_text(harness)
-            env = dict(os.environ, IC_FAKE_LOG=str(log), IC_FAKE_MRUI=str(statuses[0]), IC_FAKE_SB=str(statuses[1]))
+            env = dict(os.environ, IC_FAKE_LOG=str(log), IC_FAKE_PREFS=str(statuses[0]),
+                       IC_FAKE_MRUI=str(statuses[1]), IC_FAKE_SB=str(statuses[2]))
             result = subprocess.run(['sh', str(script), *args], env=env, capture_output=True, text=True, timeout=5)
             calls = log.read_text().splitlines() if log.exists() else []
             return result, calls
@@ -128,7 +130,7 @@ class UpgradeContracts(unittest.TestCase):
     def test_fake_configure_refreshes_exact_targets_once(self):
         result, calls = self.run_harness(['configure', '0.1.0~beta10', 'Music'])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ['-TERM MediaRemoteUI', '-TERM SpringBoard'])
+        self.assertEqual(calls, ['-TERM Preferences', '-TERM MediaRemoteUI', '-TERM SpringBoard'])
         self.assertIn('Not a live-version or visual-success check', result.stdout)
 
     def test_fake_nonconfigure_no_process_action(self):
@@ -138,21 +140,21 @@ class UpgradeContracts(unittest.TestCase):
                 self.assertEqual((result.returncode, calls, result.stdout, result.stderr), (0, [], '', ''))
 
     def test_fake_missing_host_or_denied_error_is_clear_bounded_and_nonfatal(self):
-        for statuses in ((1, 0), (0, 1), (1, 1), (77, 126)):
+        for statuses in ((1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1), (77, 126, 127)):
             with self.subTest(statuses=statuses):
                 result, calls = self.run_harness(['configure'], statuses)
                 self.assertEqual(result.returncode, 0)
-                self.assertEqual(calls, ['-TERM MediaRemoteUI', '-TERM SpringBoard'])
-                for host, code in zip(('MediaRemoteUI', 'SpringBoard'), statuses):
+                self.assertEqual(calls, ['-TERM Preferences', '-TERM MediaRemoteUI', '-TERM SpringBoard'])
+                for host, code in zip(('Preferences', 'MediaRemoteUI', 'SpringBoard'), statuses):
                     if code:
                         self.assertIn(f'{host} TERM failed (killall status {code})', result.stderr)
                 self.assertIn('No retry/force; installation continues', result.stderr)
 
-    def test_fake_missing_tool_reports_both_hosts_without_failing_install(self):
+    def test_fake_missing_tool_reports_three_hosts_without_failing_install(self):
         result, calls = self.run_harness(['configure'], missing=True)
         self.assertEqual((result.returncode, calls), (0, []))
-        self.assertIn('neither SpringBoard nor MediaRemoteUI refreshed', result.stderr)
-        self.assertIn('verify BOTH live versions', result.stderr)
+        self.assertIn('Preferences, MediaRemoteUI and SpringBoard were not refreshed', result.stderr)
+        self.assertIn('reopen Settings and verify each version source', result.stderr)
 
 
 if __name__ == '__main__':

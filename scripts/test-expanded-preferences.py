@@ -27,6 +27,37 @@ def method(source, signature):
     return source.split(signature + ' {', 1)[1].split('\n- (', 1)[0].split('\n@end', 1)[0]
 
 
+def objc_dictionary(source, marker):
+    """Source-only literal inventory; nested expressions cannot hide new keys."""
+    start = source.index('@{', source.index(marker)) + 2
+    depth = 0
+    field = start
+    entries = {}
+    for token in re.finditer(r'"(?:\\.|[^"\\])*"|[{}()\[\],]', source[start:]):
+        value = token[0]
+        position = start + token.start()
+        if value in ('{', '(', '['):
+            depth += 1
+        elif value in ('}', ')', ']'):
+            if depth:
+                depth -= 1
+            elif value != '}':
+                raise ValueError('Unbalanced dictionary: ' + marker)
+            else:
+                value = 'end'
+        if (value == ',' and depth == 0) or value == 'end':
+            part = source[field:position].strip()
+            if part:
+                match = re.fullmatch(r'@"(\w+)"\s*:\s*([\s\S]+)', part)
+                if not match or match[1] in entries:
+                    raise ValueError('Malformed/duplicate dictionary key: ' + part)
+                entries[match[1]] = match[2].strip()
+            field = position + 1
+        if value == 'end':
+            return entries
+    raise ValueError('Unclosed dictionary: ' + marker)
+
+
 PREFS = text('prefs/ICRootListController.m')
 EXPANDED = text('prefs/ICExpandedListController.m')
 EXPANDED_H = text('prefs/ICExpandedListController.h')
@@ -504,13 +535,134 @@ class ExpandedPreferencesContracts(unittest.TestCase):
             self.assertIn(f'ICExpandedHint({kind},now)',EXPANDED)
 
     def test_file_evidence_always_denies_current_process_identity_claim(self):
-        evidence = EXPANDED.split('static NSDictionary *ICExpandedFileEvidence(',1)[1].split('\n}',1)[0]
-        for token in ('age >= 0 && age <= 10','isEqualToString:installed',
-                      'recent-file-snapshot-not-live','old-or-version-different-record',
-                      'no-readable-record','@"currentProcessVersionConfirmed":@NO'):
-            self.assertIn(token,evidence)
-        self.assertNotIn('@"currentProcessVersionConfirmed":@YES',evidence)
-        self.assertNotIn('ICWriteSettings',evidence)
+        evidence = EXPANDED.split('static NSDictionary *ICExpandedFileEvidence(', 1)[1].split('\n}', 1)[0]
+        # Exact scalar definitions prevent version matching from becoming an
+        # age/identity gate. Both booleans must be recorded independently.
+        self.assertIn('BOOL recent = stamp > 0 && isfinite(age) && age >= 0 && age <= 10;', evidence)
+        self.assertIn('BOOL same = [status[@"version"] isEqualToString:reporter];', evidence)
+        for token in ('@"state":recent ? @"recent-file-snapshot-not-live" : @"old-or-future-file-snapshot"',
+                      '@"freshFileSnapshot":@(recent)', '@"matchesCompiledReporterVersion":@(same)',
+                      '@"ageSeconds":@(isfinite(age) ? age : -1)', '@"snapshot":status',
+                      'no-readable-record', '@"currentProcessVersionConfirmed":@NO'):
+            self.assertIn(token, evidence)
+        self.assertEqual(evidence.count('@"currentProcessVersionConfirmed":@NO'), 2)
+        self.assertNotRegex(evidence, r'@YES|ICWriteSettings|notify_|NSBundle|IC_BUILD_NUMBER')
+        self.assertNotIn('old-or-version-different-record', evidence)
+
+
+class ReporterLayerContracts(unittest.TestCase):
+    """Closed source contracts, not execution of Foundation/NSBundle/clipboard."""
+
+    def test_schema2_exact_top_level_layer_inventory(self):
+        status = method(EXPANDED, '- (void)showExpandedRuntimeStatus')
+        report = objc_dictionary(status, 'NSDictionary *report =')
+        self.assertEqual(set(report), set('''reportSchema generatedAt reporter
+            loadedPreferencesBundleMetadata diskPreferencesBundleMetadata diskPackage
+            sourceConfiguration liveDiagnosticHints lastRelayedExpandedFile
+            lastCompactFile limits'''.split()))
+        self.assertEqual(report['reportSchema'], '@2')
+        self.assertEqual(report['generatedAt'], '@(now)')
+        self.assertEqual(objc_dictionary(report['reporter'], '@{'),
+                         {'compiledVersion': 'reporter', 'compiledBuild': '@(IC_BUILD_NUMBER)'})
+        self.assertIn('NSString *reporter = @IC_BUILD_VERSION;', status)
+        self.assertEqual(report['diskPreferencesBundleMetadata'], 'diskMetadata')
+        self.assertEqual(report['lastRelayedExpandedFile'], 'ICExpandedFileEvidence(lastExpanded,now,reporter)')
+        self.assertEqual(report['lastCompactFile'], 'ICExpandedFileEvidence(lastCompact,now,reporter)')
+        self.assertNotIn('installedPreferencesVersion', status)
+
+    def test_loaded_bundle_metadata_is_explicitly_cache_possible_not_compiled_identity(self):
+        status = method(EXPANDED, '- (void)showExpandedRuntimeStatus')
+        report = objc_dictionary(status, 'NSDictionary *report =')
+        self.assertEqual(objc_dictionary(report['loadedPreferencesBundleMetadata'], '@{'),
+                         {'source': '@"NSBundle-metadata-cache-possible"',
+                          'version': 'bundleVersion', 'build': 'bundleBuild'})
+        for token in ('[NSBundle bundleForClass:ICExpandedListController.class]',
+                      'ICExpandedBoundedVersion([reporterBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]) ?: @"unknown"',
+                      'ICExpandedBoundedVersion([reporterBundle objectForInfoDictionaryKey:@"CFBundleVersion"]) ?: @"unknown"',
+                      'ICExpandedDiskBundleMetadata(reporterBundle)'):
+            self.assertIn(token, status)
+        self.assertNotRegex(status, r'reporter\s*=\s*bundleVersion|@"(?:identityAuthenticated|currentProcessVersionConfirmed)":@YES')
+
+    def test_disk_metadata_reads_info_directly_through_same_bounded_descriptor(self):
+        disk = EXPANDED.split('static NSDictionary *ICExpandedDiskBundleMetadata(', 1)[1].split('\n}', 1)[0]
+        for token in ('[bundle.bundlePath stringByAppendingPathComponent:@"Info.plist"]',
+                      'uint8_t bytes[ICExpandedStatusLimit + 1]',
+                      'ICReadExpandedStatusBytes(path.fileSystemRepresentation,', 'bytes, sizeof(bytes))',
+                      'NSPropertyListSerialization propertyListWithData:',
+                      '[NSData dataWithBytes:bytes length:(NSUInteger)count]',
+                      '[parsed isKindOfClass:NSDictionary.class]'):
+            self.assertIn(token, disk)
+        self.assertLess(disk.index('ICReadExpandedStatusBytes'), disk.index('propertyListWithData:'))
+        self.assertNotRegex(disk, r'objectForInfoDictionaryKey|\.infoDictionary|dataWithContentsOfFile|'
+                                r'NSBundle bundleWithPath|CFBundleExecutable|executablePath|dlopen|SecCode|'
+                                r'ICExpandedSafeStatus|ICReadSettings|ICWriteSettings|notify_')
+        initial = objc_dictionary(disk, 'NSMutableDictionary *result =')
+        self.assertEqual(initial, {'state': '@"unreadable-or-invalid"',
+                                  'source': '@"direct-bounded-Info.plist-read"',
+                                  'packagePayloadVerified': '@NO'})
+        self.assertEqual(re.findall(r'result\[@"(\w+)"\]\s*=', disk), ['state', 'version', 'build'])
+        self.assertIn('result[@"state"] = @"read-metadata-not-executable";', disk)
+        self.assertNotIn('@YES', disk)
+
+    def test_disk_metadata_validates_both_bounded_version_strings_before_publishing(self):
+        disk = EXPANDED.split('static NSDictionary *ICExpandedDiskBundleMetadata(', 1)[1].split('\n}', 1)[0]
+        for token in ('for (NSString *key in @[@"CFBundleShortVersionString", @"CFBundleVersion"])',
+                      'if (!ICExpandedBoundedVersion(parsed[key])) return result;',
+                      'result[@"version"] = parsed[@"CFBundleShortVersionString"];',
+                      'result[@"build"] = parsed[@"CFBundleVersion"];', 'return [result copy];'):
+            self.assertIn(token, disk)
+        self.assertLess(disk.index('return result;', disk.index('for (NSString')), disk.index('result[@"version"]'))
+        self.assertNotRegex(disk, r'parsed\.(?:allKeys|allValues)|addEntriesFromDictionary|return parsed|description\]')
+
+    def test_version_metadata_shared_validator_type_length_alphabet_boundaries(self):
+        # Source-linked model, not Objective-C/Foundation execution.
+        validator = EXPANDED.split('static NSString *ICExpandedBoundedVersion(', 1)[1].split('\n}', 1)[0]
+        for token in ('![value isKindOfClass:NSString.class]', '![value length]',
+                      '[value length] > 64', 'return nil;',
+                      '[value rangeOfCharacterFromSet:invalid].location == NSNotFound ? value : nil'):
+            self.assertIn(token, validator)
+        alphabet = re.search(r'@"([a-zA-Z0-9._-]+)"', validator).group(1)
+        self.assertEqual(alphabet, 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-')
+        def project(value):
+            return value if isinstance(value, str) and 0 < len(value) <= 64 and all(c in alphabet for c in value) else None
+        for value in (None, 13, True, 1.5, [], ['beta13'], {}, {'version':'13'}, b'13', '',
+                      'x'*65, '13\n', '/tmp/version', '版本13', '13 14'):
+            with self.subTest(value=value):
+                self.assertIsNone(project(value))
+                self.assertEqual(project(value) or 'unknown', 'unknown')
+        for value in ('0.1.0-beta.13', '13', 'x'*64, 'A_b-1.2'):
+            with self.subTest(value=value): self.assertEqual(project(value), value)
+        self.assertNotRegex(validator, r'description|stringValue|doubleValue|NSLog|notify_')
+
+    def test_source_configuration_hints_and_disk_package_never_imply_adoption(self):
+        status = method(EXPANDED, '- (void)showExpandedRuntimeStatus')
+        report = objc_dictionary(status, 'NSDictionary *report =')
+        self.assertEqual(objc_dictionary(report['diskPackage'], '@{'),
+                         {'state': '@"not-inspected-by-reporter"', 'packagePayloadVerified': '@NO'})
+        self.assertEqual(objc_dictionary(report['sourceConfiguration'], '@{'),
+                         {'expandedEnabled': '@([settings[@"expandedEnabled"] boolValue])',
+                          'expandedSelectionPresent': '@([settings[@"expandedSelectedID"] length] > 0)'})
+        self.assertEqual(objc_dictionary(report['liveDiagnosticHints'], '@{'),
+                         {'request': 'request', 'read': 'read', 'health': 'health',
+                          'hostCapabilities': 'capability', 'ownCacheInitialization': 'ownCacheInitialization'})
+        for kind in range(5):
+            self.assertIn(f'ICExpandedHint({kind},now)', status)
+        self.assertNotRegex(status, r'ICWriteSettings|ICExpandedReadMirror|ICExpandedRequestMirror|'
+                                   r'notify_(?:post|set_state)|requestID|assetID|songTitle|executablePath')
+
+    def test_report_limits_and_ui_explain_evidence_without_authentication(self):
+        status = method(EXPANDED, '- (void)showExpandedRuntimeStatus')
+        report = objc_dictionary(status, 'NSDictionary *report =')
+        # Inspect the actual limits field and message; do not invent sourceUI.
+        for token in ('Notify hints are unauthenticated and sampled separately',
+                      'files are snapshots, not current process identity',
+                      'No diagnostic grants display permission',
+                      'initialization timestamps describe attempts, not heartbeats'):
+            self.assertIn(token, report['limits'])
+        for token in ('报告器编译版本', '可能缓存', '不是可执行文件认证', '当前展开宿主版本未确认',
+                      '源设置与宿主已采用状态分开记录', '版本与新鲜度分开', '任何诊断都不授予显示权限'):
+            self.assertIn(token, status)
+        self.assertIn('reporter,bundleVersion,diskMetadata[@"version"] ?: diskMetadata[@"state"]', status)
 
 
 class Schema3PreferencesBehavior(unittest.TestCase):
@@ -580,6 +732,7 @@ class Schema3PreferencesBehavior(unittest.TestCase):
 
 class ExpandedStatusReaderNativeTests(unittest.TestCase):
     """Execute the exact prefs POSIX reader, not a Python reimplementation."""
+    optimization = '-O0'
 
     @classmethod
     def setUpClass(cls):
@@ -638,7 +791,7 @@ size_t read_calls(void) { return calls; }
         source, binary = directory / 'reader.c', directory / 'reader.so'
         source.write_text(hooks + reader + wrapper, encoding='utf-8')
         result = subprocess.run([compiler, '-std=c11', '-D_GNU_SOURCE', '-shared', '-fPIC',
-                                 '-Wall', '-Wextra', '-Werror', str(source), '-o', str(binary)],
+                                 cls.optimization, '-Wall', '-Wextra', '-Werror', str(source), '-o', str(binary)],
                                 capture_output=True, text=True, timeout=60)
         if result.returncode:
             raise RuntimeError(result.stderr)
@@ -720,6 +873,55 @@ size_t read_calls(void) { return calls; }
             self.assertEqual(self.probe(path, capacity=capacity)[0], -1)
             self.assertEqual(self.native.read_calls(), 0)
         self.assertEqual(self.probe(None)[0], -1)
+
+
+class ExpandedStatusReaderOptimizedTests(ExpandedStatusReaderNativeTests):
+    """The same descriptor/race fixtures execute against -O2 machine code."""
+    optimization = '-O2'
+
+
+class FileEvidenceScalarNativeTests(unittest.TestCase):
+    """Only the verbatim pure-C age expression executes, never Objective-C."""
+
+    def test_extracted_recent_scalar_independent_of_all_version_match_cases(self):
+        compiler = shutil.which('cc') or shutil.which('clang')
+        self.assertIsNotNone(compiler, 'A C compiler is required; never skip')
+        evidence = EXPANDED.split('static NSDictionary *ICExpandedFileEvidence(', 1)[1].split('\n}', 1)[0]
+        recent = re.search(r'BOOL recent = ([^;]+);', evidence)
+        self.assertIsNotNone(recent)
+        # 'same' remains a source-checked NSString comparison. Here it is an
+        # independent input so C execution does not claim NSString semantics.
+        body = '#include <math.h>\n#include <stdio.h>\n'
+        body += 'static int fresh(double stamp,double now,int same) { (void)same;double age=now-stamp;return (' + recent[1] + '); }\n'
+        body += r'''
+int main(void) {
+    const double stamps[] = {1000,1000,1000,1000,1000,0,-1,NAN,INFINITY,1000,1000,1000};
+    const double times[] = {1000,1010,1010.00001,999.99999,INFINITY,0,0,1000,INFINITY,NAN,-INFINITY,1001};
+    const int expected[] = {1,1,0,0,0,0,0,0,0,0,0,1};
+    unsigned count=0;
+    for (unsigned i=0;i<sizeof(expected)/sizeof(*expected);++i)
+        for (int same=0;same<=1;++same) {
+            if (fresh(stamps[i],times[i],same)!=expected[i]) return 1;
+            ++count;
+        }
+    printf("file-age scalar checks=%u; version-match remains independent\n",count);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='ic-file-age-') as directory:
+            source = pathlib.Path(directory) / 'age.c'
+            source.write_text(body)
+            for optimization in ('-O0', '-O2'):
+                with self.subTest(optimization=optimization):
+                    binary = pathlib.Path(directory) / ('age' + optimization)
+                    result = subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
+                                             optimization, str(source), '-o', str(binary), '-lm'],
+                                            capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn('checks=24', result.stdout)
+                    print('[' + optimization + '] ' + result.stdout.strip(), flush=True)
 
 
 if __name__ == '__main__':

@@ -170,7 +170,7 @@ static int ICOpenRemoteRootPath(const char *path, size_t length) {
         path = canonical;
     }
 #if defined(O_NOFOLLOW_ANY)
-    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOFOLLOW_ANY | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
     if (fd < 0) return -1;
     struct stat st;
     if (fstat(fd, &st) < 0) { int saved = errno; close(fd); errno = saved; return -1; }

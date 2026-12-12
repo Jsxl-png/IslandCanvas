@@ -549,7 +549,7 @@ ICXRequestNotified = [status[@"requestNotified"] boolValue]''')
             bridgeReadState requestStage requestPersisted requestNotified requestRootStage
             requestRootError readStage readRootStage readRootError'''.split())
         self.assertRegex(status,r'@"diagnosticSchema"\s*:\s*@4\b')
-        self.assertRegex(status,r'@"version"\s*:\s*@"0\.1\.0-beta\.12"')
+        self.assertRegex(status, r'@"version"\s*:\s*@IC_BUILD_VERSION\b')
         for key,value in [('bridgeAwaitingAck','@(ICXAwaitingBridge)'),
                           ('bridgeAckRequired','@(ICXBridgeAckRequired)'),
                           ('bridgeReadState','ICXBridgeReadState'),
@@ -642,9 +642,11 @@ class Compact(unittest.TestCase):
     # Hardcoded hashes enforce depth-1 checkout too; never skip or invoke git.
     def test_tweak_only_diagnostic_version_and_startup_target_gate(self):
         b = (ROOT/'src/Tweak.m').read_bytes()
-        old,new = b'@"version":@"0.1.0-beta.8"',b'@"version":@"0.1.0-beta.12"'
-        self.assertEqual(b.count(new),1)
-        self.assertEqual(b.count(old),0)
+        old, new = b'@"version":@"0.1.0-beta.8"', b'@"version":@IC_BUILD_VERSION'
+        self.assertEqual(b.count(new), 1)
+        self.assertEqual(b.count(old), 0)
+        build_import = b'#import "../Shared/ICBuildVersion.h"\n'
+        self.assertEqual(b.count(build_import), 1)
         added_import = b'#import "../Shared/ICDeviceSupport.h"\n'
         self.assertEqual(b.count(added_import),1)
         current_constructor = b'''__attribute__((constructor)) static void ICInitialize(void) {
@@ -680,6 +682,7 @@ class Compact(unittest.TestCase):
         self.assertLess(reload.index('ICSettings = [nativeSettings copy]'), reload.index('ICRefresh()'))
         self.assertNotIn('ICWriteSettings', reload)
         restored = b.replace(native_projection, b'                ICSettings = settings ?: @{};')
+        restored = restored.replace(build_import, b'')
         restored = restored.replace(added_import,b'').replace(current_constructor,baseline_constructor).replace(new,old)
         self.assertEqual(hashlib.sha256(restored).hexdigest(),
                          '4f3ed87dc49ccc1fd08cc71751affb619c28d566b668237ba4fa5d9dde495d36')

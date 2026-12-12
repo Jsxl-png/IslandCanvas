@@ -2,8 +2,9 @@
 """Focused C and source-contract tests for own-cache bootstrap/recovery.
 
 The native tests include the production ICOwnCacheBootstrap.h directly and run
-its helpers at -O0/-O2. Runtime/UI behavior is checked only as source structure;
-this does not execute Objective-C, UIKit, timers, Foundation, or device APIs.
+its helpers at -O0/-O2, including terminal EINVAL from a first cache open.
+Runtime/UI behavior is checked only as source structure; this does not execute
+Darwin kernel open(), Objective-C, UIKit, timers, Foundation, or device APIs.
 Run: python3 [-O] scripts/test-own-cache-bootstrap.py
 """
 import ctypes
@@ -130,6 +131,15 @@ int due(unsigned a, double d, double n) { return ICOCRetryDue(a, d, n); }
                     self.assertEqual(lib.retryable(stage, error), expected,
                                      'stage=%d errno=%d' % (stage, error))
 
+    def test_first_cache_open_invalid_is_terminal_not_a_retryable_attempt(self):
+        for lib in self.libs:
+            self.assertEqual(lib.stage_name(lib.stage_open()), b'cache-open')
+            self.assertEqual(lib.error_name(lib.classify(errno.EINVAL)), b'invalid')
+            retryable = lib.retryable(lib.stage_open(), errno.EINVAL)
+            self.assertEqual(retryable, 0)
+            self.assertEqual(lib.deadline(1, 100.0, retryable), 0.0)
+            self.assertEqual(lib.due(1, 0.0, 1000.0), 0)
+
     def test_bounded_attempts_backoff_and_terminal_state(self):
         delays = (1, 2, 4, 8, 16, 30)
         for lib in self.libs:
@@ -206,7 +216,11 @@ class SourceRecoveryContracts(unittest.TestCase):
         self.assertNotRegex(BOOTSTRAP, r'getenv\s*\(|ICRootDirectory\s*\(|ICWithStore\s*\(')
         self.assertIn('ICCanonicalOwnCache(homePath, cachePath, canonical)', BOOTSTRAP)
         opener = function(SHARED, 'static int ICOpenRemoteRootPath(')
-        self.assertIn('O_NOFOLLOW | O_NOFOLLOW_ANY', opener)
+        self.assertIn('O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC', opener)
+        self.assertNotRegex(opener, r'\b(?:O_NOFOLLOW|O_SYMLINK)\b')
+        self.assertEqual(len(re.findall(r'\bopen\(', opener)), 1)
+        self.assertIn('fstat(fd, &st)', opener)
+        self.assertIn('!S_ISDIR(st.st_mode)', opener)
         self.assertIn('errno = ENOTSUP; return -1;', opener)
         self.assertNotRegex(opener, r'openat\s*\(|O_CREAT|realpath\s*\(')
         pinned = function(SHARED, 'static int ICOpenPinnedOwnCache(')

@@ -25,9 +25,9 @@
         <dict><key>cell</key><string>PSLinkCell</string><key>label</key><string>展开态独立设置</string><key>detail</key><string>ICExpandedListController</string></dict>
         <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>录屏点与专辑封面</string><key>footerText</key><string>录屏点与专辑各有独立开关、静态 PNG / GIF 素材及动画参数，另受独立装饰总开关约束；不改变紧凑态或展开态配置。单文件最多 30 MiB（31,457,280 字节），不接受视频及历史视频。只匹配明确的录屏附件，不隐藏麦克风、摄像头等非录屏点；默认不启用，效果仍需设备验证。</string></dict>
         <dict><key>cell</key><string>PSLinkCell</string><key>label</key><string>录屏与专辑独立设置</string><key>detail</key><string>ICDecorationsListController</string></dict>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>运行诊断 · beta 12</string><key>footerText</key><string>此入口显示 SpringBoard 紧凑态文件快照；展开态设置另有请求端/读取端独立实时心跳，用于发现旧进程或桥访问失败。包和设置版本不证明两个宿主已更新；旧文件不代表当前状态。notify 心跳仅未经认证诊断提示，不证明进程身份、ack 或实际显示；本版仍未通过设备/六播放器验证。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>运行诊断 · beta 13</string><key>footerText</key><string>此入口显示 SpringBoard 紧凑态文件快照；展开态设置另有请求端/读取端独立实时心跳，用于发现旧进程或桥访问失败。包和设置版本不证明两个宿主已更新；旧文件不代表当前状态。notify 心跳仅未经认证诊断提示，不证明进程身份、ack 或实际显示；本版仍未通过设备/六播放器验证。</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>查看运行状态</string><key>action</key><string>showRuntimeStatus</string></dict>
-        <dict><key>cell</key><string>PSGroupCell</string><key>footerText</key><string>鹏的灵动岛跳舞 0.1.0-beta.12 · 作者 Pgg · MIT · 仅隐藏经识别的右侧小型媒体附件。出现系统升级或显示异常时，请关闭插件并恢复系统界面。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>footerText</key><string>鹏的灵动岛跳舞 0.1.0-beta.13 · 作者 Pgg · MIT · 仅隐藏经识别的右侧小型媒体附件。出现系统升级或显示异常时，请关闭插件并恢复系统界面。</string></dict>
     </array>
 </dict>
 </plist>

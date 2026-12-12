@@ -3,6 +3,7 @@
 #import "ICLibraryController.h"
 #import "../Shared/ICShared.h"
 #import "../Shared/ICExpandedDiagnostics.h"
+#import "../Shared/ICBuildVersion.h"
 #import <notify.h>
 #import <Preferences/PSSpecifier.h>
 #import <math.h>
@@ -136,13 +137,40 @@ static NSDictionary *ICExpandedReadStatusAt(NSString *path) {
     id parsed = data ? [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL] : nil;
     return ICExpandedSafeStatus(parsed);
 }
-static NSDictionary *ICExpandedFileEvidence(NSDictionary *status, NSTimeInterval now, NSString *installed) {
+static NSString *ICExpandedBoundedVersion(id value) {
+    if (![value isKindOfClass:NSString.class] || ![value length] || [value length] > 64) return nil;
+    NSCharacterSet *invalid = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"].invertedSet;
+    return [value rangeOfCharacterFromSet:invalid].location == NSNotFound ? value : nil;
+}
+static NSDictionary *ICExpandedDiskBundleMetadata(NSBundle *bundle) {
+    /* Bypass NSBundle's infoDictionary cache. This reads bounded metadata only,
+     * never certifies the on-disk executable or a running host's identity. */
+    NSString *path = [bundle.bundlePath stringByAppendingPathComponent:@"Info.plist"];
+    uint8_t bytes[ICExpandedStatusLimit + 1];
+    ssize_t count = path.length ? ICReadExpandedStatusBytes(path.fileSystemRepresentation,
+        bytes, sizeof(bytes)) : -1;
+    id parsed = count > 0 ? [NSPropertyListSerialization propertyListWithData:
+        [NSData dataWithBytes:bytes length:(NSUInteger)count] options:0 format:NULL error:NULL] : nil;
+    NSMutableDictionary *result = [@{@"state":@"unreadable-or-invalid", @"source":@"direct-bounded-Info.plist-read",
+        @"packagePayloadVerified":@NO} mutableCopy];
+    if (![parsed isKindOfClass:NSDictionary.class]) return result;
+    for (NSString *key in @[@"CFBundleShortVersionString", @"CFBundleVersion"]) {
+        if (!ICExpandedBoundedVersion(parsed[key])) return result;
+    }
+    result[@"state"] = @"read-metadata-not-executable";
+    result[@"version"] = parsed[@"CFBundleShortVersionString"];
+    result[@"build"] = parsed[@"CFBundleVersion"];
+    return [result copy];
+}
+static NSDictionary *ICExpandedFileEvidence(NSDictionary *status, NSTimeInterval now, NSString *reporter) {
     if (!status) return @{@"state":@"no-readable-record",@"currentProcessVersionConfirmed":@NO};
     double stamp = [status[@"timestamp"] doubleValue], age = now-stamp;
     BOOL recent = stamp > 0 && isfinite(age) && age >= 0 && age <= 10;
-    BOOL same = [status[@"version"] isEqualToString:installed];
-    return @{@"state":recent && same ? @"recent-file-snapshot-not-live" : @"old-or-version-different-record",
-        @"ageSeconds":@(isfinite(age) ? age : -1), @"matchesInstalledVersion":@(same),
+    BOOL same = [status[@"version"] isEqualToString:reporter];
+    return @{@"state":recent ? @"recent-file-snapshot-not-live" : @"old-or-future-file-snapshot",
+        @"ageSeconds":@(isfinite(age) ? age : -1), @"freshFileSnapshot":@(recent),
+        @"matchesCompiledReporterVersion":@(same),
         @"currentProcessVersionConfirmed":@NO, @"snapshot":status};
 }
 
@@ -197,7 +225,11 @@ static NSDictionary *ICExpandedPreferenceDefaults(void) {
 - (void)showExpandedRuntimeStatus {
     if (self.presentedViewController) return;
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-    NSString *installed = [[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"unknown";
+    NSString *reporter = @IC_BUILD_VERSION;
+    NSBundle *reporterBundle = [NSBundle bundleForClass:ICExpandedListController.class];
+    NSString *bundleVersion = ICExpandedBoundedVersion([reporterBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]) ?: @"unknown";
+    NSString *bundleBuild = ICExpandedBoundedVersion([reporterBundle objectForInfoDictionaryKey:@"CFBundleVersion"]) ?: @"unknown";
+    NSDictionary *diskMetadata = ICExpandedDiskBundleMetadata(reporterBundle);
     NSDictionary *settings = ICReadSettings();
     NSString *source = ICRootDirectory();
     NSDictionary *lastExpanded = ICExpandedReadStatusAt([source stringByAppendingPathComponent:@"expanded-runtime-status.plist"]);
@@ -205,20 +237,25 @@ static NSDictionary *ICExpandedPreferenceDefaults(void) {
     NSDictionary *request = ICExpandedHint(0,now), *read = ICExpandedHint(1,now);
     NSDictionary *health = ICExpandedHint(2,now), *capability = ICExpandedHint(3,now);
     NSDictionary *ownCacheInitialization = ICExpandedHint(4,now);
-    NSDictionary *report = @{@"reportSchema":@1, @"generatedAt":@(now), @"installedPreferencesVersion":installed,
+    NSDictionary *report = @{@"reportSchema":@2, @"generatedAt":@(now),
+        @"reporter":@{@"compiledVersion":reporter, @"compiledBuild":@(IC_BUILD_NUMBER)},
+        @"loadedPreferencesBundleMetadata":@{@"source":@"NSBundle-metadata-cache-possible",
+            @"version":bundleVersion, @"build":bundleBuild},
+        @"diskPreferencesBundleMetadata":diskMetadata,
+        @"diskPackage":@{@"state":@"not-inspected-by-reporter", @"packagePayloadVerified":@NO},
         @"sourceConfiguration":@{@"expandedEnabled":@([settings[@"expandedEnabled"] boolValue]),
             @"expandedSelectionPresent":@([settings[@"expandedSelectedID"] length] > 0)},
         @"liveDiagnosticHints":@{@"request":request,@"read":read,@"health":health,@"hostCapabilities":capability,
             @"ownCacheInitialization":ownCacheInitialization},
-        @"lastRelayedExpandedFile":ICExpandedFileEvidence(lastExpanded,now,installed),
-        @"lastCompactFile":ICExpandedFileEvidence(lastCompact,now,installed),
+        @"lastRelayedExpandedFile":ICExpandedFileEvidence(lastExpanded,now,reporter),
+        @"lastCompactFile":ICExpandedFileEvidence(lastCompact,now,reporter),
         @"limits":@"Notify hints are unauthenticated and sampled separately; files are snapshots, not current process identity. No diagnostic grants display permission. Own-cache initialization timestamps describe attempts, not heartbeats."};
     NSData *json = [NSJSONSerialization isValidJSONObject:report] ?
         [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:NULL] : nil;
     NSString *diagnostics = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
     NSString *live = [health[@"fresh"] boolValue] ? [NSString stringWithFormat:@"最近提示：build %@，%@（未认证）",health[@"reportedBuild"],health[@"reason"]] :
         @"当前展开宿主版本未确认：没有近期有效提示；可能尚未加载、通知访问受限，或宿主需要刷新。";
-    NSString *message = [NSString stringWithFormat:@"设置组件：%@\n源设置：展开%@／%@\n%@\n请求：%@ / %@ / %@\n读取：%@ / %@ / %@\nown-cache 初始化：%@ / %@（独立样本，非心跳，未认证）\n旧文件：%@\n\n源设置与宿主已采用状态分开记录；旧文件不代表当前进程。复制报告可查看每层采样时间及只读宿主能力。",installed,
+    NSString *message = [NSString stringWithFormat:@"报告器编译版本：%@\nBundle 元数据：%@（可能缓存）\n磁盘元数据：%@（不是可执行文件认证）\n源设置：展开%@／%@\n%@\n请求：%@ / %@ / %@\n读取：%@ / %@ / %@\nown-cache 初始化：%@ / %@（独立样本，非心跳，未认证）\n旧文件：%@\n\n源设置与宿主已采用状态分开记录；旧文件不代表当前进程。版本与新鲜度分开，任何诊断都不授予显示权限。",reporter,bundleVersion,diskMetadata[@"version"] ?: diskMetadata[@"state"],
         [settings[@"expandedEnabled"] boolValue] ? @"已开" : @"未开",[settings[@"expandedSelectedID"] length] ? @"已选素材" : @"未选素材",live,
         request[@"stage"] ?: request[@"state"],request[@"rootStage"] ?: @"unknown",request[@"rootError"] ?: @"unknown",
         read[@"stage"] ?: read[@"state"],read[@"rootStage"] ?: @"unknown",read[@"rootError"] ?: @"unknown",
