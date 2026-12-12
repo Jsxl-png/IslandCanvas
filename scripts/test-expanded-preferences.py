@@ -117,6 +117,10 @@ class PrefsStatusModel:
         numeric = source.split('for (NSString *key in @[', 1)[1].split(']) {', 1)[0]
         self.numbers = set(re.findall(r'@"(\w+)"', numeric))
         self.categories = {key: set(values) for key, values in category_entries(source)}
+        self.subtree_results = set('not-sampled pass view-control view-budget layer-nonfinite '
+                                   'layer-nonpositive layer-outside layer-depth layer-budget'.split())
+        self.subtree_limits = {'subtreeViews': 64, 'subtreeLayers': 96,
+                               'subtreeDepth': 8, 'subtreeFlags': 2047}
 
     def filter(self, raw):
         if not isinstance(raw, dict):
@@ -126,14 +130,22 @@ class PrefsStatusModel:
             value = raw.get(key)
             if isinstance(value, str) and 0 < len(value) <= 128 and set(value) <= set(allowed):
                 safe[key] = value
-        for key, allowed in self.categories.items():
+        subtree_result = raw.get('subtreeResult')
+        if isinstance(subtree_result, str) and subtree_result in self.subtree_results:
+            safe['subtreeResult'] = subtree_result
+        for key in self.categories:
             value = raw.get(key)
-            if isinstance(value, str) and value in allowed:
+            if isinstance(value, str) and value in self.categories[key]:
                 safe[key] = value
         for key in self.numbers:
             value = raw.get(key)
-            if isinstance(value, (int, float)) and math.isfinite(value):
-                safe[key] = value
+            if not isinstance(value, (int, float)) or not math.isfinite(value):
+                continue
+            if key == 'subtreeSampleTimestamp':
+                if not (0 < value <= (1 << 32) - 1): continue
+            elif key in self.subtree_limits:
+                if value < 0 or int(value) != value or value > self.subtree_limits[key]: continue
+            safe[key] = value
         return safe
 
 
@@ -458,7 +470,8 @@ class ExpandedPreferencesContracts(unittest.TestCase):
         self.assertIn('[value isKindOfClass:NSString.class]', safe)
         self.assertIn('[value length] <= 128', safe)
         self.assertIn('rangeOfCharacterFromSet:invalid', safe)
-        self.assertIn('[value isKindOfClass:NSNumber.class] && isfinite([value doubleValue])', safe)
+        self.assertIn('[value isKindOfClass:NSNumber.class]', safe)
+        self.assertIn('ICWScalarValid(key.UTF8String,number)', safe)
         self.assertIn('return safe.count ? [safe copy] : nil;', safe)
         characters = dict(re.findall(r'@"(\w+)": @"([^"]*)"', safe))
         self.assertEqual(set(characters), {'version', 'reason', 'targetClass', 'containerBounds',
@@ -467,7 +480,8 @@ class ExpandedPreferencesContracts(unittest.TestCase):
         self.assertEqual(set(re.findall(r'@"(\w+)"', numeric)),
                          {'diagnosticSchema', 'timestamp', 'enabled', 'assetSelected', 'playbackAllowed',
                           'locked', 'hostCount', 'ready', 'hidden', 'outputVisible', 'bridgeFresh', 'rootHook', 'waveHook',
-                          'bridgeAwaitingAck', 'bridgeAckRequired', 'requestPersisted', 'requestNotified'})
+                          'bridgeAwaitingAck', 'bridgeAckRequired', 'requestPersisted', 'requestNotified',
+                          'subtreeSampleTimestamp', 'subtreeViews', 'subtreeLayers', 'subtreeDepth', 'subtreeFlags'})
         for key, allowed in characters.items():
             with self.subTest(key=key):
                 self.assertNotIn('/', allowed)
@@ -482,6 +496,24 @@ class ExpandedPreferencesContracts(unittest.TestCase):
                     isinstance(value, str) and 0 < len(value) <= 128 and set(value) <= set(characters[key])}
         self.assertEqual(filtered, {'version': '0.1.0-beta.9', 'reason': 'native-ready',
                                     'bridgeReadState': 'ack-missing', 'requestStage': 'open-root'})
+
+    def test_subtree_status_values_are_closed_and_bounded(self):
+        good = {'subtreeResult': 'layer-outside', 'subtreeSampleTimestamp': 1797083882.5,
+                'subtreeViews': 64, 'subtreeLayers': 96, 'subtreeDepth': 8, 'subtreeFlags': 2047}
+        model = PrefsStatusModel()
+        self.assertEqual(model.filter(good), good)
+        for result in ('arbitrary-class', '/private/path', 'outside', None, 1):
+            self.assertNotIn('subtreeResult',model.filter({'subtreeResult':result}))
+        for key, invalid in {
+            'subtreeSampleTimestamp': (0, -1, math.nan, math.inf, (1 << 32)),
+            'subtreeViews': (-1, 65, 1.5, math.nan),
+            'subtreeLayers': (-1, 97, 1.5, math.inf),
+            'subtreeDepth': (-1, 9, 2.5, math.nan),
+            'subtreeFlags': (-1, 2048, 1.5, math.inf),
+        }.items():
+            for value in invalid:
+                with self.subTest(key=key,value=value):
+                    self.assertNotIn(key,model.filter({key:value}))
 
     def test_schema3_preferences_exact_closed_tables_and_type_guarded_copy(self):
         safe = safe_status_source()
@@ -498,7 +530,8 @@ class ExpandedPreferencesContracts(unittest.TestCase):
                          '(void)stop;idvalue=raw[key];'
                          'if([valueisKindOfClass:NSString.class]&&[allowedcontainsObject:value])safe[key]=value;')
         self.assertEqual(len(re.findall(r'safe\[key\]\s*=\s*value;', safe)), 3)
-        self.assertNotRegex(safe, r'safe\[@"|raw\.allKeys|addEntriesFromDictionary|'
+        self.assertEqual(re.findall(r'safe\[@"([^"]+)"\]\s*=\s*subtreeResult;', safe), ['subtreeResult'])
+        self.assertNotRegex(safe, r'addEntriesFromDictionary|raw\.allKeys|'
                                   r'\[raw (?:mutableCopy|copy)\]|return raw|strerror|'
                                   r'for\s*\([^)]*\bin\s+raw\b|description\]|stringValue\]')
         self.assertLess(safe.index('[allowed containsObject:value]'), safe.index('return safe.count'))

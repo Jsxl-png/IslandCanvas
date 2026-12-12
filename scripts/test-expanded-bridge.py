@@ -84,6 +84,10 @@ class RelayStatusModel:
         self.enums = {key: set(re.findall(r'@"([^\"]+)"', values)) for key, values in re.findall(
             r'\[key isEqualToString:@"([^\"]+)"\] && !\[@\[([\s\S]*?)\] containsObject:value\]', relay)}
         self.categories = {key: set(values) for key, values in category_entries(relay)}
+        self.subtree_results = set('not-sampled pass view-control view-budget layer-nonfinite '
+                                   'layer-nonpositive layer-outside layer-depth layer-budget'.split())
+        self.subtree_limits = {'subtreeViews': 64, 'subtreeLayers': 96,
+                               'subtreeDepth': 8, 'subtreeFlags': 2047}
 
     def filter(self, raw):
         if not isinstance(raw, dict):
@@ -97,14 +101,22 @@ class RelayStatusModel:
             if key in self.enums and value not in self.enums[key]:
                 continue
             safe[key] = value
+        subtree_result = raw.get('subtreeResult')
+        if isinstance(subtree_result, str) and subtree_result in self.subtree_results:
+            safe['subtreeResult'] = subtree_result
         for key, allowed in self.categories.items():
             value = raw.get(key)
             if isinstance(value, str) and value in allowed:
                 safe[key] = value
         for key in self.numbers:
             value = raw.get(key)
-            if isinstance(value, (int, float)) and math.isfinite(value):
-                safe[key] = value
+            if not isinstance(value, (int, float)) or not math.isfinite(value):
+                continue
+            if key == 'subtreeSampleTimestamp':
+                if not (0 < value <= (1 << 32) - 1): continue
+            elif key in self.subtree_limits:
+                if value < 0 or int(value) != value or value > self.subtree_limits[key]: continue
+            safe[key] = value
         return safe
 
 
@@ -660,9 +672,14 @@ class SourceContracts(unittest.TestCase):
         self.assertEqual(numbers, {'diagnosticSchema', 'timestamp', 'enabled', 'assetSelected',
                                    'playbackAllowed', 'locked', 'hostCount', 'ready', 'hidden',
                                    'outputVisible', 'bridgeFresh', 'rootHook', 'waveHook',
-                                   'bridgeAwaitingAck', 'bridgeAckRequired', 'requestPersisted', 'requestNotified'})
+                                   'bridgeAwaitingAck', 'bridgeAckRequired', 'requestPersisted', 'requestNotified',
+                                   'subtreeSampleTimestamp', 'subtreeViews', 'subtreeLayers', 'subtreeDepth',
+                                   'subtreeFlags'})
+        self.assertIn('subtreeResult',relay)
+        self.assertIn('ICWName(result)',relay)
+        self.assertIn('ICWScalarValid(key.UTF8String,number)',relay)
         for token in ('[value length] > 256', 'NSCharacterSet.controlCharacterSet',
-                      'isKindOfClass:NSNumber.class', 'isfinite([value doubleValue])'):
+                      'isKindOfClass:NSNumber.class', 'isfinite(number)'):
             self.assertIn(token, relay)
         enums = re.findall(r'\[key isEqualToString:@"([^"]+)"\] && !\[@\[([\s\S]*?)\] containsObject:value\]', relay)
         allowed = {key: set(re.findall(r'@"([^"]+)"', values)) for key, values in enums}
@@ -675,6 +692,25 @@ class SourceContracts(unittest.TestCase):
         self.assertNotRegex(relay, r'@"(?:requestID|path|errno)"\s*:|'
                                    r'(?:raw|safe)\[@"(?:requestID|path|errno)"\]|'
                                    r'raw\.allKeys|addEntriesFromDictionary:raw')
+
+    def test_subtree_diagnostic_projection_is_closed_and_bounded(self):
+        good = {'subtreeResult': 'layer-outside', 'subtreeSampleTimestamp': 1797083882.5,
+                'subtreeViews': 64, 'subtreeLayers': 96, 'subtreeDepth': 8, 'subtreeFlags': 2047}
+        model = RelayStatusModel()
+        self.assertEqual(model.filter(good), good)
+        for result in ('arbitrary-class', '/private/path', 'outside', None, 1):
+            self.assertNotIn('subtreeResult', model.filter({'subtreeResult': result}))
+        invalid = {
+            'subtreeSampleTimestamp': (0, -1, math.nan, math.inf, (1 << 32)),
+            'subtreeViews': (-1, 65, 1.5, math.nan),
+            'subtreeLayers': (-1, 97, 1.5, math.inf),
+            'subtreeDepth': (-1, 9, 2.5, math.nan),
+            'subtreeFlags': (-1, 2048, 1.5, math.inf),
+        }
+        for key, values in invalid.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    self.assertNotIn(key, model.filter({key: value}))
 
     def test_schema3_relay_exact_closed_tables_and_type_guarded_copy(self):
         relay = body('static void ICBRelayStatus(')
@@ -690,10 +726,11 @@ class SourceContracts(unittest.TestCase):
         self.assertEqual(re.sub(r'\s+', '', category_copy[1]),
                          '(void)stop;idvalue=raw[key];'
                          'if([valueisKindOfClass:NSString.class]&&[allowedcontainsObject:value])safe[key]=value;')
-        # The two legacy loops remain separate, exact allowlists; no fallback
-        # can sneak these five fields through a generic string/number path.
+        # The legacy generic loops remain exact; one direct scalar copy is
+        # permitted only after membership in the ICW result enum.
         self.assertEqual(len(re.findall(r'safe\[key\]\s*=\s*value;', relay)), 3)
-        self.assertNotRegex(relay, r'safe\[@"|addEntriesFromDictionary|\[raw (?:mutableCopy|copy)\]|'
+        self.assertEqual(re.findall(r'safe\[@"([^"]+)"\]\s*=\s*subtreeResult;', relay), ['subtreeResult'])
+        self.assertNotRegex(relay, r'addEntriesFromDictionary|\[raw (?:mutableCopy|copy)\]|'
                                    r'for\s*\([^)]*\bin\s+raw\b|stringWithFormat|strerror')
         self.assertLess(relay.index('[allowed containsObject:value]'), relay.index('ICBAtomicPlist(original'))
 

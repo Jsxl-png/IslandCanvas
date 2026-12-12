@@ -192,7 +192,7 @@ static unsigned count_names(unsigned kind) {
     return count;
 }
 static int names(void) {
-    const unsigned counts[] = {13, 14, 13, 11, 30, 18, 11};
+    const unsigned counts[] = {13, 14, 13, 11, 37, 18, 11};
     for (unsigned k = 0; k < 7; ++k) {
         CHECK(count_names(k) == counts[k]);
         for (unsigned n = 0; n < counts[k]; ++n) {
@@ -310,7 +310,7 @@ static int capability(void) {
     return 1;
 }
 static int own_init(void) {
-    CHECK(ICD_BUILD == IC_BUILD_NUMBER && IC_BUILD_NUMBER == 13u);
+    CHECK(ICD_BUILD == IC_BUILD_NUMBER && IC_BUILD_NUMBER == 14u);
     CHECK(ICOCStageCount == 18 && ICOCErrorCount == 11);
     const unsigned bits[] = {ICOCErrnoKnown, ICOCRetryable, ICOCPinned, ICOCHomeApplication,
         ICOCHomeMobile, ICOCCacheURLPresent, ICOCCacheRelated, ICOCWaiting,
@@ -563,7 +563,7 @@ class NativeProductionCodec(unittest.TestCase):
         for optimization in ('-O0', '-O2'):
             with self.subTest(optimization=optimization):
                 output = self.compile_run(self.codec, optimization)
-                self.assertIn('stage=123552 health=1966080', output)
+                self.assertIn('stage=123552 health=2424832', output)
                 self.assertIn('capability=49152 own-init=1622016 kinds=5', output)
 
     def test_extracted_scalar_helpers_O0_O2(self):

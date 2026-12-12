@@ -246,7 +246,7 @@ state.originalLayer == wave.layer && !state.originalHidden
 (wave.hidden && !ownedVisible)
 wave.layer.hidden && !ownedVisible
 ICExpandedWaveformRect
-ICXOnlyWaveformSubtree(wave)
+ICXOnlyWaveformSubtree(wave,&sample)
 
 OnlyWaveformSubtree
 count++ < 64
@@ -382,7 +382,7 @@ self.wave = nil''')
 ICXLayoutDepth++ == 0
 ++ICXLayoutEpoch
 ICXStack = call.previous; --ICXLayoutDepth
-if (!returned) [state clear]
+if (!returned) { ICXClearSubtreeSample(); [state clear]; }
 if (ownsTransaction) [CATransaction commit]''')
         self.order(b[b.index('@try'):],'[state restoreLayer]','original)(object,selector)',
                    'returned = YES','@finally','ICXStack = call.previous','@catch')
@@ -539,17 +539,20 @@ ICXRequestNotified = [status[@"requestNotified"] boolValue]''')
         self.assertNotRegex(main, r'ICXRequest(?:Stage|RootStage|RootError)\s*=|'
                                  r'addEntriesFromDictionary|mutableCopy')
 
-    def test_runtime_diagnostics_schema4_sanitized_fields_only(self):
+    def test_runtime_diagnostics_schema5_sanitized_subtree_fields_only(self):
         write = fn('WriteStatus')
         status = block(write,'NSDictionary *status = @')
         keys = re.findall(r'@"([^"]+)"\s*:',status)
-        self.assertCountEqual(keys,'''version diagnosticSchema reason enabled assetSelected
+        self.assertCountEqual(keys,'''version diagnosticSchema reason subtreeResult subtreeSampleTimestamp
+            subtreeViews subtreeLayers subtreeDepth subtreeFlags enabled assetSelected
             playbackAllowed locked hostCount ready hidden outputVisible bridgeFresh
             targetClass containerBounds rootHook waveHook bridgeAwaitingAck bridgeAckRequired
             bridgeReadState requestStage requestPersisted requestNotified requestRootStage
             requestRootError readStage readRootStage readRootError'''.split())
-        self.assertRegex(status,r'@"diagnosticSchema"\s*:\s*@4\b')
+        self.assertRegex(status,r'@"diagnosticSchema"\s*:\s*@5\b')
         self.assertRegex(status, r'@"version"\s*:\s*@IC_BUILD_VERSION\b')
+        self.assertIn('ICWName(ICXSubtreeSample.result)',write)
+        self.assertIn('ICXSubtreeSampleTimestamp',status)
         for key,value in [('bridgeAwaitingAck','@(ICXAwaitingBridge)'),
                           ('bridgeAckRequired','@(ICXBridgeAckRequired)'),
                           ('bridgeReadState','ICXBridgeReadState'),
@@ -570,7 +573,7 @@ ICXRequestNotified = [status[@"requestNotified"] boolValue]''')
                    'dispatch_async(ICXStoreQueue','ICExpandedWriteRuntimeStatus(record)')
         self.assertNotRegex(write, r'writeToFile:|ICRootDirectory\(|NSFileManager|NSDataWritingAtomic')
         # The explicit writer owns root validation, 16KiB bound and bridge lock;
-        # a diagnostic must never get a weaker raw-path fallback than the reader.
+        # diagnostic scalars cannot get a weaker raw-path fallback than the reader.
         start = BRIDGE.index('BOOL ICExpandedWriteRuntimeStatus(')
         writer = block(BRIDGE, BRIDGE[start:BRIDGE.index('{', start) + 1])
         self.order(writer, 'NSThread.isMainThread', 'ICBIsProcess(',
@@ -581,6 +584,53 @@ ICXRequestNotified = [status[@"requestNotified"] boolValue]''')
         self.assertRegex(BRIDGE, r'ICBMaxStatusBytes\s*=\s*16u\s*\*\s*1024u')
         self.assertNotRegex(writer, r'writeToFile:|ICRootDirectory\(|stringByAppendingPathComponent')
 
+    def test_subtree_branch_diagnostics_do_not_relax_visibility_guards(self):
+        checker = fn('OnlyWaveformSubtree')
+        self.need(checker,'''count++ < 64
+UIControl.class
+count++ < 96
+depth >= 8
+CGRectContainsRect
+!ICXFinite(local)
+CGRectIsEmpty(layer.bounds)
+!children.count
+layer.contents != nil''')
+        self.assertRegex(checker, r'while\s*\(\s*views\.count\s*&&\s*count\+\+\s*<\s*64\s*\)')
+        self.assertRegex(checker, r'while\s*\(\s*layers\.count\s*&&\s*count\+\+\s*<\s*96\s*\)')
+        self.assertRegex(checker, r'if\s*\(\s*empty\s*&&\s*!children\.count\s*\)\s*\{[^}]*if\s*\(!contents\)\s*continue;')
+        self.assertRegex(checker, r'CGRectGetMinX\(local\)\s*<\s*CGRectGetMinX\(allowed\)[^;]*ICWOutsideMinX')
+        self.assertRegex(checker, r'CGRectGetMaxX\(local\)\s*>\s*CGRectGetMaxX\(allowed\)[^;]*ICWOutsideMaxX')
+        self.assertRegex(checker, r'CGRectGetMinY\(local\)\s*<\s*CGRectGetMinY\(allowed\)[^;]*ICWOutsideMinY')
+        self.assertRegex(checker, r'CGRectGetMaxY\(local\)\s*>\s*CGRectGetMaxY\(allowed\)[^;]*ICWOutsideMaxY')
+        self.assertRegex(checker, r'if\s*\(\s*\[v isKindOfClass:UIControl\.class\]\s*\)\s*\{\s*sample->result\s*=\s*ICWViewControl;\s*return NO;')
+        self.assertRegex(checker, r'if\s*\(\s*views\.count\s*\)\s*\{\s*sample->result\s*=\s*ICWViewBudget;\s*return NO;')
+        self.assertRegex(checker, r'if\s*\(\s*!ICXFinite\(local\)\s*\)\s*\{[^}]*sample->result\s*=\s*finite\s*\?\s*ICWLayerNonpositive\s*:\s*ICWLayerNonfinite;\s*return NO;')
+        self.assertRegex(checker, r'if\s*\(\s*!CGRectContainsRect\(allowed,local\)\s*\)\s*\{[^}]*sample->result\s*=\s*ICWLayerOutside;\s*return NO;')
+        self.assertRegex(checker, r'if\s*\(depth\s*>=\s*8\s*&&\s*children\.count\s*\)\s*\{\s*sample->result\s*=\s*ICWLayerDepth;\s*return NO;')
+        self.assertRegex(checker, r'sample->result\s*=\s*layers\.count\s*\?\s*ICWLayerBudget\s*:\s*ICWPass;')
+        waveform = fn('Waveform')
+        self.order(waveform,'ICXVisibleHierarchy(wave.superview)',
+                   'ICExpandedWaveformRect(', 'ICXOnlyWaveformSubtree(wave,&sample)',
+                   'ICWHealthReason(sample.result)')
+        self.assertNotIn('return wave;', waveform.split('if (!ICXOnlyWaveformSubtree',1)[0])
+        self.assertIn('ICXSubtreeSample = sample;',waveform)
+        self.assertIn('ICXSubtreeSampleTimestamp = NSDate.date.timeIntervalSince1970;',waveform)
+        refresh = fn('Refresh')
+        self.assertIn('ICXClearSubtreeSample();',refresh)
+        self.assertIn('if (selected) ICXClearSubtreeSample();',refresh)
+        caught = block(refresh,'} @catch (__unused NSException *exception) {')
+        self.assertIn('ICXClearSubtreeSample();',caught)
+        layout = fn('Layout')
+        self.assertIn('if (!returned) { ICXClearSubtreeSample(); [state clear]; }',layout)
+        self.assertIn('} @catch (__unused NSException *exception) { ICXClearSubtreeSample(); [state clear]; }',layout)
+        writer = fn('WriteStatus')
+        self.order(writer,'[dedupeStatus removeObjectForKey:@"subtreeSampleTimestamp"]',
+                   '[previous isEqualToDictionary:stableStatus]')
+        self.assertIn('last = now; previous = stableStatus;',writer)
+        for protected in ('PlaybackAllowed','BridgeFresh','Apply'):
+            self.assertNotRegex(fn(protected),r'ICW(?:Name|HealthReason|ScalarValid)|subtree(Result|Views|Layers|Depth|Flags)')
+        self.assertIn('ICWScalarValid(key.UTF8String,number)',BRIDGE)
+        self.assertIn('ICWScalarValid(key.UTF8String,number)',(ROOT/'prefs/ICExpandedListController.m').read_text())
 
     def test_schema3_runtime_forwards_only_closed_producer_categories(self):
         # This is a trusted in-process status API, not an arbitrary-plist input.

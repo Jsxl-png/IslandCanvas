@@ -19,6 +19,7 @@
 #import "ICExpandedBridge.h"
 #import "ICExpandedGeometry.h"
 #import "../Shared/ICExpandedDiagnostics.h"
+#import "../Shared/ICWaveformDiagnostics.h"
 #import "ICExpandedCapabilities.h"
 
 static Class ICXRootClass, ICXWaveClass, ICXControllerClass;
@@ -325,31 +326,72 @@ static UIView *ICXRootFor(UIView *view) {
     }
     return nil;
 }
-static BOOL ICXOnlyWaveformSubtree(UIView *wave) {
+/* Last failure from THIS refresh only; pure scalars, never a UI owner or gate. */
+static ICWaveformSample ICXSubtreeSample;
+static NSTimeInterval ICXSubtreeSampleTimestamp;
+static void ICXClearSubtreeSample(void) {
+    ICXSubtreeSample = (ICWaveformSample){0}; ICXSubtreeSampleTimestamp = 0;
+}
+static BOOL ICXOnlyWaveformSubtree(UIView *wave, ICWaveformSample *sample) {
+    *sample = (ICWaveformSample){0};
     NSMutableArray<UIView *> *views = [NSMutableArray arrayWithObject:wave];
     NSUInteger count = 0;
     while (views.count && count++ < 64) {
         UIView *v = views.lastObject; [views removeLastObject];
-        if ([v isKindOfClass:UIControl.class]) return NO;
+        sample->views = (uint8_t)count;
+        if ([v isKindOfClass:UIControl.class]) { sample->result = ICWViewControl; return NO; }
         [views addObjectsFromArray:v.subviews];
     }
-    if (views.count) return NO;
+    if (views.count) { sample->result = ICWViewBudget; return NO; }
     NSMutableArray<NSArray *> *layers = [NSMutableArray arrayWithObject:@[wave.layer, @0]];
     count = 0;
     while (layers.count && count++ < 96) {
         NSArray *entry = layers.lastObject; [layers removeLastObject];
         CALayer *layer = entry[0]; NSUInteger depth = [entry[1] unsignedIntegerValue];
+        sample->layers = (uint8_t)count; sample->depth = (uint8_t)MIN(depth,(NSUInteger)8);
+        sample->flags = 0;
         if (layer != wave.layer && (layer.hidden || layer.opacity <= .02)) continue;
         NSArray *children = layer.sublayers.copy ?: @[];
         CGRect local = [layer convertRect:layer.bounds toLayer:wave.layer];
-        if (!ICXFinite(local) && CGRectIsEmpty(layer.bounds) && !children.count && !layer.contents) continue;
-        if (!ICXFinite(local) || !CGRectContainsRect(CGRectInset(wave.bounds,-.5,-.5),local)) return NO;
-        if (depth >= 8 && children.count) return NO;
+        BOOL finite = isfinite(local.origin.x) && isfinite(local.origin.y) &&
+            isfinite(local.size.width) && isfinite(local.size.height);
+        BOOL positive = local.size.width > 0 && local.size.height > 0;
+        sample->flags = (finite ? ICWLocalFinite : 0) | (positive ? ICWLocalPositive : 0) |
+            (children.count ? ICWChildren : 0);
+        /* Preserve the original empty-LEAF exception and getter short circuit.
+         * In particular, an empty intermediate layer is NOT newly permitted. */
+        if (!ICXFinite(local)) {
+            BOOL empty = CGRectIsEmpty(layer.bounds);
+            sample->flags |= ICWBoundsRead | (empty ? ICWBoundsEmpty : 0);
+            if (empty && !children.count) {
+                BOOL contents = layer.contents != nil;
+                sample->flags |= ICWContentsRead | (contents ? ICWContents : 0);
+                if (!contents) continue;
+            }
+        }
+        if (!ICXFinite(local)) {
+            sample->result = finite ? ICWLayerNonpositive : ICWLayerNonfinite; return NO;
+        }
+        CGRect allowed = CGRectInset(wave.bounds,-.5,-.5);
+        if (!CGRectContainsRect(allowed,local)) {
+            if (CGRectGetMinX(local) < CGRectGetMinX(allowed)) sample->flags |= ICWOutsideMinX;
+            if (CGRectGetMaxX(local) > CGRectGetMaxX(allowed)) sample->flags |= ICWOutsideMaxX;
+            if (CGRectGetMinY(local) < CGRectGetMinY(allowed)) sample->flags |= ICWOutsideMinY;
+            if (CGRectGetMaxY(local) > CGRectGetMaxY(allowed)) sample->flags |= ICWOutsideMaxY;
+            sample->result = ICWLayerOutside; return NO;
+        }
+        if (depth >= 8 && children.count) { sample->result = ICWLayerDepth; return NO; }
         for (CALayer *child in children) [layers addObject:@[child,@(depth+1)]];
     }
+    sample->result = layers.count ? ICWLayerBudget : ICWPass;
     return layers.count == 0;
 }
-static UIView *ICXNoWave(NSString *reason) { ICXMatchReason = reason; return nil; }
+static UIView *ICXNoWave(NSString *reason) {
+    if (![reason hasPrefix:@"expanded-waveform-subtree-"]) {
+        ICXSubtreeSample = (ICWaveformSample){0}; ICXSubtreeSampleTimestamp = 0;
+    }
+    ICXMatchReason = reason; return nil;
+}
 static UIView *ICXWaveform(UIView *root, ICExpandedState *state) {
     if (!ICXRootClass || !ICXWaveClass || !ICXControllerClass || ![root isKindOfClass:ICXRootClass])
         return ICXNoWave(@"expanded-classes-unavailable");
@@ -390,7 +432,15 @@ static UIView *ICXWaveform(UIView *root, ICExpandedState *state) {
     if (!ICExpandedWaveformRect(root.bounds.size.width,root.bounds.size.height,
         r.origin.x-root.bounds.origin.x,r.origin.y-root.bounds.origin.y,r.size.width,r.size.height))
         return ICXNoWave(@"expanded-waveform-rect-rejected");
-    if (!ICXOnlyWaveformSubtree(wave)) return ICXNoWave(@"expanded-waveform-subtree-unverified");
+    ICWaveformSample sample = {0};
+    if (!ICXOnlyWaveformSubtree(wave,&sample)) {
+        ICXSubtreeSample = sample;
+        ICXSubtreeSampleTimestamp = NSDate.date.timeIntervalSince1970;
+        const char *reason = ICWHealthReason(sample.result);
+        return ICXNoWave(reason ? [NSString stringWithUTF8String:reason] : @"expanded-waveform-subtree-unverified");
+    }
+    ICXSubtreeSample = (ICWaveformSample){0}; ICXSubtreeSampleTimestamp = 0;
+    ICXMatchReason = @"no-expanded-host";
     return wave;
 }
 static CGRect ICXFrame(UIView *root, UIView *wave) {
@@ -519,8 +569,14 @@ static void ICXWriteStatus(void) {
     CFTimeInterval now = CACurrentMediaTime();
     ICExpandedState *state = ICXChosen;
     UIView *root = state.root;
+    const char *subtreeName = ICWName(ICXSubtreeSample.result);
+    if (!subtreeName) subtreeName = "not-sampled";
+    NSString *subtreeResult = [NSString stringWithUTF8String:subtreeName];
     NSDictionary *status = @{
-        @"version":@IC_BUILD_VERSION, @"diagnosticSchema":@4, @"reason":ICXReason ?: @"unknown",
+        @"version":@IC_BUILD_VERSION, @"diagnosticSchema":@5, @"reason":ICXReason ?: @"unknown",
+        @"subtreeResult":subtreeResult, @"subtreeSampleTimestamp":@(ICXSubtreeSampleTimestamp),
+        @"subtreeViews":@(ICXSubtreeSample.views), @"subtreeLayers":@(ICXSubtreeSample.layers),
+        @"subtreeDepth":@(ICXSubtreeSample.depth), @"subtreeFlags":@(ICXSubtreeSample.flags),
         @"enabled":@([ICXSettings[@"enabled"] boolValue]), @"assetSelected":@(ICXAsset != nil),
         @"playbackAllowed":@(ICXPlaybackAllowed()), @"locked":@(ICXLocked),
         @"hostCount":@(ICXStates.allObjects.count), @"ready":@(state.media.readyToPresent),
@@ -535,8 +591,11 @@ static void ICXWriteStatus(void) {
         @"requestRootStage":ICXRequestRootStage, @"requestRootError":ICXRequestRootError,
         @"readStage":ICXReadStage, @"readRootStage":ICXReadRootStage, @"readRootError":ICXReadRootError
     };
-    if (now-last < 2 || (now-last < 30 && [previous isEqualToDictionary:status])) return;
-    last = now; previous = status;
+    NSMutableDictionary *dedupeStatus = [status mutableCopy];
+    [dedupeStatus removeObjectForKey:@"subtreeSampleTimestamp"];
+    NSDictionary *stableStatus = [dedupeStatus copy];
+    if (now-last < 2 || (now-last < 30 && [previous isEqualToDictionary:stableStatus])) return;
+    last = now; previous = stableStatus;
     NSMutableDictionary *record = [status mutableCopy]; record[@"timestamp"] = @(NSDate.date.timeIntervalSince1970);
     dispatch_async(ICXStoreQueue, ^{
         (void)ICExpandedWriteRuntimeStatus(record);
@@ -553,6 +612,7 @@ static void ICXRefresh(void) {
         ICExpandedState *selected = nil; UIView *target = nil;
         NSUInteger epoch = ICXLayoutEpoch;
         ICXMatchReason = @"no-expanded-host";
+        ICXClearSubtreeSample();
         if (enabled && CACurrentMediaTime() >= ICXRetryAfter) {
             for (ICExpandedState *state in ICXStates.allObjects) {
                 UIView *wave = ICXWaveform(state.root,state);
@@ -564,6 +624,8 @@ static void ICXRefresh(void) {
                 if (state == ICXChosen) break;
             }
         }
+        /* A rejected sibling never describes the selected, accepted owner. */
+        if (selected) ICXClearSubtreeSample();
         for (ICExpandedState *state in ICXStates.allObjects) if (state != selected) [state clear];
         ICXChosen = selected;
         if (selected) ICXApply(selected,target,epoch);
@@ -579,6 +641,7 @@ static void ICXRefresh(void) {
         else if (!selected) ICXReason = ICXMatchReason;
         else ICXReason = selected.media.contentVisible ? @"expanded-ready" : @"expanded-loading";
     } @catch (__unused NSException *exception) {
+        ICXClearSubtreeSample();
         for (ICExpandedState *state in ICXStates.allObjects) {
             @try { [state clear]; } @catch (__unused NSException *ignored) { }
         }
@@ -631,13 +694,13 @@ static void ICXLayout(id object, SEL selector, IMP original, IMP hook) {
     } @finally {
         ICXStack = call.previous; --ICXLayoutDepth;
         @try {
-            if (!returned) [state clear];
+            if (!returned) { ICXClearSubtreeSample(); [state clear]; }
             else {
                 UIView *updated = ICXRootFor(object);
                 if (updated) ICXObserve(updated);
                 if (outer && !ICXRefreshing) ICXRefresh();
             }
-        } @catch (__unused NSException *exception) { [state clear]; }
+        } @catch (__unused NSException *exception) { ICXClearSubtreeSample(); [state clear]; }
         @finally { if (ownsTransaction) [CATransaction commit]; }
     }
 }

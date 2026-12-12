@@ -3,6 +3,7 @@
 #import "ICExpandedBridge.h"
 #import "../Shared/ICShared.h"
 #import "../Shared/ICDeviceSupport.h"
+#import "../Shared/ICWaveformDiagnostics.h"
 #import <dispatch/dispatch.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -550,6 +551,15 @@ static void ICBRelayStatus(int mirror, int original) {
             @"notify", @"success"] containsObject:value]) continue;
         safe[key] = value;
     }
+    id subtreeResult = raw[@"subtreeResult"];
+    if ([subtreeResult isKindOfClass:NSString.class]) {
+        for (unsigned result = ICWNotSampled; result <= ICWLayerBudget; ++result) {
+            const char *name = ICWName(result);
+            if (name && [subtreeResult isEqualToString:[NSString stringWithUTF8String:name]]) {
+                safe[@"subtreeResult"] = subtreeResult; break;
+            }
+        }
+    }
     /* Schema 3 is a closed vocabulary, not arbitrary caller error text. */
     NSDictionary *categories = @{
         @"requestRootStage":@[@"not-attempted", @"path", @"container-shape", @"container-open", @"container-identity", @"library-open", @"caches-open", @"mirror-open", @"mirror-create", @"mirror-stat", @"mirror-mode", @"mirror-owner", @"ready"],
@@ -565,9 +575,13 @@ static void ICBRelayStatus(int mirror, int original) {
     }];
     for (NSString *key in @[@"diagnosticSchema", @"timestamp", @"enabled", @"assetSelected", @"playbackAllowed",
         @"locked", @"hostCount", @"ready", @"hidden", @"outputVisible", @"bridgeFresh", @"rootHook", @"waveHook",
-        @"bridgeAwaitingAck", @"bridgeAckRequired", @"requestPersisted", @"requestNotified"]) {
+        @"bridgeAwaitingAck", @"bridgeAckRequired", @"requestPersisted", @"requestNotified",
+        @"subtreeSampleTimestamp", @"subtreeViews", @"subtreeLayers", @"subtreeDepth", @"subtreeFlags"]) {
         id value = raw[key];
-        if ([value isKindOfClass:NSNumber.class] && isfinite([value doubleValue])) safe[key] = value;
+        if (![value isKindOfClass:NSNumber.class]) continue;
+        double number = [value doubleValue];
+        if (!isfinite(number) || ([key hasPrefix:@"subtree"] && !ICWScalarValid(key.UTF8String,number))) continue;
+        safe[key] = value;
     }
     if (!safe.count || [safe isEqualToDictionary:ICBPlistAt(original, name, ICBMaxStatusBytes)]) return;
     (void)ICBAtomicPlist(original, name, safe, ICBMaxStatusBytes);

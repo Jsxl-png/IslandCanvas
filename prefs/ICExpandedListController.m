@@ -4,6 +4,7 @@
 #import "../Shared/ICShared.h"
 #import "../Shared/ICExpandedDiagnostics.h"
 #import "../Shared/ICBuildVersion.h"
+#import "../Shared/ICWaveformDiagnostics.h"
 #import <notify.h>
 #import <Preferences/PSSpecifier.h>
 #import <math.h>
@@ -56,6 +57,15 @@ static NSDictionary *ICExpandedSafeStatus(id parsed) {
         if ([value isKindOfClass:NSString.class] && [value length] > 0 && [value length] <= 128 &&
             [value rangeOfCharacterFromSet:invalid].location == NSNotFound) safe[key] = value;
     }
+    id subtreeResult = raw[@"subtreeResult"];
+    if ([subtreeResult isKindOfClass:NSString.class]) {
+        for (unsigned result = ICWNotSampled; result <= ICWLayerBudget; ++result) {
+            const char *name = ICWName(result);
+            if (name && [subtreeResult isEqualToString:[NSString stringWithUTF8String:name]]) {
+                safe[@"subtreeResult"] = subtreeResult; break;
+            }
+        }
+    }
     /* Schema 3 is a closed vocabulary, not arbitrary caller error text. */
     NSDictionary *categories = @{
         @"requestRootStage":@[@"not-attempted", @"path", @"container-shape", @"container-open", @"container-identity", @"library-open", @"caches-open", @"mirror-open", @"mirror-create", @"mirror-stat", @"mirror-mode", @"mirror-owner", @"ready"],
@@ -71,9 +81,13 @@ static NSDictionary *ICExpandedSafeStatus(id parsed) {
     }];
     for (NSString *key in @[@"diagnosticSchema", @"timestamp", @"enabled", @"assetSelected", @"playbackAllowed",
         @"locked", @"hostCount", @"ready", @"hidden", @"outputVisible", @"bridgeFresh", @"rootHook", @"waveHook",
-        @"bridgeAwaitingAck", @"bridgeAckRequired", @"requestPersisted", @"requestNotified"]) {
+        @"bridgeAwaitingAck", @"bridgeAckRequired", @"requestPersisted", @"requestNotified",
+        @"subtreeSampleTimestamp", @"subtreeViews", @"subtreeLayers", @"subtreeDepth", @"subtreeFlags"]) {
         id value = raw[key];
-        if ([value isKindOfClass:NSNumber.class] && isfinite([value doubleValue])) safe[key] = value;
+        if (![value isKindOfClass:NSNumber.class]) continue;
+        double number = [value doubleValue];
+        if (!isfinite(number) || ([key hasPrefix:@"subtree"] && !ICWScalarValid(key.UTF8String,number))) continue;
+        safe[key] = value;
     }
     return safe.count ? [safe copy] : nil;
 }

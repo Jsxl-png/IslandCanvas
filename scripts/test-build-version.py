@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline beta13 version consistency: source contracts + executed pure C only.
+"""Offline beta14 version consistency: source contracts + executed pure C only.
 
 No Objective-C execution, package build/install, git, network, device, or CI.
 The checker is parsed as AST, never imported or run against an actual package.
@@ -15,7 +15,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED = ('0.1.0-beta.13', 13, '0.1.0~beta13')
+EXPECTED = ('0.1.0-beta.14', 14, '0.1.0~beta14')
 
 
 def read(path):
@@ -53,9 +53,9 @@ class BuildVersionContracts(unittest.TestCase):
         # Freeze all executable header content, not just three searchable tokens.
         self.assertEqual(header.split(), (
             '#ifndef IC_BUILD_VERSION_H #define IC_BUILD_VERSION_H '
-            '#define IC_BUILD_VERSION "0.1.0-beta.13" '
-            '#define IC_BUILD_NUMBER 13u '
-            '#define IC_DEBIAN_VERSION "0.1.0~beta13" #endif').split())
+            '#define IC_BUILD_VERSION "0.1.0-beta.14" '
+            '#define IC_BUILD_NUMBER 14u '
+            '#define IC_DEBIAN_VERSION "0.1.0~beta14" #endif').split())
         self.assertGreater(EXPECTED[1], 0)
         self.assertLessEqual(EXPECTED[1], 255)
 
@@ -133,7 +133,7 @@ class BuildVersionContracts(unittest.TestCase):
         version_footers = [item['footerText'] for item in groups
                            if EXPECTED[0] in item.get('footerText', '')]
         self.assertEqual(len(version_footers), 1)
-        self.assertNotRegex(str(root), r'0\.1\.0-beta\.(?!13\b)\d+|运行诊断 · beta (?!13\b)\d+')
+        self.assertNotRegex(str(root), r'0\.1\.0-beta\.(?!14\b)\d+|运行诊断 · beta (?!14\b)\d+')
 
     def test_real_c_header_compiles_and_runs_O0_O2(self):
         compiler = shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')
@@ -144,8 +144,8 @@ class BuildVersionContracts(unittest.TestCase):
 #include "Shared/ICBuildVersion.h"
 #include "Shared/ICExpandedDiagnostics.h"
 int main(void) {
-    if (strcmp(IC_BUILD_VERSION, "0.1.0-beta.13") || IC_BUILD_NUMBER != 13u ||
-        strcmp(IC_DEBIAN_VERSION, "0.1.0~beta13") || ICD_BUILD != IC_BUILD_NUMBER ||
+    if (strcmp(IC_BUILD_VERSION, "0.1.0-beta.14") || IC_BUILD_NUMBER != 14u ||
+        strcmp(IC_DEBIAN_VERSION, "0.1.0~beta14") || ICD_BUILD != IC_BUILD_NUMBER ||
         ICD_BUILD == 0 || ICD_BUILD > 255) return 1;
     uint64_t p = ICDStagePacket(1000, ICD_BUILD, 0, 0, 0, 0, 0);
     if (!ICDValid(p, 0) || ((p >> 24) & 255u) != IC_BUILD_NUMBER) return 2;
@@ -167,7 +167,7 @@ int main(void) {
                     result = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual(result.stdout.strip(),
-                                     'compiled=0.1.0-beta.13 build=13 debian=0.1.0~beta13 wire-build=13')
+                                     'compiled=0.1.0-beta.14 build=14 debian=0.1.0~beta14 wire-build=14')
                     print('[' + optimization + '] ' + result.stdout.strip(), flush=True)
 
 

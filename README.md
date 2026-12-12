@@ -4,9 +4,11 @@
 
 使用独立编写的 Objective-C 运行时和设置面板，在带原生灵动岛的设备上对右侧小型媒体附件进行保守适配；素材仅支持静态图片与 GIF，单文件最多 30 MiB（31,457,280 字节）。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
 
-**本分支：0.1.0-beta.13，未设备验收的 Darwin 打开标志与分层版本诊断候选。修复确定的 `O_NOFOLLOW_ANY | O_NOFOLLOW` 冲突，与 beta12 `cache-open / invalid` 现场高度吻合，但不把它当成原始 errno、sandbox 根因或可见波形成功认证。展开态仍默认关闭并独立选材；紧凑小岛沿用 beta 6 的显示／播放基线，另有 beta12 系统／机型与图片素材限制；图标不变。构建／发布事实以交付时报告为准。**
+**本分支：0.1.0-beta.14，`beta14-waveform-subtree-diagnostics`，未设备验收的波形子树拒绝分支定位候选。BOOL 显示资格门槛不变；新增诊断不等于已恢复视觉，不保证视觉修好。展开态仍默认关闭并独立选材；紧凑小岛沿用 beta 6 的显示／播放基线及后续安全门槛，系统／机型与图片素材限制不变，图标不变。构建／发布事实以交付时报告为准。**
 
-实际 beta 10 包没有 `postinst`（no postinst）；只重启 SpringBoard、旧 MediaRemoteUI 仍驻留，或诊断失写，都可能继续留下 beta 9 文件。beta 13 的包脚本仅在 `configure` 时对固定 **Preferences / MediaRemoteUI / SpringBoard** 各尝试一次 `TERM`；不强杀、不循环、不重启用户空间，也不结束音乐 App。缺工具、进程不存在或信号失败均清晰报告但不令安装失败；发出信号不保证宿主已重启或加载新版。开发 `make install` 的三目标不代替包脚本。
+最新提供的现场摘要中，own-cache 已 `ready / pin=1`，桥为 `acknowledged`，enabled／asset／playback 均为 1，几何与能力提示也均为 1；最终仍拒绝于 `expanded-waveform-subtree-unverified`。这把当前定位重点推进到波形子树，不是对缓存、桥、宿主身份或显示成功的普遍认证。beta14 已把汇总拒绝原因细分为 `control`、`view-budget`、`layer-nonfinite`、`layer-nonpositive`、`layer-outside`、`layer-depth`、`layer-budget`，并通过封闭词表及有界 scalar 随已有异步快照传递；BOOL 显示资格门槛保持 fail-closed，诊断不授予显示资格。本地完整源码测试普通／`-O` 各 590 项、严格双架构对象编译 28 项均通过，但本地 Theos clang 启动即 abort，尚未产出安装包；无云端构建、发布或设备视觉验收。具体字段与限制以本分支冻结源码及对应测试为准，证据边界见 [Beta 14 定位范围与证据边界](docs/BETA14-SUBTREE-DIAGNOSTICS.md) 及 [构建报告](docs/BUILD-REPORT.md)。
+
+实际 beta 10 包没有 `postinst`（no postinst）；只重启 SpringBoard、旧 MediaRemoteUI 仍驻留，或诊断失写，都可能继续留下 beta 9 文件。beta 14 的包脚本仅在 `configure` 时对固定 **Preferences / MediaRemoteUI / SpringBoard** 各尝试一次 `TERM`；不强杀、不循环、不重启用户空间，也不结束音乐 App。缺工具、进程不存在或信号失败均清晰报告但不令安装失败；发出信号不保证宿主已重启或加载新版。开发 `make install` 的三目标不代替包脚本。
 
 本候选把 **own-cache trusted pin** 与 **foreign sidecar** 身份检查分离；不把外部容器元数据不可达误归为自身缓存 pin 失败，也不因此放宽读桥、根或素材验证。**source/config** 是源配置，**remote adopted** 是读取端实际采纳状态，不能混为一谈。独立 **64-bit notify** 请求／读取／health 心跳各自带独立 timestamp，仅为未经认证诊断提示；不证明进程身份、ack、租期、素材资格或视觉成功。能力诊断独立于 bridge 成败，不能授予显示资格。旧文件必须明确视为 **stale**；心跳新鲜也不使旧快照有效。文件失写不等于新版一定未运行。
 
@@ -16,7 +18,8 @@
 
 普通 Info 和携带明确正播放状态的通知，只有在已有有效音频样本时，才允许原有同一输出在重验期间延续：最多首次未验证事件后 **0.75 秒**，且不超过旧样本的七秒有效期；后续通知不会续期。这个取舍存在短暂未知媒体窗口，**不保证同播放器音频切换其他媒体时零误覆盖**。负／未知播放状态、播放器变化、锁屏、中断仍立即撤销。
 
-- [Beta 13：Darwin 打开标志与分层版本证据](docs/BETA13-DARWIN-OPEN.md)
+- [Beta 14：波形子树拒绝分支定位候选（未设备验收）](docs/BETA14-SUBTREE-DIAGNOSTICS.md)
+- [Beta 13：Darwin 打开标志与分层版本证据（历史修复，继续继承）](docs/BETA13-DARWIN-OPEN.md)
 - [Beta 12：系统／机型范围、图片素材限制与缓存恢复诊断](docs/BETA12-SUPPORT.md)
 - [Beta 11 实时诊断与双宿主升级（历史）](docs/BETA11-LIVE-DIAGNOSTICS.md)
 - [Beta 10 桥根目录访问候选与 schema 3（历史；pin 与诊断语义以 Beta 12 为准）](docs/BETA10-ROOT-ACCESS.md)
@@ -26,15 +29,15 @@
 - [Beta 5 布局稳定性修复与验证边界（历史）](docs/BETA5-STABILITY.md)
 - [Beta 4 样本分析、实现范围与测试边界](docs/BETA4-ANALYSIS.md)
 - [已发布的 beta 5](https://github.com/Jsxl-png/IslandCanvas/releases/tag/v0.1.0-beta.5)
-- [当前 beta 13 检查结果与历史 beta 1 构建记录](docs/BUILD-REPORT.md)
-- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta13-waveform-cache-version)
+- [当前 beta 14 检查范围与历史构建记录](docs/BUILD-REPORT.md)
+- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta14-waveform-subtree-diagnostics)
 
 构建成功不等于全机型兼容，仍需按设备测试清单验收。
 
 ## 支持范围与显示模式
 
 - **仅支持 iOS 16.0–17.3.1，严格包含边界；iOS 15、17.3.2 及更新系统不支持。** runtime 与 Preferences 均以 iOS 16.0 为最低部署目标，并由包元数据与每个 Mach-O slice 校验。
-- **仅支持带原生灵动岛的 iPhone 机型**：iPhone 14 Pro / 14 Pro Max、iPhone 15 / 15 Plus / 15 Pro / 15 Pro Max（按 `uname().machine` 精确闭集判定）；iPad、非灵动岛机型、模拟器、未知／未来机型 fail-closed，不启动这些 tweak runtime，也不提供兼容浮窗。
+- **仅支持带原生灵动岛的 iPhone 机型**：iPhone 14 Pro / 14 Pro Max、iPhone 15 / 15 Plus / 15 Pro / 15 Pro Max（按 `uname().machine` 精确闭集判定：`iPhone15,2`、`iPhone15,3`、`iPhone15,4`、`iPhone15,5`、`iPhone16,1`、`iPhone16,2`）；iPad、非灵动岛机型、模拟器、未知／未来机型 fail-closed，不启动这些 tweak runtime，也不提供兼容浮窗。
 - 机型与系统版本列入目标范围不等于全机型实测兼容认证；Apple 版本约束与越狱方案仍可能影响安装、注入或具体宿主。私有类／跨进程图层不匹配时保持原生内容，不强行替换。
 - 仅 **Rootless／RootHide** 两种包；每种包均构建 **arm64 + arm64e**。必须选择与越狱环境匹配的一种，不能同时安装。
 - 未对任何机型／系统／越狱组合宣称真机通过；具体验收矩阵见 [设备测试清单](docs/DEVICE-TESTS.md)。
@@ -73,9 +76,21 @@ GitHub Actions 为两种环境独立安装工具链、编译链接并打包，�
 python3 scripts/source-archive.py ../IslandCanvas-source.zip
 ```
 
+## 候选发布门槛（本轮未执行）
+
+仅手动触发 `.github/workflows/publish.yml`：必须引用同仓库 `.github/workflows/build.yml` 在**同一精确 SHA** 上已 `completed / success` 的 push 或手动构建，检出后树干净，两种包均经静态检查。候选 tag 为 `v0.1.0-beta.14`；任何同名 tag 已存在即拒绝，不覆盖、补传或强推。release 精确五资产：
+
+1. `IslandCanvas-0.1.0-beta.14-rootless.deb`
+2. `IslandCanvas-0.1.0-beta.14-roothide.deb`
+3. `IslandCanvas-0.1.0-beta.14-source.zip`
+4. `BUILD-SOURCE.txt`
+5. `SHA256SUMS.txt`
+
+源码 ZIP 的 `SOURCE-MANIFEST.json` 记录逐文件哈希；provenance 绑定构建 SHA／run，SHA256SUMS 覆盖两包、源码与 provenance。发布说明指向同一 SHA 的 [beta14 范围文档](docs/BETA14-SUBTREE-DIAGNOSTICS.md)。这些是工作流门槛，不是已运行构建或已发布的声明。冻结前本地源码契约回归与严格对象编译已完成；Rootless Theos 本地打包因工具链 clang abort 未产出 DEB。后续仅在独立候选分支提交及执行同 SHA 云端门槛，不改 main；实际 CI／发布结果记入外部交付报告，不预填成功，设备操作与视觉验收仍未执行。
+
 ## 安装与验证
 
-安装匹配环境的 `.deb`；`configure` 会作上述双宿主温和刷新。若日志提示无法刷新，使用越狱工具／包管理器提供的正常重载，再检查两个宿主各自的实时版本／时间；不要把 Settings 版本、旧文件或通知提示当作加载成功证明。然后打开 **设置 → 鹏的灵动岛跳舞 → 素材库**。先导入并选用小型 PNG，再开启总开关。首次测试使用仅原生显示；匹配失败应保留系统界面，不承诺兼容浮窗回退。展开效果需进入 **展开态独立设置 → 素材库** 单独选用并开启展开开关；播放音乐后长按系统音乐岛检查，不会因为启用小岛而自动启用展开。完整排查和安全模式卸载步骤见 [设备测试清单](docs/DEVICE-TESTS.md)。
+安装匹配环境的 `.deb`；`configure` 会对上述三固定宿主各尝试一次 TERM。若日志提示无法刷新，使用越狱工具／包管理器提供的正常重载，再检查两个宿主各自的实时版本／时间；不要把 Settings 版本、旧文件或通知提示当作加载成功证明。然后打开 **设置 → 鹏的灵动岛跳舞 → 素材库**。先导入并选用小型 PNG，再开启总开关。首次测试使用仅原生显示；匹配失败应保留系统界面，不承诺兼容浮窗回退。展开效果需进入 **展开态独立设置 → 素材库** 单独选用并开启展开开关；播放音乐后长按系统音乐岛检查，不会因为启用小岛而自动启用展开。完整排查和安全模式卸载步骤见 [设备测试清单](docs/DEVICE-TESTS.md)。
 
 [界面预览](preview.html) 是设计示意，**不是真机截图**。
 

@@ -1,3 +1,19 @@
+## Beta 14 当前候选 — 波形子树拒绝分支定位
+
+版本 `0.1.0-beta.14`，分支 `beta14-waveform-subtree-diagnostics`；未设备验收，不保证视觉修好。新提供的样本摘要为 own-cache ready/pin=1、桥 acknowledged、enabled/asset/playback=1、几何与能力提示=1，仍拒绝 `expanded-waveform-subtree-unverified`。当前实现已把该聚合拒绝细分，并用封闭结果名及有界 scalar 上下文沿已有异步快照传递；细节以本节冻结验证的生产源码为准，诊断不构成视觉恢复声明，也不能证明设备命中了特定拒绝分支。
+
+完整 `scripts/test-*.py` 普通与 `-O` 回归各 **590 项**通过，无 skip，输入 hash 稳定；包含独立模型、源码契约及真实纯 C codec `-O0/-O2` 执行，不等于运行 UIKit、Foundation、MediaRemote、Darwin sandbox 或 notify IPC。
+
+14 个生产源文件 × arm64/arm64e，以 `-target ...-apple-ios16.0`、ARC、`-Wall -Wextra -Werror` 严格对象编译 **28/28** 通过，源码／头文件哈希稳定；这是对象编译，不是完整链接、签名或安装包证明。
+
+一次独立只读审查发现并促成三项收尾：布局原始调用失败及 finally 清理异常现在都作废子树样本；成功选中宿主时丢弃旁系拒绝样本；样本实际时间戳不再参与 unchanged 内容比较，以保留 30 秒稳定状态抑制。运行时测试同步锁定各拒绝 guard→result 映射、预算／空叶／越界 flags、异常清理和去重顺序。测试仍是源码契约／抽象模型，不是 UIKit 遍历行为执行；无宿主 ID 时多候选全拒绝只能表示该次遍历最后一次拒绝，不可定位 owner。
+
+另尝试本地 Rootless Theos 打包，但该环境内 Theos 自带 arm64 `clang` 连 `--version` 都以 `std::system_error` abort；单线程重试亦同，未产出 DEB。该本地工具链故障不等同于源码编译失败；双方案包仍待可用的 CI 工具链验证。本节记录冻结前证据，不预填后续提交、云端构建或发布成功；实际同 SHA CI／发布及下载复验状态另记外部交付报告。设备安装／注入或视觉验收未执行，main 不改。
+
+本节只增补当前候选；以下 beta13、beta12及 beta1 的原有记录均保留为其各自时期的历史证据，不作批量替换或当前版本背书。
+
+---
+
 ## Beta 13 当前候选 — Darwin 标志与版本诊断
 
 分支 `beta13-waveform-cache-version`。三处全路径打开移除 Darwin 明确拒绝的冲突 O_NOFOLLOW，保留 ANY 与身份校验；报告 schema2 分开编译版本、缓存/磁盘 metadata 与文件新鲜度。安装仅 configure 对 Preferences / MediaRemoteUI / SpringBoard 各一次 TERM 尝试。
