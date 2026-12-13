@@ -30,9 +30,19 @@
     [self updateValue];
     if (!slider.tracking) [self commit:slider];
 }
+- (void)commit:(UISlider *)slider {
+    // Canonical doubles avoid float noise versus the precise-number editor.
+    // The inherited touch-up/cancel targets already call this method.
+    double low = [[self.specifier propertyForKey:@"min"] doubleValue];
+    double high = [[self.specifier propertyForKey:@"max"] doubleValue];
+    double value = fmin(high, fmax(low, round(slider.value * 100.0) / 100.0));
+    [(ICDecorationsListController *)self.specifier.target setPreferenceValue:@(value) specifier:self.specifier];
+}
 @end
 
-// Reads and writes share a process-local serial queue across all three panes.
+// Reads and writes share a process-local serial queue across the panes.
+// Each controller admits at most one I/O operation and one bounded pending
+// dictionary (plus a bounded stop-command fence); never one block per event.
 // CFPreferences I/O never runs from a UI getter or on the main thread here.
 static dispatch_queue_t ICDecorationPreferencesQueue(void) {
     static dispatch_queue_t queue;
@@ -42,13 +52,37 @@ static dispatch_queue_t ICDecorationPreferencesQueue(void) {
     });
     return queue;
 }
+static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
+    static NSSet *stopKeys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        stopKeys = [NSSet setWithArray:@[@"enabled", @"recordingEnabled", @"heartbeatEnabled",
+            @"albumEnabled", @"albumReplacementEnabled", @"albumRotation",
+            @"rotationDirection", @"albumRotationDirection"]];
+    });
+    return [stopKeys containsObject:key] && [value doubleValue] == 0;
+}
 @interface ICDecorationsListController ()
 @property(nonatomic, copy) NSDictionary *decorationSnapshot;
-@property(nonatomic) NSUInteger pendingWrites;
+@property(nonatomic, copy) NSDictionary *confirmedDecorationSnapshot;
+@property(nonatomic, strong) NSMutableDictionary *pendingDecorationPatch;
+@property(nonatomic, strong) NSMutableDictionary *pendingDecorationStops;
+@property(nonatomic, readonly) NSUInteger pendingWrites;
+@property(nonatomic) BOOL decorationWriteInFlight;
+@property(nonatomic) BOOL decorationReadInFlight;
+@property(nonatomic) BOOL decorationDrainScheduled;
+@property(nonatomic) BOOL decorationRefreshRequested;
+@property(nonatomic) BOOL decorationNeedsReload;
 @property(nonatomic) NSUInteger refreshGeneration;
 @property(nonatomic) int decorationNotifyToken;
 @property(nonatomic) BOOL hasDecorationNotifyToken;
 @property(nonatomic) BOOL sourceReadFailed;
+@property(nonatomic, copy) NSString *pendingDecorationError;
+@property(nonatomic, weak) UINavigationController *decorationErrorNavigationController;
+- (void)drainDecorationIO;
+- (void)scheduleDecorationIO;
+- (void)flushDecorationEdits;
+- (void)presentPendingDecorationError;
 @end
 
 @implementation ICDecorationsListController
@@ -65,9 +99,17 @@ static dispatch_queue_t ICDecorationPreferencesQueue(void) {
     if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:self.pageName target:self];
     return _specifiers;
 }
+- (NSUInteger)pendingWrites {
+    return (self.decorationWriteInFlight ? 1 : 0) +
+        ((self.pendingDecorationPatch.count || self.pendingDecorationStops.count) ? 1 : 0);
+}
+- (void)updateDecorationPrompt {
+    self.navigationItem.prompt = self.pendingDecorationError ?: (self.sourceReadFailed ?
+        @"独立源配置暂不可读；保存时会重新验证" : nil);
+}
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.decorationSnapshot = ICDecorationDefaults();
+    if (!self.decorationSnapshot) self.decorationSnapshot = ICDecorationDefaults();
     self.title = [self.pageName isEqualToString:@"RecordingStyle"] ? @"录屏点样式" :
         ([self.pageName isEqualToString:@"AlbumStyle"] ? @"专辑样式" : @"独立装饰设置");
     __weak typeof(self) weakSelf = self;
@@ -81,6 +123,8 @@ static dispatch_queue_t ICDecorationPreferencesQueue(void) {
     }
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshDecorationSnapshot)
         name:UIApplicationDidBecomeActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(flushDecorationEdits)
+        name:UIApplicationWillResignActiveNotification object:nil];
     [self refreshDecorationSnapshot];
 }
 - (void)dealloc {
@@ -89,83 +133,218 @@ static dispatch_queue_t ICDecorationPreferencesQueue(void) {
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    self.decorationErrorNavigationController = self.navigationController;
     [self refreshDecorationSnapshot];
 }
-- (BOOL)hasTrackingSlider {
-    if (!self.isViewLoaded) return NO;
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self reloadDecorationsWhenIdle];
+    [self presentPendingDecorationError];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    // Commit an interrupted gesture before the pane can be popped/deallocated.
+    self.decorationErrorNavigationController = self.navigationController;
+    [self flushDecorationEdits];
+    [super viewWillDisappear:animated];
+}
+- (NSArray<UISlider *> *)trackingDecorationSliders {
+    if (!self.isViewLoaded) return @[];
+    NSMutableArray<UISlider *> *sliders = [NSMutableArray array];
     NSMutableArray<UIView *> *views = [NSMutableArray arrayWithObject:self.view];
-    NSUInteger budget = 512;
-    while (views.count && budget--) {
+    while (views.count) {
         UIView *view = views.lastObject;
         [views removeLastObject];
-        if ([view isKindOfClass:UISlider.class] && ((UISlider *)view).tracking) return YES;
+        if ([view isKindOfClass:UISlider.class] && ((UISlider *)view).tracking)
+            [sliders addObject:(UISlider *)view];
         [views addObjectsFromArray:view.subviews];
     }
-    return views.count > 0;
+    return sliders;
+}
+- (BOOL)hasTrackingSlider { return self.trackingDecorationSliders.count != 0; }
+- (void)flushDecorationEdits {
+    for (UISlider *slider in self.trackingDecorationSliders)
+        [slider sendActionsForControlEvents:UIControlEventTouchUpInside];
+    [self drainDecorationIO]; // Dispatch final I/O now; never synchronously wait on main.
 }
 - (void)reloadDecorationsWhenIdle {
-    if (!self.isViewLoaded || !self.view.window || self.presentedViewController ||
-        self.pendingWrites || [self hasTrackingSlider]) return;
+    if (!self.decorationNeedsReload || !self.isViewLoaded || !self.view.window ||
+        self.presentedViewController || self.pendingWrites || [self hasTrackingSlider]) return;
+    self.decorationNeedsReload = NO;
     [self reloadSpecifiers];
 }
-- (void)refreshDecorationSnapshot {
-    if (self.pendingWrites) return;
-    NSUInteger generation = ++self.refreshGeneration;
-    __weak typeof(self) weakSelf = self;
-    dispatch_async(ICDecorationPreferencesQueue(), ^{
-        NSDictionary *snapshot = ICReadDecorations();
-        dispatch_async(dispatch_get_main_queue(), ^{
-            typeof(self) strongSelf = weakSelf;
-            if (!strongSelf || generation != strongSelf.refreshGeneration || strongSelf.pendingWrites) return;
-            strongSelf.sourceReadFailed = !snapshot;
-            strongSelf.navigationItem.prompt = snapshot ? nil : @"独立源配置暂不可读；保存时会重新验证";
-            if (snapshot) strongSelf.decorationSnapshot = snapshot;
-            [strongSelf reloadDecorationsWhenIdle];
-        });
+- (void)scheduleDecorationIO {
+    if (self.decorationDrainScheduled) return;
+    self.decorationDrainScheduled = YES;
+    // One main-queue turn merges same-turn events; this is not a timed debounce.
+    // Strong ownership also preserves edits if the controller is immediately popped.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.decorationDrainScheduled = NO;
+        [self drainDecorationIO];
     });
+}
+- (void)refreshDecorationSnapshot {
+    ++self.refreshGeneration; // Newer source notifications supersede older reads too.
+    self.decorationRefreshRequested = YES;
+    [self scheduleDecorationIO];
+}
+- (void)acceptDecorationSnapshot:(NSDictionary *)snapshot {
+    self.sourceReadFailed = !snapshot;
+    self.confirmedDecorationSnapshot = snapshot;
+    [self updateDecorationPrompt];
+    NSMutableDictionary *display = [(snapshot ?: ICDecorationDefaults()) mutableCopy];
+    // Acknowledging an older write must not overwrite newer user intent.
+    [display addEntriesFromDictionary:self.pendingDecorationPatch ?: @{}];
+    if (![self.decorationSnapshot isEqualToDictionary:display]) {
+        // A different pane's unrelated key must not rebuild visible slider cells.
+        for (PSSpecifier *specifier in self.specifiers) {
+            NSString *key = [specifier propertyForKey:@"key"];
+            if (key && ![self.decorationSnapshot[key] isEqual:display[key]]) {
+                self.decorationNeedsReload = YES;
+                break;
+            }
+        }
+        self.decorationSnapshot = [display copy];
+    }
+}
+- (void)drainDecorationIO {
+    if (self.decorationWriteInFlight || self.decorationReadInFlight) return;
+    if (self.pendingDecorationPatch.count || self.pendingDecorationStops.count) {
+        NSMutableDictionary *candidate = [self.pendingDecorationStops mutableCopy] ?: [NSMutableDictionary dictionary];
+        [self.pendingDecorationStops removeAllObjects];
+        for (NSString *key in self.pendingDecorationPatch.allKeys) {
+            id value = self.pendingDecorationPatch[key];
+            // Stop fences are issued first. A subsequent enable stays pending.
+            if (candidate[key] && ![candidate[key] isEqual:value]) continue;
+            candidate[key] = value;
+            [self.pendingDecorationPatch removeObjectForKey:key];
+        }
+        self.decorationWriteInFlight = YES;
+        self.decorationRefreshRequested = NO; // The write validates/readbacks source.
+        NSUInteger generation = self.refreshGeneration;
+        dispatch_async(ICDecorationPreferencesQueue(), ^{
+            NSDictionary *current = ICReadDecorations();
+            NSMutableDictionary *changes = [candidate mutableCopy];
+            NSMutableDictionary *failedStops = [NSMutableDictionary dictionary];
+            for (NSString *key in candidate) {
+                if ([current[key] isEqual:candidate[key]]) [changes removeObjectForKey:key];
+                if (ICDecorationIsStopCommand(key, candidate[key])) failedStops[key] = candidate[key];
+            }
+            NSDictionary *patch = [changes copy];
+            NSError *error = nil;
+            // Skip equal source values, including duplicate touch-up/accessibility
+            // commits and changes another pane has already persisted. No notify.
+            BOOL saved = !patch.count || ICWriteDecorations(patch, &error);
+            NSDictionary *snapshot = patch.count ? ICReadDecorations() : current;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.decorationWriteInFlight = NO;
+                // If a stop was not saved/confirmed, do not replay an already
+                // queued enable after it. No retry loop; require explicit retry.
+                if (!saved || !snapshot) {
+                    for (NSString *key in failedStops) {
+                        id pendingValue = self.pendingDecorationPatch[key];
+                        if (pendingValue && !ICDecorationIsStopCommand(key, pendingValue))
+                            [self.pendingDecorationPatch removeObjectForKey:key];
+                        // A newer explicit stop remains eligible for one save;
+                        // never discard it or automatically retry the failed batch.
+                    }
+                }
+                // A source notification may have arrived after this readback.
+                // Let its coalesced fresh read win, without a stale-cell flash.
+                if (!saved || !snapshot || !self.decorationRefreshRequested || generation == self.refreshGeneration)
+                    [self acceptDecorationSnapshot:snapshot];
+                if (!saved) [self showDecorationError:error.localizedDescription ?: @"配置同步失败，请重新读取后重试。"];
+                else if (!snapshot) [self showDecorationError:@"保存后无法读取独立配置，不能确认最终值；请重新进入本页核对。"];
+                [self drainDecorationIO];
+            });
+        });
+        return;
+    }
+    if (self.decorationRefreshRequested) {
+        self.decorationRefreshRequested = NO;
+        self.decorationReadInFlight = YES;
+        NSUInteger generation = self.refreshGeneration;
+        // Keep the owner alive only until this bounded operation completes.
+        ICDecorationsListController *strongSelf = self;
+        dispatch_async(ICDecorationPreferencesQueue(), ^{
+            NSDictionary *snapshot = ICReadDecorations();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                strongSelf.decorationReadInFlight = NO;
+                if (generation != strongSelf.refreshGeneration || strongSelf.pendingWrites) {
+                    [strongSelf drainDecorationIO];
+                    return;
+                }
+                [strongSelf acceptDecorationSnapshot:snapshot];
+                [strongSelf drainDecorationIO];
+            });
+        });
+        return;
+    }
+    [self reloadDecorationsWhenIdle];
 }
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
     if (![key isKindOfClass:NSString.class]) return nil;
     return (self.decorationSnapshot ?: ICDecorationDefaults())[key];
 }
-- (void)showDecorationError:(NSString *)message {
-    if (self.presentedViewController || !self.view.window) return;
+- (void)presentPendingDecorationError {
+    if (!self.pendingDecorationError.length) return;
+    UINavigationController *navigation = self.decorationErrorNavigationController ?: self.navigationController;
+    UIViewController *presenter = navigation.topViewController ?: self;
+    if (!presenter.isViewLoaded || !presenter.view.window) return;
+    NSString *message = self.pendingDecorationError;
+    NSString *previousPrompt = presenter.navigationItem.prompt;
+    NSString *failurePrompt = [@"独立设置未保存：" stringByAppendingString:message];
+    presenter.navigationItem.prompt = failurePrompt;
+    // The prompt remains visible even when another sheet prevents an alert.
+    if (presenter.presentedViewController) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"独立设置未保存"
         message:message preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        if ([self.pendingDecorationError isEqualToString:message]) self.pendingDecorationError = nil;
+        if ([presenter.navigationItem.prompt isEqualToString:failurePrompt])
+            presenter.navigationItem.prompt = previousPrompt;
+        [self updateDecorationPrompt];
+    }]];
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+- (void)showDecorationError:(NSString *)message {
+    self.pendingDecorationError = message;
+    [self updateDecorationPrompt];
+    UINavigationController *navigation = self.decorationErrorNavigationController ?: self.navigationController;
+    id<UIViewControllerTransitionCoordinator> transition = navigation.transitionCoordinator;
+    if (transition && [transition animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
+        [self presentPendingDecorationError];
+    }]) return;
+    [self presentPendingDecorationError];
 }
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
     if (![key isKindOfClass:NSString.class] || !value) return;
     NSDictionary *validated = ICNormalizeDecorations(@{key:value});
     if (!validated) { [self showDecorationError:@"数值、方向或素材标识无效；没有保存。"]; return; }
-    NSDictionary *patch = @{key:validated[key]};
+    id normalizedValue = validated[key];
+    // Do not suppress a retry after a read/save failure, or the first explicit
+    // off command before any source read. Known-equal values are pure no-ops.
+    if (self.confirmedDecorationSnapshot && !self.sourceReadFailed && !self.pendingDecorationError &&
+        [self.decorationSnapshot[key] isEqual:normalizedValue]) {
+        // Defer any previously blocked refresh until touch-up dispatch unwinds.
+        [self scheduleDecorationIO];
+        return;
+    }
     NSMutableDictionary *optimistic = [(self.decorationSnapshot ?: ICDecorationDefaults()) mutableCopy];
-    [optimistic addEntriesFromDictionary:patch];
+    optimistic[key] = normalizedValue;
     self.decorationSnapshot = [optimistic copy];
-    ++self.pendingWrites;
+    self.pendingDecorationError = nil;
+    [self updateDecorationPrompt];
+    if (!self.pendingDecorationPatch) self.pendingDecorationPatch = [NSMutableDictionary dictionary];
+    if (!self.pendingDecorationStops) self.pendingDecorationStops = [NSMutableDictionary dictionary];
+    self.pendingDecorationPatch[key] = normalizedValue;
+    // Preserve a close command ahead of a later enable (including direction=0).
+    // At most one stop fence per schema key: no unbounded event history.
+    if (ICDecorationIsStopCommand(key, normalizedValue))
+        self.pendingDecorationStops[key] = normalizedValue;
     ++self.refreshGeneration; // Invalidate reads queued before this edit.
-    __weak typeof(self) weakSelf = self;
-    dispatch_async(ICDecorationPreferencesQueue(), ^{
-        NSError *error = nil;
-        BOOL saved = ICWriteDecorations(patch, &error);
-        NSDictionary *snapshot = ICReadDecorations();
-        dispatch_async(dispatch_get_main_queue(), ^{
-            typeof(self) strongSelf = weakSelf;
-            if (!strongSelf) return;
-            if (strongSelf.pendingWrites) --strongSelf.pendingWrites;
-            if (!strongSelf.pendingWrites) {
-                strongSelf.sourceReadFailed = !snapshot;
-                strongSelf.navigationItem.prompt = snapshot ? nil : @"独立源配置暂不可读；保存时会重新验证";
-                // A failed read must not leave an optimistic enabled value shown.
-                strongSelf.decorationSnapshot = snapshot ?: ICDecorationDefaults();
-                [strongSelf reloadDecorationsWhenIdle];
-            }
-            if (!saved) [strongSelf showDecorationError:error.localizedDescription ?: @"配置同步失败，请重新读取后重试。"]; 
-        });
-    });
+    [self scheduleDecorationIO];
 }
 - (void)openRecordingLibrary {
     ICDecorationMaterialController *library = [[ICDecorationMaterialController alloc]
@@ -204,7 +383,12 @@ static dispatch_queue_t ICDecorationPreferencesQueue(void) {
         // The prompt dismisses before another alert is presented.
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!valid) { [weakSelf showDecorationError:@"请输入范围内的有限数值；未保存。 "]; return; }
-            if (key) [weakSelf setPreferenceValue:@(number) specifier:specifier];
+            if (key) {
+                // Unlike direct slider gestures, the numeric sheet has not
+                // updated its underlying cell; refresh once after final save.
+                weakSelf.decorationNeedsReload = YES;
+                [weakSelf setPreferenceValue:@(number) specifier:specifier];
+            }
         });
     }]];
     [self presentViewController:prompt animated:YES completion:nil];

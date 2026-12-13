@@ -7,7 +7,10 @@ actual ObjC locking, plist I/O, media decoding and on-device behavior are untest
 Unchanged Shared regions retain exact hashes from 62efd8e (including the older
 beta6 helper/transaction hashes below). Beta12's own-cache diagnostics/retry and
 30 MiB image/GIF-only changes use focused safety contracts, NOT refreshed hashes
-of changed code or an ignored media tail. Also run test-own-cache-bootstrap.py
+of changed code or an ignored media tail. Beta15's conditional shared-asset
+cleanup is an exact reversible delta over the frozen delete body, with separate
+store-lock/rollback, matching-only writer-mutex and controller-call contracts.
+Also run test-own-cache-bootstrap.py
 and test-media-image-only.py for their production-C -O0/-O2 and source contracts;
 this standalone test does not execute those companion suites implicitly.
 Run with python3 [-O] scripts/test-expanded-settings.py. unittest assertions work
@@ -24,6 +27,8 @@ import uuid
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HEADER = (ROOT / 'Shared/ICShared.h').read_text(encoding='utf-8')
 SOURCE = (ROOT / 'Shared/ICShared.m').read_text(encoding='utf-8')
+DECORATIONS_SOURCE = (ROOT / 'Shared/ICDecorations.m').read_text(encoding='utf-8')
+MATERIAL_CONTROLLER = (ROOT / 'prefs/ICDecorationMaterialController.m').read_text(encoding='utf-8')
 # Frozen pre-beta12 commit; runtime tests never read Git or bless working-tree hashes.
 BASELINE = '62efd8efccae30f8b9cb81a444bd80b7598acc79'
 A = '12345678-1234-4ABC-8DEF-1234567890AB'
@@ -124,8 +129,9 @@ def source_units(source):
     return found
 
 
-# Only byte-identical units from `git show 62efd8e:Shared/ICShared.m` are hashed.
-# Changed/added units are enumerated separately, never re-hashed.
+# Frozen hashes from `git show 62efd8e:Shared/ICShared.m`, never refreshed.
+# Only the exact flag/delete edits audited below may be reversed before hashing;
+# all other changed/added units are enumerated separately, never re-hashed.
 UNCHANGED_HASHES = {
     'ICFail': 'bbea5c902c07ab1df686cb3202ccf2641fba8139a398e5af0b5be3be0aa9f5e2',
     'ICPosixFail': '502934aa768c4eba7e61f779f8ec636bbd47499bc18779c9d48edc0c5f98e472',
@@ -206,6 +212,11 @@ BETA12_CHANGED_UNITS = {
     'ICMediaView.updateImageRotation:', 'ICMediaView.updatePlayback',
     'ICMetadataAt', 'ICOwnHomeApplicationShape', 'ICUseExpandedRemoteStore',
 }
+
+
+# Beta15 adds only this Shared definition. ICDeleteAsset keeps its frozen hash
+# after assert_beta15_delete_delta reverses ONLY the three exact audited edits.
+BETA15_ADDED_UNITS = {'ICDeleteAssetWithCleanup'}
 
 
 def defaults_entries():
@@ -398,7 +409,7 @@ class ExpandedSourceContracts(unittest.TestCase):
                       '[_displayLink invalidate]', 'removeAnimationForKey:ICImageRotationAnimationKey'):
             self.assertIn(token, dealloc)
 
-    def test_header_public_signatures_add_exactly_one_diagnostic_api(self):
+    def test_header_public_signatures_add_exact_diagnostic_and_beta15_cleanup_apis(self):
         # Frozen pre-beta12 declarations, not comments/imports/full-file bytes.
         baseline = '''
 FOUNDATION_EXPORT NSString * const ICSettingsNotification;
@@ -427,12 +438,20 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
             return [re.sub(r'\s+', ' ', match).strip() for match in re.findall(
                 r'\bFOUNDATION_EXPORT\b[^;]+;', uncomment(header))]
         old, current = declarations(baseline), declarations(HEADER)
-        addition = 'FOUNDATION_EXPORT ICOwnCacheInitStatus ICExpandedOwnCacheInitializationStatus(void);'
+        diagnostic = 'FOUNDATION_EXPORT ICOwnCacheInitStatus ICExpandedOwnCacheInitializationStatus(void);'
+        cleanup_apis = [
+            'FOUNDATION_EXPORT BOOL ICDeleteAssetWithCleanup(NSString *assetID, '
+            'BOOL (^ _Nullable cleanup)(NSError * _Nullable * _Nullable error), '
+            'NSError * _Nullable * _Nullable error);',
+            'FOUNDATION_EXPORT BOOL ICClearDecorationSelectionsMatchingAsset(NSString *assetID, '
+            'NSError * _Nullable * _Nullable error) __attribute__((weak_import));',
+        ]
         expected = old.copy()
-        expected.insert(3, addition)
+        expected.insert(3, diagnostic)
+        expected.extend(cleanup_apis)
         self.assertEqual(current, expected)
-        self.assertEqual(len(current), len(old) + 1)
-        self.assertEqual(set(current) - set(old), {addition})
+        self.assertEqual(len(current), len(old) + 3)
+        self.assertEqual(set(current) - set(old), {diagnostic, *cleanup_apis})
         self.assertEqual(set(old) - set(current), set())
         code = uncomment(HEADER)
         self.assertEqual(re.findall(r'(?m)^#import\s+(.+)$', code),
@@ -486,8 +505,37 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(body.count('ICAtomicPlist('), 1)
 
+    def assert_beta15_delete_delta(self, units=None):
+        """Undo only the audited beta15 edits; never refresh a historical hash."""
+        units = source_units(SOURCE) if units is None else units
+        self.assertEqual(units['ICDeleteAsset'],
+                         'BOOL ICDeleteAsset(NSString *assetID, NSError **error) {\n'
+                         '    return ICDeleteAssetWithCleanup(assetID, nil, error);\n}')
+        body = units['ICDeleteAssetWithCleanup']
+        signature = ('BOOL ICDeleteAssetWithCleanup(NSString *assetID, '
+                     'BOOL (^cleanup)(NSError **error), NSError **error) {')
+        snapshot = '        NSDictionary *originalSettings = [settings copy];\n'
+        rollback = '''        if (cleanup && !cleanup(inner)) {
+            // No library API may be called by cleanup: the store lock is held.
+            BOOL settingsRestored = !(selected || expandedSelected) ||
+                ICAtomicPlist(root, @"settings.plist", originalSettings, NULL);
+            BOOL assetRestored = renameat(library, trash.fileSystemRepresentation,
+                library, uuid.fileSystemRepresentation) == 0;
+            if (!settingsRestored || !assetRestored)
+                ICFail(inner, 29, @"删除未完成且回滚失败，请重新读取素材库与所有选择后重试。");
+            else if (inner && !*inner) ICFail(inner, 29, @"关联独立选择无法保存，已取消删除。");
+            close(library); return NO;
+        }
+'''
+        for edit in (signature, snapshot, rollback):
+            self.assertEqual(body.count(edit), 1)
+        return body.replace(signature, 'BOOL ICDeleteAsset(NSString *assetID, NSError **error) {') \
+            .replace(snapshot, '').replace(rollback, '')
+
     def test_delete_only_adds_independent_clears_before_one_atomic_save(self):
-        body = block(SOURCE, 'BOOL ICDeleteAsset(')
+        # Apply the original beta6/beta11 audit to the exactly restored beta14
+        # operation, not the new wrapper or a broadly ignored changed region.
+        body = self.assert_beta15_delete_delta()
         changed = ('        BOOL selected = [settings[@"selectedID"] isEqualToString:uuid];\n'
                    '        BOOL expandedSelected = [settings[@"expandedSelectedID"] isEqualToString:uuid];\n'
                    '        if (selected || expandedSelected) {\n'
@@ -504,6 +552,167 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         self.assertLess(body.index('if (expandedSelected) settings[@"expandedSelectedID"] = @"";'), save)
         self.assertIn('(void)renameat(library, trash.fileSystemRepresentation, library, uuid.fileSystemRepresentation);', body)
         self.assertLess(save, body.index('ICRemoveDirectory('))
+
+    def test_beta15_delete_runs_cleanup_inside_store_lock_before_commit(self):
+        body = source_units(SOURCE)['ICDeleteAssetWithCleanup']
+        transaction = definition(body, body.index('BOOL ok = ICWithStore('))
+        steps = ['ICUUID(assetID)', 'if (!uuid) return ICFail(', 'ICWithStore(',
+                 'ICOpenLibrary(root, NO, inner)', 'ICMetadataAt(library, uuid)',
+                 'ICRenameExclusive(library, uuid, trash, inner)',
+                 '[ICSettingsLocked(root) mutableCopy]', '[settings copy]',
+                 'if (selected || expandedSelected)',
+                 'ICAtomicPlist(root, @"settings.plist", settings, inner)',
+                 'if (cleanup && !cleanup(inner))', 'ICRemoveDirectory(',
+                 'close(library); return YES;', '}, error);',
+                 'if (ok) { [ICThumbnailCache() removeObjectForKey:uuid]; ICNotify(); }', 'return ok;']
+        positions = [body.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(body.count('ICWithStore('), 1)
+        self.assertEqual(body.count('cleanup(inner)'), 1)
+        self.assertNotRegex(uncomment(transaction),
+                            r'dispatch_async|dispatch_after|LOCK_UN|pthread_mutex_unlock|'
+                            r'ICNotify\(|ICReadSettings\(|ICWriteSettings\(|ICReadLibrary\(')
+        # ICWithStore is still frozen as well; spell out why cleanup owns both
+        # the in-process serial queue and the inter-process library flock.
+        store = source_units(SOURCE)['ICWithStore']
+        steps = ['DISPATCH_QUEUE_SERIAL', 'dispatch_sync(queue,',
+                 'flock(lock, LOCK_EX)', 'success = body(root, &failure);', 'flock(lock, LOCK_UN)']
+        positions = [store.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_beta15_delete_failure_rolls_back_settings_and_asset_without_notification(self):
+        body = source_units(SOURCE)['ICDeleteAssetWithCleanup']
+        save_failure = definition(body, body.index('if (!ICAtomicPlist('))
+        self.assertIn('(void)renameat(library, trash.fileSystemRepresentation, '
+                      'library, uuid.fileSystemRepresentation);', save_failure)
+        self.assertIn('close(library); return NO;', save_failure)
+        rollback = definition(body, body.index('if (cleanup && !cleanup(inner))'))
+        self.assertIn('BOOL settingsRestored = !(selected || expandedSelected) ||\n'
+                      '                ICAtomicPlist(root, @"settings.plist", originalSettings, NULL);', rollback)
+        self.assertIn('BOOL assetRestored = renameat(library, trash.fileSystemRepresentation,\n'
+                      '                library, uuid.fileSystemRepresentation) == 0;', rollback)
+        self.assertIn('if (!settingsRestored || !assetRestored)', rollback)
+        self.assertIn('else if (inner && !*inner) ICFail(inner, 29,', rollback)
+        self.assertTrue(rollback.endswith('close(library); return NO;\n        }'))
+        self.assertEqual(body.count('ICAtomicPlist('), 2)  # One commit + conditional rollback.
+        self.assertNotRegex(uncomment(save_failure + rollback), r'ICRemoveDirectory\(|ICNotify\(|return YES;')
+        self.assertNotIn('ICWriteSettings(', body)  # Would re-enter the held store lock.
+        self.assertEqual(body.count('ICNotify()'), 1)
+
+    def test_beta15_decoration_clear_reloads_under_the_same_writer_mutex(self):
+        body = block(DECORATIONS_SOURCE, 'BOOL ICClearDecorationSelectionsMatchingAsset(')
+        writer = block(DECORATIONS_SOURCE, 'BOOL ICWriteDecorations(')
+        lock = 'pthread_mutex_lock(&ICDecorationsMutex);'
+        read = 'NSDictionary *current = ICReadDecorationsLocked();'
+        unlock = 'pthread_mutex_unlock(&ICDecorationsMutex);'
+        self.assertEqual(DECORATIONS_SOURCE.count(
+            'static pthread_mutex_t ICDecorationsMutex = PTHREAD_MUTEX_INITIALIZER;'), 1)
+        for operation, exits in ((body, ('if (!current)', 'if (!changes.count)')),
+                                 (writer, ('if (!current)', 'if (!normalized)'))):
+            self.assertEqual(operation.count(lock), 1)
+            self.assertEqual(operation.count(read), 1)
+            # Remove only branches that release AND return. An early unlock on
+            # the success path must not pass merely because a later one exists.
+            success_path = operation
+            for guard in exits:
+                branch = definition(operation, operation.index(guard))
+                self.assertEqual(branch.count(unlock), 1)
+                self.assertRegex(branch, r'return (?:YES|ICDecorationFailure\([^;]+\));\s*}$')
+                success_path = success_path.replace(branch, '')
+            self.assertEqual(success_path.count(unlock), 1)
+            steps = [lock, read, 'CFPreferencesSetMultiple(',
+                     'BOOL saved = ICDecorationSynchronize();', unlock]
+            positions = [success_path.index(step) for step in steps]
+            self.assertEqual(positions, sorted(positions))
+        steps = ['if (error) *error = nil;', 'if (!ICDecorationsCanAccessSource())',
+                 '[assetID isKindOfClass:NSString.class]', 'initWithUUIDString:assetID',
+                 'NSString *canonical = parsed.UUIDString;', 'if (!canonical)', lock, read,
+                 'if (!current)', 'for (NSString *key in', 'CFPreferencesSetMultiple(']
+        positions = [body.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotRegex(uncomment(body),
+                            r'ICReadDecorations\(|ICWriteDecorations\(|ICWithStore\(|'
+                            r'ICDeleteAsset\w*\(|ICReadLibrary\(|ICReadSettings\(|'
+                            r'ICWriteSettings\(|dispatch_async|dispatch_after|NSUserDefaults')
+        locked_reader = block(DECORATIONS_SOURCE, 'static NSDictionary *ICReadDecorationsLocked(')
+        self.assertIn('if (!ICDecorationSynchronize()) return nil;', locked_reader)
+        self.assertIn('CFPreferencesCopyMultiple(NULL, ICDecorationApplicationID(),', locked_reader)
+        self.assertIn('return ICNormalizeDecorations(raw);', locked_reader)
+
+    def test_beta15_decoration_clear_mutates_only_current_matching_ids_not_switches(self):
+        body = block(DECORATIONS_SOURCE, 'BOOL ICClearDecorationSelectionsMatchingAsset(')
+        loop = definition(body, body.index('for (NSString *key in'))
+        expected = '''for (NSString *key in @[@"recordingSelectedID", @"albumSelectedID"]) {
+        NSString *selected = current[key];
+        if (selected.length && [selected caseInsensitiveCompare:canonical] == NSOrderedSame) {
+            changes[key] = @"";
+            restore[key] = selected;
+        }
+    }'''
+        self.assertEqual(re.sub(r'\s+', ' ', uncomment(loop)), re.sub(r'\s+', ' ', expected))
+        code = uncomment(body)
+        self.assertEqual(re.findall(r'\b(changes|restore)\[([^\]]+)\]\s*=\s*([^;]+);', code),
+                         [('changes', 'key', '@""'), ('restore', 'key', 'selected')])
+        self.assertEqual(re.findall(r'CFPreferencesSetMultiple\(\(__bridge CFDictionaryRef\)(\w+), NULL,\s*'
+                                    r'ICDecorationApplicationID\(\), kCFPreferencesCurrentUser, '
+                                    r'kCFPreferencesAnyHost\);', code), ['changes', 'restore'])
+        self.assertEqual(code.count('CFPreferencesSetMultiple('), 2)
+        self.assertNotRegex(code, r'CFPreferencesSet(?:Value|AppValue)|CFPreferencesAppSynchronize|'
+                            r'kCFPreferencesAnyUser|kCFPreferencesCurrentApplication|'
+                            r'@"(?:enabled|recordingEnabled|heartbeatEnabled|albumEnabled|'
+                            r'albumReplacementEnabled|albumCircle|albumRotation)"|'
+                            r'current\[[^\]]+\]\s*=|removeObject|removeAllObjects')
+        no_matches = definition(body, body.index('if (!changes.count)'))
+        self.assertEqual(no_matches, 'if (!changes.count) {\n'
+                         '        pthread_mutex_unlock(&ICDecorationsMutex);\n        return YES;\n    }')
+        self.assertLess(body.index(no_matches), body.index('CFPreferencesSetMultiple('))
+
+    def test_beta15_decoration_clear_read_and_sync_failures_fail_closed(self):
+        body = block(DECORATIONS_SOURCE, 'BOOL ICClearDecorationSelectionsMatchingAsset(')
+        unreadable = definition(body, body.index('if (!current)'))
+        self.assertIn('pthread_mutex_unlock(&ICDecorationsMutex);', unreadable)
+        self.assertIn('return ICDecorationFailure(error, 3,', unreadable)
+        self.assertNotRegex(uncomment(unreadable), r'CFPreferencesSet|return YES|CFNotification')
+        restore = definition(body, body.index('if (!saved) {'))
+        self.assertIn('CFPreferencesSetMultiple((__bridge CFDictionaryRef)restore, NULL,\n'
+                      '            ICDecorationApplicationID(), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);', restore)
+        self.assertIn('restored = ICDecorationSynchronize();', restore)
+        self.assertEqual(body.count('ICDecorationSynchronize()'), 2)
+        unlock = body.rindex('pthread_mutex_unlock(&ICDecorationsMutex);')
+        steps = [body.index('BOOL saved = ICDecorationSynchronize();'),
+                 body.index('BOOL restored = YES;'), body.index(restore), unlock,
+                 body.index('if (!saved)\n        return ICDecorationFailure(error, 4, restored'),
+                 body.index('CFNotificationCenterPostNotification(')]
+        self.assertEqual(steps, sorted(steps))
+        self.assertIn('(__bridge CFStringRef)ICDecorationsChangedNotification, NULL, NULL, true);', body)
+        self.assertEqual(body.count('CFNotificationCenterPostNotification('), 1)
+        self.assertTrue(body.endswith('return YES;\n}'))
+
+    def test_beta15_controller_uses_conditional_cleanup_not_racy_read_modify_write(self):
+        body = definition(MATERIAL_CONTROLLER, MATERIAL_CONTROLLER.index('- (void)changeAsset:'))
+        code = uncomment(body)
+        self.assertIn('if (!deleting) saved = ICRenameAsset(uuid, name, &error);', code)
+        self.assertIn('else saved = ICDeleteAssetWithCleanup(uuid, ^BOOL(NSError **cleanupError) {', code)
+        self.assertEqual(code.count('ICDeleteAssetWithCleanup('), 1)
+        self.assertLess(code.index('dispatch_async(ICDMMaterialQueue(),'),
+                        code.index('ICDeleteAssetWithCleanup('))
+        callback = definition(code, code.index('else saved = ICDeleteAssetWithCleanup('))
+        gate = definition(callback, callback.index('if (!ICClearDecorationSelectionsMatchingAsset)'))
+        self.assertIn('if (cleanupError) *cleanupError = ICDMMaterialError(', gate)
+        self.assertTrue(gate.endswith('return NO;\n            }'))
+        self.assertEqual(callback[callback.index(gate) + len(gate):].strip(),
+                         'return ICClearDecorationSelectionsMatchingAsset(uuid, cleanupError);\n        }')
+        self.assertIn('}, &error);', code)
+        self.assertNotRegex(code, r'\b(?:ICReadDecorations|ICWriteDecorations|ICReadSettings|'
+                            r'ICWriteSettings|ICDeleteAsset|ICWithStore|CFPreferences\w+)\s*\(|'
+                            r'NSUserDefaults|(?:self|owner)\.selectedID|'
+                            r'@"(?:recordingSelectedID|albumSelectedID|enabled|expandedEnabled|'
+                            r'recordingEnabled|albumEnabled|albumReplacementEnabled)"')
+        self.assertIn('if (!saved) owner.pendingError = error.localizedDescription', code)
+        success = definition(code, code.index('if (deleting && saved)'))
+        self.assertIn('[owner.thumbnails removeObjectForKey:uuid];', success)
+        self.assertLess(code.index(success), code.index('[owner refreshMaterials];'))
+        self.assertIn('[owner showPendingError];', code)
 
     def test_remote_store_uses_exact_process_bundle_and_main_thread_gate(self):
         body = block(SOURCE, 'BOOL ICUseExpandedRemoteStore(')
@@ -599,11 +808,13 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         # video removal + initializer rewrite. Inventory every definition, keep
         # original hashes for every unchanged unit, enumerate changed units.
         units = source_units(SOURCE)
-        self.assertEqual(set(units), set(UNCHANGED_HASHES) | BETA12_CHANGED_UNITS)
+        self.assertEqual(set(units), set(UNCHANGED_HASHES) | BETA12_CHANGED_UNITS | BETA15_ADDED_UNITS)
         self.assertFalse(set(UNCHANGED_HASHES) & BETA12_CHANGED_UNITS)
+        self.assertFalse((set(UNCHANGED_HASHES) | BETA12_CHANGED_UNITS) & BETA15_ADDED_UNITS)
+        historical_delete = self.assert_beta15_delete_delta(units)
         for name, expected in UNCHANGED_HASHES.items():
             with self.subTest(unit=name):
-                body = units[name]
+                body = historical_delete if name == 'ICDeleteAsset' else units[name]
                 if name == 'ICOpenRemoteRootPath':
                     # One audited Darwin flag cleanup, not a refreshed function
                     # hash: ANY still rejects symlinks in every path component.

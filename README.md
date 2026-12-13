@@ -4,11 +4,15 @@
 
 使用独立编写的 Objective-C 运行时和设置面板，在带原生灵动岛的设备上对右侧小型媒体附件进行保守适配；素材仅支持静态图片与 GIF，单文件最多 30 MiB（31,457,280 字节）。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
 
-**本分支：0.1.0-beta.14，`beta14-waveform-subtree-diagnostics`，未设备验收的波形子树拒绝分支定位候选。BOOL 显示资格门槛不变；新增诊断不等于已恢复视觉，不保证视觉修好。展开态仍默认关闭并独立选材；紧凑小岛沿用 beta 6 的显示／播放基线及后续安全门槛，系统／机型与图片素材限制不变，图标不变。构建／发布事实以交付时报告为准。**
+**本分支：0.1.0-beta.15，`beta15-empty-waveform-containers`，未设备验收的 plain 空 CALayer 中间容器定位候选／保守修复候选。不保证视觉修好；BOOL 显示资格门槛继续 fail-closed，诊断不授予显示资格。展开态仍默认关闭并独立选材；紧凑小岛沿用 beta 6 的显示／播放基线及后续安全门槛，系统／机型与图片素材限制不变，图标不变。构建／发布事实以外部最终交付报告为准，不预填成功。**
 
-最新提供的现场摘要中，own-cache 已 `ready / pin=1`，桥为 `acknowledged`，enabled／asset／playback 均为 1，几何与能力提示也均为 1；最终仍拒绝于 `expanded-waveform-subtree-unverified`。这把当前定位重点推进到波形子树，不是对缓存、桥、宿主身份或显示成功的普遍认证。beta14 已把汇总拒绝原因细分为 `control`、`view-budget`、`layer-nonfinite`、`layer-nonpositive`、`layer-outside`、`layer-depth`、`layer-budget`，并通过封闭词表及有界 scalar 随已有异步快照传递；BOOL 显示资格门槛保持 fail-closed，诊断不授予显示资格。本地完整源码测试普通／`-O` 各 590 项、严格双架构对象编译 28 项均通过，但本地 Theos clang 启动即 abort，尚未产出安装包；无云端构建、发布或设备视觉验收。具体字段与限制以本分支冻结源码及对应测试为准，证据边界见 [Beta 14 定位范围与证据边界](docs/BETA14-SUBTREE-DIAGNOSTICS.md) 及 [构建报告](docs/BUILD-REPORT.md)。
+用户新 JSON 将此前的 `expanded-waveform-subtree-unverified` 定位为 `layer-nonpositive`，记录 `flags=29`、`depth=1`；own-cache `ready / pin=1`、桥 `acknowledged`、enabled／asset／playback 和几何／能力提示通过，不等于显示成功。新截图确已展开，仍是原生波形；诊断弹窗可能来自旧采样，不能归因为用户未展开或未安装。此样本无法证明当前设备上的失败图层满足空容器条件。经确认允许开发保守修复：仅对可证无自身绘制、无变换/动画/副作用的 plain 空 CALayer 中间容器，继续完整遍历子层；不是将整个容器子树 skip。精确 predicate 由冻结生产源码及对应回归约束，本文不猜测新的 mask 位数或 schema 常量。
 
-实际 beta 10 包没有 `postinst`（no postinst）；只重启 SpringBoard、旧 MediaRemoteUI 仍驻留，或诊断失写，都可能继续留下 beta 9 文件。beta 14 的包脚本仅在 `configure` 时对固定 **Preferences / MediaRemoteUI / SpringBoard** 各尝试一次 `TERM`；不强杀、不循环、不重启用户空间，也不结束音乐 App。缺工具、进程不存在或信号失败均清晰报告但不令安装失败；发出信号不保证宿主已重启或加载新版。开发 `make install` 的三目标不代替包脚本。
+本轮还处理录屏点／专辑调参时的重复装载与动画重建、两个素材库的按需加载／导入／重命名／确认删除／取消当前素材，并将原紧凑态整组参数收进“缩小态独立设置”，页内总开关为“启用缩小态替换”，与展开态入口并列。素材库采用 metadata 优先和按需缩略图／预览；Photos 保留 PNG/GIF，静态 JPEG/HEIC/HEIF 转 PNG，Files 仍仅接收静态 PNG/GIF。优化目标是避免全库解码和重复动画安装，不代表设备上已证明零卡顿或零闪现。详见 [素材库范围与边界](docs/BETA15-MATERIAL-LIBRARY.md)。
+
+继承的封闭拒绝词表包括 `control`、`view-budget`、`layer-nonfinite`、`layer-nonpositive`、`layer-outside`、`layer-depth`、`layer-budget`；有界 scalar 与可能新增的 bounded container masks 仅经已有异步快照传递。UIControl／protected views、视图与图层预算、深度、几何和 ack／六秒租期保持，不能因空容器、诊断提示或 `acknowledged` 就放宽其他资格。不宣称已修复设备视觉或认证六播放器。范围与验收边界见 [Beta 15 空容器候选](docs/BETA15-EMPTY-CONTAINERS.md)、[Beta 14 历史定位证据](docs/BETA14-SUBTREE-DIAGNOSTICS.md) 及 [构建报告](docs/BUILD-REPORT.md)。
+
+实际 beta 10 包没有 `postinst`（no postinst）；只重启 SpringBoard、旧 MediaRemoteUI 仍驻留，或诊断失写，都可能继续留下 beta 9 文件。beta 15 的包脚本仅在 `configure` 时对固定 **Preferences / MediaRemoteUI / SpringBoard** 各尝试一次 `TERM`；不强杀、不循环、不重启用户空间，也不结束音乐 App。缺工具、进程不存在或信号失败均清晰报告但不令安装失败；发出信号不保证宿主已重启或加载新版。开发 `make install` 的三目标不代替包脚本。
 
 本候选把 **own-cache trusted pin** 与 **foreign sidecar** 身份检查分离；不把外部容器元数据不可达误归为自身缓存 pin 失败，也不因此放宽读桥、根或素材验证。**source/config** 是源配置，**remote adopted** 是读取端实际采纳状态，不能混为一谈。独立 **64-bit notify** 请求／读取／health 心跳各自带独立 timestamp，仅为未经认证诊断提示；不证明进程身份、ack、租期、素材资格或视觉成功。能力诊断独立于 bridge 成败，不能授予显示资格。旧文件必须明确视为 **stale**；心跳新鲜也不使旧快照有效。文件失写不等于新版一定未运行。
 
@@ -18,7 +22,9 @@
 
 普通 Info 和携带明确正播放状态的通知，只有在已有有效音频样本时，才允许原有同一输出在重验期间延续：最多首次未验证事件后 **0.75 秒**，且不超过旧样本的七秒有效期；后续通知不会续期。这个取舍存在短暂未知媒体窗口，**不保证同播放器音频切换其他媒体时零误覆盖**。负／未知播放状态、播放器变化、锁屏、中断仍立即撤销。
 
-- [Beta 14：波形子树拒绝分支定位候选（未设备验收）](docs/BETA14-SUBTREE-DIAGNOSTICS.md)
+- [Beta 15：plain 空 CALayer 中间容器保守修复候选（未设备验收）](docs/BETA15-EMPTY-CONTAINERS.md)
+- [Beta 15：素材库按需加载、导入与管理边界](docs/BETA15-MATERIAL-LIBRARY.md)
+- [Beta 14：波形子树拒绝分支定位（历史证据）](docs/BETA14-SUBTREE-DIAGNOSTICS.md)
 - [Beta 13：Darwin 打开标志与分层版本证据（历史修复，继续继承）](docs/BETA13-DARWIN-OPEN.md)
 - [Beta 12：系统／机型范围、图片素材限制与缓存恢复诊断](docs/BETA12-SUPPORT.md)
 - [Beta 11 实时诊断与双宿主升级（历史）](docs/BETA11-LIVE-DIAGNOSTICS.md)
@@ -29,8 +35,8 @@
 - [Beta 5 布局稳定性修复与验证边界（历史）](docs/BETA5-STABILITY.md)
 - [Beta 4 样本分析、实现范围与测试边界](docs/BETA4-ANALYSIS.md)
 - [已发布的 beta 5](https://github.com/Jsxl-png/IslandCanvas/releases/tag/v0.1.0-beta.5)
-- [当前 beta 14 检查范围与历史构建记录](docs/BUILD-REPORT.md)
-- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta14-waveform-subtree-diagnostics)
+- [当前 beta 15 检查范围与历史构建记录](docs/BUILD-REPORT.md)
+- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta15-empty-waveform-containers)
 
 构建成功不等于全机型兼容，仍需按设备测试清单验收。
 
@@ -76,17 +82,17 @@ GitHub Actions 为两种环境独立安装工具链、编译链接并打包，�
 python3 scripts/source-archive.py ../IslandCanvas-source.zip
 ```
 
-## 候选发布门槛（本轮未执行）
+## 候选发布门槛（不预填执行结果）
 
-仅手动触发 `.github/workflows/publish.yml`：必须引用同仓库 `.github/workflows/build.yml` 在**同一精确 SHA** 上已 `completed / success` 的 push 或手动构建，检出后树干净，两种包均经静态检查。候选 tag 为 `v0.1.0-beta.14`；任何同名 tag 已存在即拒绝，不覆盖、补传或强推。release 精确五资产：
+仅手动触发 `.github/workflows/publish.yml`：必须引用同仓库 `.github/workflows/build.yml` 在**同一精确 SHA** 上已 `completed / success` 的 push 或手动构建，检出后树干净，两种包均经静态检查。候选 tag 为 `v0.1.0-beta.15`；任何同名 tag 已存在即拒绝，不覆盖、补传或强推。release 精确五资产：
 
-1. `IslandCanvas-0.1.0-beta.14-rootless.deb`
-2. `IslandCanvas-0.1.0-beta.14-roothide.deb`
-3. `IslandCanvas-0.1.0-beta.14-source.zip`
+1. `IslandCanvas-0.1.0-beta.15-rootless.deb`
+2. `IslandCanvas-0.1.0-beta.15-roothide.deb`
+3. `IslandCanvas-0.1.0-beta.15-source.zip`
 4. `BUILD-SOURCE.txt`
 5. `SHA256SUMS.txt`
 
-源码 ZIP 的 `SOURCE-MANIFEST.json` 记录逐文件哈希；provenance 绑定构建 SHA／run，SHA256SUMS 覆盖两包、源码与 provenance。发布说明指向同一 SHA 的 [beta14 范围文档](docs/BETA14-SUBTREE-DIAGNOSTICS.md)。这些是工作流门槛，不是已运行构建或已发布的声明。冻结前本地源码契约回归与严格对象编译已完成；Rootless Theos 本地打包因工具链 clang abort 未产出 DEB。后续仅在独立候选分支提交及执行同 SHA 云端门槛，不改 main；实际 CI／发布结果记入外部交付报告，不预填成功，设备操作与视觉验收仍未执行。
+源码 ZIP 的 `SOURCE-MANIFEST.json` 记录逐文件哈希；provenance 绑定构建 SHA／run，SHA256SUMS 覆盖两包、源码与 provenance。发布说明指向同一 SHA 的 [beta15 范围文档](docs/BETA15-EMPTY-CONTAINERS.md)。这些是工作流门槛，不是已运行构建或已发布的声明。候选只在独立分支冻结；不改 main，不覆盖既有 tag，不删测试或放宽版本／安全契约。最终测试、对象编译、双方案包、提交、同 SHA CI／发布与下载复验结果统一记录外部最终交付报告，不在本文预填总数或成功。设备视觉与六播放器认证不能由静态门槛代替。
 
 ## 安装与验证
 

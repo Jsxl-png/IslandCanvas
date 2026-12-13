@@ -1,11 +1,54 @@
 #!/usr/bin/env python3
-"""Portable executable tests for recording identity, gate, scales and source contract."""
+"""Recording source contracts + verbatim portable C (-O0/-O2).
+
+Python checks survive -O. Handwritten repeat-reconcile/protocol compositions
+below are explicitly NOT UIKit execution; production helper predicates and
+separate call-site contracts provide their evidence.
+"""
 from pathlib import Path
 import re, subprocess, tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'src/ICRecordingDecorations.m'
 text = SOURCE.read_text()
+media = (ROOT / 'Shared/ICDecorationMedia.m').read_text()
+
+def block(source, name):
+    match = re.search(r'\b' + re.escape(name) + r'\([^;{}]*\)\s*\{', source)
+    if not match:
+        raise ValueError(name)
+    brace = source.index('{', match.start())
+    depth = 0
+    for token in re.finditer(r'@?"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*|[{}]', source[brace:]):
+        if token[0] == '{': depth += 1
+        elif token[0] == '}':
+            depth -= 1
+            if not depth: return source[match.start():brace + token.end()]
+    raise ValueError(name)
+
+reload = block(text, 'ICRReload')
+start = block(text, 'ICRStartReload')
+prepare = block(media, 'ICDecorationPrepareAsset')
+reader = block(media, 'ICDecorationReadMaterial')
+validate = block(text, 'ICRValidateMaterial')
+reconcile = text.split('- (void)reconcile {', 1)[1].split('- (void)dealloc', 1)[0]
+restore = text.split('@implementation ICRState', 1)[1].split('- (void)restore {', 1)[1].split('- (void)reconcile {', 1)[0]
+portal_restore = text.split('@implementation ICRPortal', 1)[1].split('@end', 1)[0]
+
+def event_reload_only(source):
+    for name in ('ICDecorationsChangedNotification', 'ICSettingsNotification'):
+        event = source.split('notify_register_dispatch(' + name + '.UTF8String', 1)[1].split('});', 1)[0]
+        if 'ICRReload();' not in event or 'ICRCurrent = nil' in event or 'ICRVisit(YES)' in event:
+            return False
+    return True
+
+def preflight_guards(source):
+    body = block(source, 'ICRStartReload')
+    before_read = body.split('if (!sameSelection)', 1)[1].split('if (enabled && uuid.length)', 1)[0]
+    before_decode = body.split('if (!same)', 1)[1].split('ICDecorationAsset *asset', 1)[0]
+    return all('ICRAcceptGeneration(generation, ICRGeneration)' in part and
+               'ICRCurrent = nil; ICRVisit(YES);' in part for part in (before_read, before_decode))
+
 match = re.search(r'// BEGIN PORTABLE RECORDING HELPERS\n(.*?)// END PORTABLE RECORDING HELPERS', text, re.S)
 if not match:
     raise SystemExit('FAIL: portable helper region absent')
@@ -31,16 +74,22 @@ checks = {
     'no global view hooks or hierarchy scan': 'MSHookMessageEx(UIView' not in text and 'objc_getClassList' not in text and 'subviews' in text,
     'no broad animation removal': 'removeAllAnimations' not in text,
     'generation checked publication': 'if (ICRAcceptGeneration(generation, ICRGeneration))' in text,
-    'source byte limit': 'data.length <= 30u * 1024u * 1024u' in text,
+    'source byte limit delegated to shared asset':
+        '#define IC_DM_BYTES (30u * 1024u * 1024u)' in media and
+        'material.length > IC_DM_BYTES' in prepare and
+        'ICDecorationPrepareAsset(uuid, data, ICRCachedAsset)' in start and
+        'ICDMReadFD(fd, &length)' in reader and 'st->st_size <= IC_DM_BYTES' in media,
     'weak host registry': 'weakObjectsHashTable' in text,
     'settings domain notification': 'ICDecorationsChangedNotification' in text,
     'owned transparent excluded from recapture': 'ICRCaptureImage(self.ownsImage, latest == self.transparent,' in text,
     'reuse retires identity and both old slots': all(s in text for s in (
         'ICRRetire(host, stale.element)', '[state restore]; state.element = nil;',
         'if (leading.host == host)', 'if (minimal.host == host)')),
-    'material events revoke before queued reload': all(s in text for s in (
-        'notify_register_dispatch(ICSettingsNotification.UTF8String',
-        '++ICRGeneration; ICRCurrent = nil; ICRVisit(YES);', 'ICRForeground = YES; ICRReload();')),
+    'material events coalesce but true changes revoke before read/decode':
+        event_reload_only(text) and preflight_guards(text) and
+        '++ICRGeneration' in reload and '40 * NSEC_PER_MSEC' in reload and
+        'ICRCurrent = nil' not in reload and 'ICRVisit(YES)' not in reload and
+        'ICRForeground = YES; ICRReload();' in text,
     'busy revoke is retained': 'if (self.busy) { self.pendingRestore = YES; return; }' in text,
     'final setter is followed by revocation check': bool(re.search(
         r'if \(!overlay\.active\) overlay\.active = YES;\s*self\.mutating = NO; self\.busy = NO;[\s\S]*?'
@@ -49,10 +98,60 @@ checks = {
         'ICRValidationLoading || !ICRCurrent || !ICRForeground',
         '[current isEqualToData:snapshot.material]', 'ICRCurrent == snapshot && !valid',
         'timerWithTimeInterval:2 repeats:YES')),
+    'background serial read and exact byte comparison':
+        'DISPATCH_QUEUE_SERIAL' in text and
+        start.index('dispatch_async(ICRQueue') < start.index('ICReadDecorations()') and
+        '[uuid isEqualToString:previous.asset.identifier]' in start and
+        '[data isEqualToData:previous.material]' in start and
+        start.index('if (!same)') < start.index('ICDecorationPrepareAsset('),
+    'one asset cache retains only exact identifier and bytes':
+        text.count('static ICDecorationAsset *ICRCachedAsset;') == 1 and
+        'if (asset) ICRCachedAsset = asset' in start and
+        '[canonical isEqualToString:previous.identifier]' in prepare and
+        '[snapshot isEqualToData:previous.material]' in prepare and
+        'return previous;' in prepare,
+    'final settings and current generation both guard install':
+        '[settings isEqual:finalSettings] && ICRFramesValid(asset.frames)' in start and
+        bool(re.search(r'if \(ICRAcceptGeneration\(generation, ICRGeneration\)\)\s*\{\s*ICRCurrent = snapshot; ICRVisit\(NO\);', start)) and
+        'if (![settings isEqual:finalSettings]) ICRReload();' in start and
+        'if (ICRReloadQueued) ICRStartReload();' in start,
+    'validation cannot revoke a newer snapshot or generation':
+        'ICRAcceptGeneration(generation, ICRGeneration) && ICRCurrent == snapshot && !valid' in validate and
+        'ICRReload();' in validate and 'ICRCurrent = nil' not in validate,
+    'frames installed before native portal is hidden':
+        reconcile.index('overlay.frames =') < reconcile.index('self.portal.ownsHidden = YES') and
+        'if (((UIImageView *)host).image != self.transparent)' in reconcile,
+    'native restoration never depends on overlay animation activity':
+        all(s in restore for s in ('[self.overlay removeFromSuperview]; self.overlay.frames = nil;',
+            '[self.portal restore]; self.portal = nil;', '((UIImageView *)host).image == self.transparent',
+            '((UIImageView *)host).image = self.savedImage',
+            'self.ownsClips && host && !host.clipsToBounds', 'host.clipsToBounds = self.savedClips')) and
+        'if (self.overlay.active)' not in restore,
+    'portal restore requires ownership and observed writes relinquish it':
+        'self.ownsHidden && objc_getAssociatedObject(v, &ICRPortalKey) == self && v.hidden' in portal_restore and
+        'v.hidden = self.savedHidden;' in portal_restore and
+        'state.savedImage = ((UIImageView *)object).image;' in block(text, 'ICRObservedImage') and
+        'state.ownsImage = NO;' in block(text, 'ICRObservedImage') and
+        'state.ownsClips = NO;' in block(text, 'ICRObservedClips'),
 }
 failed = [name for name, ok in checks.items() if not ok]
 for name, ok in checks.items(): print(('PASS' if ok else 'FAIL') + ' static: ' + name)
 if failed: raise SystemExit('static contract failures: ' + ', '.join(failed))
+# Focused, in-memory source guard mutations. Explicit exceptions (not Python
+# assert) keep mutation checking live under python3 -O.
+preflight = 'if (ICRAcceptGeneration(generation, ICRGeneration)) { ICRCurrent = nil; ICRVisit(YES); }'
+event = 'dispatch_get_main_queue(), ^(__unused int token) { ICRReload(); });'
+for name, old, new, guard in (
+    ('pre-read generation', preflight, '{ ICRCurrent = nil; ICRVisit(YES); }', preflight_guards),
+    ('predecode generation',
+     'if (ICRAcceptGeneration(generation, ICRGeneration)) {\n                    ICRCurrent = nil; ICRVisit(YES);\n                }',
+     '{\n                    ICRCurrent = nil; ICRVisit(YES);\n                }', preflight_guards),
+    ('notification eager revoke', event,
+     'dispatch_get_main_queue(), ^(__unused int token) { ICRCurrent = nil; ICRVisit(YES); ICRReload(); });', event_reload_only),
+):
+    if old not in text: raise SystemExit('FAIL mutation fixture absent: ' + name)
+    if guard(text.replace(old, new, 1)): raise SystemExit('FAIL mutation escaped: ' + name)
+    print('PASS source guard mutation: ' + name)
 
 harness = r'''
 #include <assert.h>
@@ -98,7 +197,7 @@ int main(void) {
  assert(!ICRCaptureImage(0,0,1)); assert(ICRCaptureImage(0,1,0));
  unsigned long generation=7, captured=7;
  assert(ICRAcceptGeneration(captured,generation));
- ++generation; // deletion / source notification revokes before async completion
+ ++generation; // source notification retires stale work, not native presentation
  assert(!ICRAcceptGeneration(captured,generation));
  assert(ICRAcceptGeneration(generation,generation));
  // Retired identity must fail the real gate on repeated layouts, even if its

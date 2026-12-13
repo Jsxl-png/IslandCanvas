@@ -188,3 +188,56 @@ BOOL ICWriteDecorations(NSDictionary<NSString *, id> *patch, NSError **error) {
         (__bridge CFStringRef)ICDecorationsChangedNotification, NULL, NULL, true);
     return YES;
 }
+
+BOOL ICClearDecorationSelectionsMatchingAsset(NSString *assetID, NSError **error) {
+    if (error) *error = nil;
+    if (!ICDecorationsCanAccessSource())
+        return ICDecorationFailure(error, 1, @"仅允许 mobile 身份的系统设置与 SpringBoard 修改独立选择。");
+
+    NSUUID *parsed = [assetID isKindOfClass:NSString.class] && assetID.length == 36
+        ? [[NSUUID alloc] initWithUUIDString:assetID] : nil;
+    NSString *canonical = parsed.UUIDString;
+    if (!canonical)
+        return ICDecorationFailure(error, 2, @"素材 UUID 无效；未更改独立选择。");
+
+    pthread_mutex_lock(&ICDecorationsMutex);
+    NSDictionary *current = ICReadDecorationsLocked();
+    if (!current) {
+        pthread_mutex_unlock(&ICDecorationsMutex);
+        return ICDecorationFailure(error, 3, @"无法读取独立选择；已取消素材删除。");
+    }
+
+    NSMutableDictionary *changes = [NSMutableDictionary dictionary];
+    NSMutableDictionary *restore = [NSMutableDictionary dictionary];
+    for (NSString *key in @[@"recordingSelectedID", @"albumSelectedID"]) {
+        NSString *selected = current[key];
+        if (selected.length && [selected caseInsensitiveCompare:canonical] == NSOrderedSame) {
+            changes[key] = @"";
+            restore[key] = selected;
+        }
+    }
+    if (!changes.count) {
+        pthread_mutex_unlock(&ICDecorationsMutex);
+        return YES;
+    }
+
+    CFPreferencesSetMultiple((__bridge CFDictionaryRef)changes, NULL,
+        ICDecorationApplicationID(), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    BOOL saved = ICDecorationSynchronize();
+    BOOL restored = YES;
+    if (!saved) {
+        CFPreferencesSetMultiple((__bridge CFDictionaryRef)restore, NULL,
+            ICDecorationApplicationID(), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        restored = ICDecorationSynchronize();
+    }
+    pthread_mutex_unlock(&ICDecorationsMutex);
+
+    if (!saved)
+        return ICDecorationFailure(error, 4, restored
+            ? @"独立选择同步失败，已尝试恢复原选择并取消删除。"
+            : @"独立选择同步和恢复均失败；删除已取消，请重新读取选择。");
+
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+        (__bridge CFStringRef)ICDecorationsChangedNotification, NULL, NULL, true);
+    return YES;
+}

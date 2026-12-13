@@ -122,11 +122,14 @@ static NSMutableArray *ICRObservers;
 @property(nonatomic, readonly, copy) NSDictionary *settings;
 @property(nonatomic, readonly, strong) ICDecorationFrames *frames;
 @property(nonatomic, readonly, copy) NSData *material;
-- (instancetype)initWithSettings:(NSDictionary *)settings frames:(ICDecorationFrames *)frames material:(NSData *)material;
+@property(nonatomic, readonly, strong) ICDecorationAsset *asset;
+- (instancetype)initWithSettings:(NSDictionary *)settings asset:(ICDecorationAsset *)asset;
 @end
 @implementation ICRSnapshot
-- (instancetype)initWithSettings:(NSDictionary *)settings frames:(ICDecorationFrames *)frames material:(NSData *)material {
-    if ((self = [super init])) { _settings = [settings copy]; _frames = frames; _material = [material copy]; }
+- (instancetype)initWithSettings:(NSDictionary *)settings asset:(ICDecorationAsset *)asset {
+    if ((self = [super init])) {
+        _settings = [settings copy]; _asset = asset; _frames = asset.frames; _material = asset.material;
+    }
     return self;
 }
 @end
@@ -457,8 +460,11 @@ static UIView *ICRUniquePortal(UIView *host) {
         if (!self.transparent) {
             self.mutating = NO; self.busy = NO; [self restore]; return;
         }
-        self.ownsImage = YES; self.writingImage = YES;
-        ((UIImageView *)host).image = self.transparent; self.writingImage = NO;
+        self.ownsImage = YES;
+        if (((UIImageView *)host).image != self.transparent) {
+            self.writingImage = YES;
+            ((UIImageView *)host).image = self.transparent; self.writingImage = NO;
+        }
     }
     if (!overlay.active) overlay.active = YES;
     self.mutating = NO; self.busy = NO;
@@ -568,33 +574,52 @@ static void ICRVisit(BOOL restore) {
         if (restore) [state restore]; else [state reconcile];
     }
 }
+static ICDecorationAsset *ICRCachedAsset; // serial ICRQueue, exactly one asset
 static void ICRStartReload(void);
 static void ICRReload(void) {
-    // Every notification invalidates pending material BEFORE scheduling I/O.
-    ++ICRGeneration; ICRCurrent = nil; ICRVisit(YES);
+    // Invalidate pending results, not a still-valid presentation. The BG
+    // preflight below revokes actual disable/selection/byte changes BEFORE
+    // decoding. Numeric-only events retain the same frames and native lease.
+    ++ICRGeneration;
     if (ICRReloadQueued) return;
     ICRReloadQueued = YES;
-    dispatch_async(dispatch_get_main_queue(), ^{ ICRStartReload(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC),
+        dispatch_get_main_queue(), ^{ ICRStartReload(); });
 }
 static void ICRStartReload(void) {
     if (ICRLoading || !ICRReloadQueued) return;
     ICRReloadQueued = NO; ICRLoading = YES;
     NSUInteger generation = ICRGeneration;
+    ICRSnapshot *previous = ICRCurrent;
     dispatch_async(ICRQueue, ^{
         @autoreleasepool {
             NSDictionary *settings = ICRIsActor() ? ICReadDecorations() : nil;
-            ICDecorationFrames *frames = nil; NSData *data = nil;
+            NSData *data = nil;
             NSString *uuid = settings[@"recordingSelectedID"];
-            if ([settings[@"enabled"] boolValue] && [settings[@"recordingEnabled"] boolValue] && uuid.length) {
-                data = ICDecorationReadMaterial(uuid);
-                if (data.length && data.length <= 30u * 1024u * 1024u) frames = ICDecorationDecode(data);
-            }
-            ICRSnapshot *snapshot = ICRFramesValid(frames) ?
-                [[ICRSnapshot alloc] initWithSettings:settings frames:frames material:data] : nil;
+            BOOL enabled = [settings[@"enabled"] boolValue] && [settings[@"recordingEnabled"] boolValue];
+            BOOL sameSelection = enabled && [uuid isEqualToString:previous.asset.identifier];
+            if (!sameSelection) dispatch_async(dispatch_get_main_queue(), ^{
+                if (ICRAcceptGeneration(generation, ICRGeneration)) { ICRCurrent = nil; ICRVisit(YES); }
+            });
+            if (enabled && uuid.length) data = ICDecorationReadMaterial(uuid);
+            BOOL same = sameSelection && [data isEqualToData:previous.material];
+            if (!same) dispatch_async(dispatch_get_main_queue(), ^{
+                if (ICRAcceptGeneration(generation, ICRGeneration)) {
+                    ICRCurrent = nil; ICRVisit(YES);
+                }
+            });
+            ICDecorationAsset *asset = data ? ICDecorationPrepareAsset(uuid, data, ICRCachedAsset) : nil;
+            if (asset) ICRCachedAsset = asset; // disable/missing input does not flush the one-entry decode cache
+            // Source may change while decoding. Do not install a now-disabled
+            // or superseded snapshot even before its notification is delivered.
+            NSDictionary *finalSettings = ICRIsActor() ? ICReadDecorations() : nil;
+            ICRSnapshot *snapshot = [settings isEqual:finalSettings] && ICRFramesValid(asset.frames) ?
+                [[ICRSnapshot alloc] initWithSettings:settings asset:asset] : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 ICRLoading = NO;
                 if (ICRAcceptGeneration(generation, ICRGeneration)) {
                     ICRCurrent = snapshot; ICRVisit(NO);
+                    if (![settings isEqual:finalSettings]) ICRReload();
                 }
                 if (ICRReloadQueued) ICRStartReload();
             });

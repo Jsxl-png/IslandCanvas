@@ -24,6 +24,21 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSData * _Nullable ICDecorationReadMaterial(NSString *uuid);
 FOUNDATION_EXPORT ICDecorationFrames * _Nullable ICDecorationDecode(NSData *data);
 
+// Immutable asset identity is canonical selection UUID AND exact encoded bytes,
+// never filename, mtime or UUID alone. One previous asset bounds each caller's
+// decode cache (including failed decodes). Preparation is background-only.
+@interface ICDecorationAsset : NSObject
+@property(nonatomic, copy, readonly) NSString *identifier;
+@property(nonatomic, copy, readonly) NSData *material;
+@property(nonatomic, strong, readonly, nullable) ICDecorationFrames *frames;
+- (instancetype)init NS_UNAVAILABLE;
++ (instancetype)new NS_UNAVAILABLE;
+@end
+FOUNDATION_EXPORT ICDecorationAsset * _Nullable ICDecorationPrepareAsset(
+    NSString *identifier, NSData *material, ICDecorationAsset * _Nullable previous);
+// Normalized turns after signed-rate elapsed time; shared by both runtimes.
+FOUNDATION_EXPORT double ICDecorationAdvancePhase(double phase, double rate, double elapsed);
+
 // All UIKit access, including ALL setters, MUST be on the main thread. Debug
 // builds assert; release builds ignore off-main setter calls. No dispatch_sync.
 // Defaults: direction=0, rotationsPerSecond=1, heartbeat=NO,

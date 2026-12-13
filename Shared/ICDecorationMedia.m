@@ -104,7 +104,47 @@ static void *ICDMReadFD(int fd, size_t *length) {
     *length = size;
     return bytes;
 }
+static int ICDMAssetReuse(int sameIdentifier, int sameBytes) {
+    return sameIdentifier && sameBytes;
+}
+static int ICDMAnimationChange(double appliedRate, double requestedRate, int hasAnimation) {
+    return appliedRate != requestedRate || (!!hasAnimation != (requestedRate != 0));
+}
+static double ICDMPhase(double phase, double rate, double elapsed) {
+    if (!isfinite(phase) || !isfinite(rate) || !isfinite(elapsed)) return 0;
+    double turns = fmod(phase + rate * elapsed, 1.0);
+    return turns < 0 ? turns + 1.0 : turns;
+}
 // END PORTABLE DECORATION MEDIA HELPERS
+
+double ICDecorationAdvancePhase(double phase, double rate, double elapsed) {
+    return ICDMPhase(phase, rate, elapsed);
+}
+
+@interface ICDecorationAsset ()
+- (instancetype)initWithIdentifier:(NSString *)identifier material:(NSData *)material;
+@end
+@implementation ICDecorationAsset
+- (instancetype)initWithIdentifier:(NSString *)identifier material:(NSData *)material {
+    if ((self = [super init])) {
+        _identifier = [identifier copy]; _material = [material copy];
+        _frames = _material.length ? ICDecorationDecode(_material) : nil;
+    }
+    return self;
+}
++ (BOOL)accessInstanceVariablesDirectly { return NO; }
+@end
+ICDecorationAsset *ICDecorationPrepareAsset(NSString *identifier, NSData *material,
+                                           ICDecorationAsset *previous) {
+    if (NSThread.isMainThread || ![identifier isKindOfClass:NSString.class] ||
+        ![material isKindOfClass:NSData.class] || material.length > IC_DM_BYTES) return nil;
+    NSString *canonical = identifier.length ? [[NSUUID alloc] initWithUUIDString:identifier].UUIDString.lowercaseString : @"";
+    if (!canonical || ![canonical isEqualToString:identifier.lowercaseString]) return nil;
+    NSData *snapshot = [material copy];
+    if (ICDMAssetReuse([canonical isEqualToString:previous.identifier],
+                      [snapshot isEqualToData:previous.material])) return previous;
+    return [[ICDecorationAsset alloc] initWithIdentifier:canonical material:snapshot];
+}
 
 @interface ICDecorationFrames ()
 - (instancetype)initWithImages:(NSArray<UIImage *> *)images
@@ -272,6 +312,9 @@ static BOOL ICDMMain(void) {
 }
 @interface ICDecorationImageView ()
 @property(nonatomic) BOOL applicationActive;
+@property(nonatomic, strong) ICDecorationFrames *animatedFrames;
+@property(nonatomic) double rotationPhase, rotationRate, rotationTime;
+@property(nonatomic) double opacityPhase, opacityRate, opacityTime;
 @end
 @implementation ICDecorationImageView
 - (void)configureDecorationView {
@@ -301,9 +344,13 @@ static BOOL ICDMMain(void) {
     [CATransaction commit];
 }
 - (void)updateContents {
+    BOOL running = [self canAnimate] && self.frames.images.count > 1;
+    if (self.animatedFrames == self.frames &&
+        (!![self.layer animationForKey:ICDMContentsKey] == running)) return;
     [self.layer removeAnimationForKey:ICDMContentsKey];
+    self.animatedFrames = self.frames;
     [self firstFrame];
-    if (![self canAnimate] || self.frames.images.count < 2) return;
+    if (!running) return;
     NSMutableArray *values = [NSMutableArray arrayWithCapacity:self.frames.images.count + 1];
     for (UIImage *image in self.frames.images) [values addObject:(__bridge id)image.CGImage];
     [values addObject:values.lastObject];
@@ -314,20 +361,36 @@ static BOOL ICDMMain(void) {
     [self.layer addAnimation:animation forKey:ICDMContentsKey];
 }
 - (void)updateRotation {
+    double rate = [self canAnimate] ? self.direction * self.rotationsPerSecond : 0;
+    CAAnimation *existing = [self.layer animationForKey:ICDMRotationKey];
+    if (!ICDMAnimationChange(self.rotationRate, rate, existing != nil)) return;
+    double now = [self.layer convertTime:CACurrentMediaTime() fromLayer:nil];
+    self.rotationPhase = ICDMPhase(self.rotationPhase, self.rotationRate, now - self.rotationTime);
+    self.rotationTime = now; self.rotationRate = rate;
     [self.layer removeAnimationForKey:ICDMRotationKey];
-    if (![self canAnimate] || !self.direction) return;
+    if (!rate) return;
     CABasicAnimation *animation = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-    animation.fromValue = @0; animation.toValue = @(self.direction * 2.0 * M_PI);
-    animation.duration = 1.0 / self.rotationsPerSecond; animation.repeatCount = HUGE_VALF;
+    animation.fromValue = @(self.rotationPhase * 2 * M_PI);
+    animation.toValue = @((self.rotationPhase + (rate > 0 ? 1 : -1)) * 2 * M_PI);
+    animation.beginTime = now;
+    animation.duration = 1.0 / fabs(rate); animation.repeatCount = HUGE_VALF;
+    animation.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
     [self.layer addAnimation:animation forKey:ICDMRotationKey];
 }
 - (void)updateOpacity {
+    double rate = [self canAnimate] && self.heartbeat ? self.heartbeatSpeed : 0;
+    CAAnimation *existing = [self.layer animationForKey:ICDMOpacityKey];
+    if (!ICDMAnimationChange(self.opacityRate, rate, existing != nil)) return;
+    double now = [self.layer convertTime:CACurrentMediaTime() fromLayer:nil];
+    self.opacityPhase = ICDMPhase(self.opacityPhase, self.opacityRate, now - self.opacityTime);
+    self.opacityTime = now; self.opacityRate = rate;
     [self.layer removeAnimationForKey:ICDMOpacityKey];
-    if (![self canAnimate] || !self.heartbeat) return;
+    if (!rate) return;
     CAKeyframeAnimation *animation = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
     animation.values = @[@1, @0.18, @1, @0.35, @1];
     animation.keyTimes = @[@0, @0.18, @0.36, @0.68, @1];
     animation.duration = 1.0 / self.heartbeatSpeed; animation.repeatCount = HUGE_VALF;
+    animation.beginTime = now; animation.timeOffset = self.opacityPhase * animation.duration;
     animation.calculationMode = kCAAnimationLinear;
     [self.layer addAnimation:animation forKey:ICDMOpacityKey];
 }

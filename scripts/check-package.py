@@ -102,7 +102,7 @@ def check(scheme, deb):
         subprocess.run(['dpkg-deb', '-x', str(deb), str(root)], check=True)
         arch = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Architecture'], text=True).strip()
         version = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip()
-        require(version == '0.1.0~beta14', ('Wrong Debian version', version))
+        require(version == '0.1.0~beta15', ('Wrong Debian version', version))
         require(arch == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), arch)
         source_root = pathlib.Path(__file__).resolve().parents[1]
         control_root = root / '_control'
@@ -130,14 +130,14 @@ def check(scheme, deb):
         require('expandedEnabled' in keys and 'expandedMode' not in keys and all(k.startswith('expanded') for k in keys), 'Expanded keys not isolated')
         entry_filter = plistlib.loads((library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist').read_bytes())
         require(set(entry_filter['Filter']['Bundles']) == {'com.apple.springboard', 'com.apple.MediaRemoteUI'}, 'Incorrect process filter')
-        require(info['CFBundleShortVersionString'] == '0.1.0-beta.14', 'Wrong Preferences display version')
-        require(info['CFBundleVersion'] == '14', 'Wrong Preferences build')
+        require(info['CFBundleShortVersionString'] == '0.1.0-beta.15', 'Wrong Preferences display version')
+        require(info['CFBundleVersion'] == '15', 'Wrong Preferences build')
         for marker in (b'ICExpandedState', b'ICExpandedMediaView', b'MRUActivityNowPlayingView', b'bridge-request.plist'):
             for binary in macho_slices(dylib.read_bytes()):
                 require(marker in binary, ('Expanded integration missing in slice', marker))
         require(b'ICExpandedListController' in prefs.read_bytes(), 'Expanded preferences class missing')
         # Independent decorations must survive staging in both package schemes.
-        for name in ('Decorations.plist', 'RecordingStyle.plist', 'AlbumStyle.plist'):
+        for name in ('Decorations.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'Compact.plist'):
             check_plist_resource(bundle / name, source_root / 'prefs/Resources' / name)
         for binary in macho_slices(dylib.read_bytes()):
             for marker in (b'ICRState', b'ICADState', b'ICDecorationImageView',
@@ -146,7 +146,7 @@ def check(scheme, deb):
                 require(marker in binary, ('Decoration integration missing in runtime slice', marker))
         for binary in macho_slices(prefs.read_bytes()):
             for marker in (b'ICDecorationsListController', b'ICRecordingStyleListController',
-                           b'ICAlbumStyleListController', b'ICDecorationMaterialController',
+                           b'ICAlbumStyleListController', b'ICCompactListController', b'ICDecorationMaterialController',
                            b'ICDecorationImageView'):
                 require(marker in binary, ('Decoration integration missing in Preferences slice', marker))
         loader = plistlib.loads((library / 'PreferenceLoader/Preferences/IslandCanvas.plist').read_bytes())

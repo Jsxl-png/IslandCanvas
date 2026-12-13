@@ -945,6 +945,9 @@ BOOL ICRenameAsset(NSString *assetID, NSString *name, NSError **error) {
     return ok;
 }
 BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
+    return ICDeleteAssetWithCleanup(assetID, nil, error);
+}
+BOOL ICDeleteAssetWithCleanup(NSString *assetID, BOOL (^cleanup)(NSError **error), NSError **error) {
     NSString *uuid = ICUUID(assetID);
     if (!uuid) return ICFail(error, 26, @"Invalid media identifier.");
     BOOL ok = ICWithStore(^BOOL(int root, NSError **inner) {
@@ -954,6 +957,7 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
         if (!ICMetadataAt(library, uuid)) { close(library); return ICFail(inner, 27, @"The media item no longer exists."); }
         if (!ICRenameExclusive(library, uuid, trash, inner)) { close(library); return NO; }
         NSMutableDictionary *settings = [ICSettingsLocked(root) mutableCopy];
+        NSDictionary *originalSettings = [settings copy];
         BOOL selected = [settings[@"selectedID"] isEqualToString:uuid];
         BOOL expandedSelected = [settings[@"expandedSelectedID"] isEqualToString:uuid];
         if (selected || expandedSelected) {
@@ -963,6 +967,17 @@ BOOL ICDeleteAsset(NSString *assetID, NSError **error) {
                 (void)renameat(library, trash.fileSystemRepresentation, library, uuid.fileSystemRepresentation);
                 close(library); return NO;
             }
+        }
+        if (cleanup && !cleanup(inner)) {
+            // No library API may be called by cleanup: the store lock is held.
+            BOOL settingsRestored = !(selected || expandedSelected) ||
+                ICAtomicPlist(root, @"settings.plist", originalSettings, NULL);
+            BOOL assetRestored = renameat(library, trash.fileSystemRepresentation,
+                library, uuid.fileSystemRepresentation) == 0;
+            if (!settingsRestored || !assetRestored)
+                ICFail(inner, 29, @"删除未完成且回滚失败，请重新读取素材库与所有选择后重试。");
+            else if (inner && !*inner) ICFail(inner, 29, @"关联独立选择无法保存，已取消删除。");
+            close(library); return NO;
         }
         /* Logical deletion is already committed. A cleanup failure must not
          * resurrect the item or make the caller repeat a successful delete. */

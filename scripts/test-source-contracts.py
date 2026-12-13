@@ -8,7 +8,8 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PREFS = (ROOT / 'prefs/ICRootListController.m').read_text()
 TWEAK = (ROOT / 'src/Tweak.m').read_text()
-PLIST = plistlib.loads((ROOT / 'prefs/Resources/Root.plist').read_bytes())
+PLIST = plistlib.loads((ROOT / 'prefs/Resources/Compact.plist').read_bytes())
+HOME = plistlib.loads((ROOT / 'prefs/Resources/Root.plist').read_bytes())
 
 
 class SourceContracts(unittest.TestCase):

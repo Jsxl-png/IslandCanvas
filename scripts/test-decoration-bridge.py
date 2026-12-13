@@ -23,7 +23,10 @@ class BridgeContracts(unittest.TestCase):
         cls.temp=tempfile.TemporaryDirectory(prefix='ic-decoration-bridge-')
         cls.addClassCleanup(cls.temp.cleanup)
         p=Path(cls.temp.name); src=p/'lease.c'
-        src.write_text('#include <math.h>\nstatic int '+block(SOURCE,'ICDBFresh')+'\nint check(double t,double n,double l){return ICDBFresh(t,n,l);}\n')
+        src.write_text('#include <math.h>\nstatic int '+block(SOURCE,'ICDBFresh')+
+                       '\nstatic int '+block(SOURCE,'ICDBPayloadAck')+
+                       '\nint check(double t,double n,double l){return ICDBFresh(t,n,l);}\n'
+                       'int payload(int p,int b,int r){return ICDBPayloadAck(p,b,r);}\n')
         compiler=shutil.which('clang') or shutil.which('cc')
         if not compiler:raise RuntimeError('native C compiler required')
         cls.libraries=[]
@@ -31,7 +34,16 @@ class BridgeContracts(unittest.TestCase):
             so=p/(optimization+'.so')
             subprocess.run([compiler,optimization,'-std=c11','-Wall','-Wextra','-Werror','-shared','-fPIC',str(src),'-o',str(so)],check=True)
             lib=ctypes.CDLL(str(so));lib.check.argtypes=[ctypes.c_double]*3;lib.check.restype=ctypes.c_int
+            lib.payload.argtypes=[ctypes.c_int]*3;lib.payload.restype=ctypes.c_int
             cls.libraries.append(lib)
+    def test_production_payload_ack_all_cases(self):
+        for lib in self.libraries:
+            for previous in (0,1):
+                for same_bytes in (0,1):
+                    for same_request in (0,1):
+                        self.assertEqual(lib.payload(previous,same_bytes,same_request),
+                                         not previous or same_bytes or not same_request)
+            self.assertEqual(lib.payload(1,0,1),0)
     def test_production_lease_boundaries(self):
         for lib in self.libraries:
             for stamp,now,expected in [(100,100,1),(100,106,1),(100,106.00001,0),(100,99,0),(0,0,0),(-1,1,0)]:
@@ -67,7 +79,7 @@ class BridgeContracts(unittest.TestCase):
         self.assertEqual(integer(constant(shared, 'IC_DM_BYTES')), limit)
         self.assertIn('st->st_size <= IC_DM_BYTES', shared)
         self.assertIn('data.length > IC_DM_BYTES', shared)
-        publish, read = block(SOURCE, 'ICDBPublish'), block(SOURCE, 'ICDecorationReadEnvelope')
+        publish, read = block(SOURCE, 'ICDBPublish'), block(SOURCE, 'ICDecorationReadEnvelopeStatus')
         self.assertIn('material.length > ICDBMaxMediaBytes', publish)
         self.assertIn('material.length <= ICDBMaxMediaBytes', read)
         self.assertLess(publish.index('material.length > ICDBMaxMediaBytes'),
@@ -125,11 +137,46 @@ class BridgeContracts(unittest.TestCase):
             self.assertIn(token,reader)
         for token in ('fchmod','O_CREAT','dataWithContentsOfFile','writeToFile'):self.assertNotIn(token,reader)
     def test_reader_requires_exact_request_lease_root_reopen(self):
-        read=block(SOURCE,'ICDecorationReadEnvelope')
-        for token in ('NSThread.isMainThread','ICDBIsOwnProcess()','ICDBUUID(requestID)','ICDBLock(root, NO)','raw.count == 5','[config isEqual:raw[@"configuration"]]','[raw[@"requestID"] isEqual:requestID]','timeIntervalSince1970, 6)','ICDBOwnRoot(NO)','a.st_dev == b.st_dev','a.st_ino == b.st_ino'):
+        wrapper=block(SOURCE,'ICDecorationReadEnvelope')
+        self.assertRegex(wrapper, r'\{\s*return ICDecorationReadEnvelopeStatus\(requestID, NULL\);\s*\}')
+        read=block(SOURCE,'ICDecorationReadEnvelopeStatus')
+        for token in ('NSThread.isMainThread','ICDBIsOwnProcess()','ICDBUUID(requestID)','ICDBLock(root, NO)','raw.count == 5','[config isEqual:raw[@"configuration"]]','[raw[@"requestID"] isEqual:requestID]','timeIntervalSince1970, 6)','ICDBOwnRoot(NO)','a.st_dev == b.st_dev','a.st_ino == b.st_ino',
+                      'ICDBUUID(raw[@"requestID"])', '[request[@"requestID"] isEqual:requestID]',
+                      '[request[@"schema"] isEqual:@1]', 'BOOL acknowledged = valid &&',
+                      'return acknowledged ? raw : nil;'):
             self.assertIn(token,read)
         self.assertLess(read.index('ICDBOwnRoot(NO)',read.index('NSDictionary *request')),read.index('ICDBUnlock'))
+        self.assertLess(read.index('a.st_ino == b.st_ino'), read.index('BOOL acknowledged ='))
+        self.assertLess(read.index('BOOL acknowledged ='), read.index('return acknowledged ? raw : nil;'))
         self.assertNotIn('bootstrap',read)
+
+    def test_wait_status_requires_fully_valid_different_ack_but_returns_no_payload(self):
+        read=block(SOURCE,'ICDecorationReadEnvelopeStatus')
+        self.assertIn('if (awaitingAcknowledgement) *awaitingAcknowledgement = NO;', read)
+        self.assertIn('*awaitingAcknowledgement = valid && !acknowledged &&', read)
+        # Checking a second six-second lease after unlock prevents an expired
+        # envelope from becoming a waiting grace period. Bad root/owner/lock
+        # errors must remain hard failure, not pending acknowledgement.
+        status=read.split('*awaitingAcknowledgement = valid && !acknowledged &&',1)[1]
+        self.assertIn('ICDBFresh([raw[@"publishedAt"] doubleValue], NSDate.date.timeIntervalSince1970, 6)', status)
+        self.assertIn('return acknowledged ? raw : nil;', status)
+        self.assertNotIn('return raw;', read)
+
+    def test_publisher_changed_payload_requires_new_request_and_preserves_generation_lock(self):
+        publish=block(SOURCE,'ICDBPublish')
+        for token in ('[previous[@"configuration"] isEqual:config]', '[previous[@"material"] isEqual:material]',
+                      'ICDBPayloadAck(previous != nil, samePayload,', '[previous[@"requestID"] isEqual:requestID]',
+                      'needsRequest = requestID && !payloadAck', 'if (requestID && payloadAck &&',
+                      'if (generation == ICDBGeneration)', 'ICDecorationBridgeNeedsRequestNotification'):
+            self.assertIn(token,publish)
+        write=publish.index('ICDBAtomicPlist(root, "envelope.plist"')
+        self.assertLess(publish.index('if (requestID && payloadAck &&'), write)
+        self.assertLess(publish.index('pthread_mutex_lock(&ICDBGenerationMutex)'), write)
+        self.assertLess(write, publish.index('pthread_mutex_unlock(&ICDBGenerationMutex)'))
+        self.assertLess(publish.index('ICDBUnlock(lock); close(root);', write),
+                        publish.index('notify_post(ICDecorationBridgeNeedsRequestNotification'))
+        helper=block(SOURCE,'ICDBPayloadAck')
+        self.assertIn('!hasPrevious || samePayload || !sameRequest', helper)
     def test_source_io_precedes_target_lock_and_generation_checked(self):
         publish=block(SOURCE,'ICDBPublish')
         self.assertLess(publish.index('ICDecorationReadMaterial'),publish.index('ICDBLock('))
@@ -139,7 +186,7 @@ class BridgeContracts(unittest.TestCase):
         self.assertIn('if (requestID &&',publish)
         self.assertNotIn('ICDecorationDecode',publish)
     def test_no_notify_grants_display(self):
-        read=block(SOURCE,'ICDecorationReadEnvelope')
+        read=block(SOURCE,'ICDecorationReadEnvelopeStatus')
         self.assertNotIn('notify_',read)
         self.assertNotIn('ICReadDecorations(',read)
         actor=block(SOURCE,'ICDBIsOwnProcess')
@@ -167,6 +214,29 @@ class BridgeContracts(unittest.TestCase):
             self.assertIn(resource,checker)
         self.assertIn('Decoration integration missing in runtime slice',checker)
         self.assertIn('Decoration integration missing in Preferences slice',checker)
+
+    def test_source_guard_mutations_are_rejected(self):
+        # In-memory fixtures only: changing a safety gate must fail its source
+        # contract even though most unrelated tokens still remain present.
+        from unittest.mock import patch
+        mutations=(
+            ('test_reader_requires_exact_request_lease_root_reopen',
+             'a.st_dev == b.st_dev && a.st_ino == b.st_ino', 'a.st_dev == b.st_dev'),
+            ('test_wait_status_requires_fully_valid_different_ack_but_returns_no_payload',
+             '*awaitingAcknowledgement = valid && !acknowledged &&',
+             '*awaitingAcknowledgement = !acknowledged &&'),
+            ('test_reader_requires_exact_request_lease_root_reopen',
+             'return acknowledged ? raw : nil;', 'return valid ? raw : nil;'),
+            ('test_publisher_changed_payload_requires_new_request_and_preserves_generation_lock',
+             'if (requestID && payloadAck &&', 'if (requestID &&'),
+            ('test_publisher_changed_payload_requires_new_request_and_preserves_generation_lock',
+             'if (generation == ICDBGeneration)', 'if (YES)'),
+        )
+        for test,old,new in mutations:
+            with self.subTest(contract=test):
+                self.assertIn(old,SOURCE)
+                with patch.dict(globals(),SOURCE=SOURCE.replace(old,new,1)):
+                    with self.assertRaises(AssertionError):getattr(self,test)()
 
     def test_build_and_preferences_connected(self):
         make=(ROOT/'Makefile').read_text();prefs=(ROOT/'prefs/Makefile').read_text()

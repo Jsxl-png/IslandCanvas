@@ -8,3 +8,7 @@
 - (void)showRuntimeStatus;
 - (void)openLibrary;
 @end
+
+/// Compact/缩小态 pane reuses the existing compact keys, never expanded keys.
+@interface ICCompactListController : ICRootListController
+@end

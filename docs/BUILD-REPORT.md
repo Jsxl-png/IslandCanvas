@@ -1,3 +1,21 @@
+## Beta 15 当前候选 — plain 空 CALayer 中间容器保守修复
+
+版本 `0.1.0-beta.15`，Debian `0.1.0~beta15`，build `15`，分支 `beta15-empty-waveform-containers`，候选 tag `v0.1.0-beta.15`。未设备验收，不保证视觉修好；不是六播放器认证。
+
+用户新 JSON 把 `expanded-waveform-subtree-unverified` 进一步定位为 `layer-nonpositive`、`flags=29`、`depth=1`。新截图确已展开而仍显示原生波形；弹窗可能是旧采样，不能据此声称用户未展开或未安装。flags 不足以证明真实图层满足空容器 predicate，也不是放宽资格的凭证。
+
+已确认允许开发保守修复：仅对可证无自身绘制、无变换/动画/副作用的 plain 空 CALayer 中间容器，继续完整遍历子层；此语句仅指公开属性快照契约，不是对全部无键动画、内部渲染或未来状态的保证。不是整个 skip，不放过任何后代验证。实际展开快照 schema 为 6，新增 14-bit 成对 checked/passed container masks（passed 必须是 checked 子集），原 subtreeFlags 上限 2047 不变。UIControl／protected views、预算、深度、几何、当前请求 ack、六秒 lease、根及素材校验全部保留；诊断仍不能授权显示。
+
+用户追加范围包括录屏点／专辑素材库加载与导入、重命名／确认删除／取消当前素材、偏好写入合并及同素材动画连续性。原紧凑参数整组移入“缩小态独立设置”，开关为“启用缩小态替换”，旧 key／数值／素材保持，录屏与专辑布局键不重解释为背景缩放。代码路径优化不等于设备无卡顿或无闪现。
+
+当前 beta15 未提交工作树：全部 32 个 `scripts/test-*.py` 在普通 Python 与 `python3 -O` 下各 **686 项通过**，无跳过；实际分批执行，汇总输入 SHA-256 见外部候选证据。测试含独立模型、源码契约及实际便携 C helper／文件读取执行，不等于 UIKit、ImageIO、Foundation、Photos provider、CFPreferences、Darwin sandbox 或 notify IPC 动态验收。14 个生产源文件 × arm64／arm64e，以 iPhoneOS16.5 SDK、iOS 16.0 deployment、ARC／blocks、`-Wall -Wextra -Werror` 严格对象编译 **28/28** 通过，输入及对象 hash 已复核稳定。只证明对象编译，不是全量链接、签名、DEB 包或真机视觉证明。
+
+本节记录候选冻结前状态：当时未提交、未推送、未触发云端构建或发布；main 不变。不预填后续提交、云端构建或发布成功；实际同 SHA CI、Rootless／RootHide 包及下载复验以外部交付报告为准。真机安装、注入、素材 provider 实测、卡顿／闪现和六播放器均待设备验收。所有静态门槛不替代真实设备结果。
+
+范围与逐项验收见 [BETA15-EMPTY-CONTAINERS.md](BETA15-EMPTY-CONTAINERS.md)、[BETA15-MATERIAL-LIBRARY.md](BETA15-MATERIAL-LIBRARY.md) 及 [DEVICE-TESTS.md](DEVICE-TESTS.md)。以下 beta14 及更早章节逐字保留为当时历史记录，不作 beta15 结果背书。
+
+---
+
 ## Beta 14 当前候选 — 波形子树拒绝分支定位
 
 版本 `0.1.0-beta.14`，分支 `beta14-waveform-subtree-diagnostics`；未设备验收，不保证视觉修好。新提供的样本摘要为 own-cache ready/pin=1、桥 acknowledged、enabled/asset/playback=1、几何与能力提示=1，仍拒绝 `expanded-waveform-subtree-unverified`。当前实现已把该聚合拒绝细分，并用封闭结果名及有界 scalar 上下文沿已有异步快照传递；细节以本节冻结验证的生产源码为准，诊断不构成视觉恢复声明，也不能证明设备命中了特定拒绝分支。

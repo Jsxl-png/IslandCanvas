@@ -21,6 +21,7 @@
 #import "../Shared/ICExpandedDiagnostics.h"
 #import "../Shared/ICWaveformDiagnostics.h"
 #import "ICExpandedCapabilities.h"
+#import "ICEmptyContainer.h"
 
 static Class ICXRootClass, ICXWaveClass, ICXControllerClass;
 static IMP ICXOriginalRootLayout, ICXOriginalRootMove, ICXOriginalWaveLayout;
@@ -349,7 +350,7 @@ static BOOL ICXOnlyWaveformSubtree(UIView *wave, ICWaveformSample *sample) {
         NSArray *entry = layers.lastObject; [layers removeLastObject];
         CALayer *layer = entry[0]; NSUInteger depth = [entry[1] unsignedIntegerValue];
         sample->layers = (uint8_t)count; sample->depth = (uint8_t)MIN(depth,(NSUInteger)8);
-        sample->flags = 0;
+        sample->flags = 0; sample->containerChecked = 0; sample->containerPassed = 0;
         if (layer != wave.layer && (layer.hidden || layer.opacity <= .02)) continue;
         NSArray *children = layer.sublayers.copy ?: @[];
         CGRect local = [layer convertRect:layer.bounds toLayer:wave.layer];
@@ -358,8 +359,8 @@ static BOOL ICXOnlyWaveformSubtree(UIView *wave, ICWaveformSample *sample) {
         BOOL positive = local.size.width > 0 && local.size.height > 0;
         sample->flags = (finite ? ICWLocalFinite : 0) | (positive ? ICWLocalPositive : 0) |
             (children.count ? ICWChildren : 0);
-        /* Preserve the original empty-LEAF exception and getter short circuit.
-         * In particular, an empty intermediate layer is NOT newly permitted. */
+        /* Inherited empty-LEAF exception: unchanged getter short circuit.
+         * Empty intermediate containers require the separate strict policy. */
         if (!ICXFinite(local)) {
             BOOL empty = CGRectIsEmpty(layer.bounds);
             sample->flags |= ICWBoundsRead | (empty ? ICWBoundsEmpty : 0);
@@ -369,11 +370,17 @@ static BOOL ICXOnlyWaveformSubtree(UIView *wave, ICWaveformSample *sample) {
                 if (!contents) continue;
             }
         }
-        if (!ICXFinite(local)) {
+        BOOL emptyContainer = NO;
+        if (finite && !positive && layer != wave.layer && children.count) {
+            ICEMasks masks = {0};
+            emptyContainer = ICEEmptyContainer(layer,local,children,&masks);
+            sample->containerChecked = masks.checked; sample->containerPassed = masks.passed;
+        }
+        if (!ICXFinite(local) && !emptyContainer) {
             sample->result = finite ? ICWLayerNonpositive : ICWLayerNonfinite; return NO;
         }
         CGRect allowed = CGRectInset(wave.bounds,-.5,-.5);
-        if (!CGRectContainsRect(allowed,local)) {
+        if (!emptyContainer && !CGRectContainsRect(allowed,local)) {
             if (CGRectGetMinX(local) < CGRectGetMinX(allowed)) sample->flags |= ICWOutsideMinX;
             if (CGRectGetMaxX(local) > CGRectGetMaxX(allowed)) sample->flags |= ICWOutsideMaxX;
             if (CGRectGetMinY(local) < CGRectGetMinY(allowed)) sample->flags |= ICWOutsideMinY;
@@ -573,10 +580,12 @@ static void ICXWriteStatus(void) {
     if (!subtreeName) subtreeName = "not-sampled";
     NSString *subtreeResult = [NSString stringWithUTF8String:subtreeName];
     NSDictionary *status = @{
-        @"version":@IC_BUILD_VERSION, @"diagnosticSchema":@5, @"reason":ICXReason ?: @"unknown",
+        @"version":@IC_BUILD_VERSION, @"diagnosticSchema":@6, @"reason":ICXReason ?: @"unknown",
         @"subtreeResult":subtreeResult, @"subtreeSampleTimestamp":@(ICXSubtreeSampleTimestamp),
         @"subtreeViews":@(ICXSubtreeSample.views), @"subtreeLayers":@(ICXSubtreeSample.layers),
         @"subtreeDepth":@(ICXSubtreeSample.depth), @"subtreeFlags":@(ICXSubtreeSample.flags),
+        @"subtreeContainerChecked":@(ICXSubtreeSample.containerChecked),
+        @"subtreeContainerPassed":@(ICXSubtreeSample.containerPassed),
         @"enabled":@([ICXSettings[@"enabled"] boolValue]), @"assetSelected":@(ICXAsset != nil),
         @"playbackAllowed":@(ICXPlaybackAllowed()), @"locked":@(ICXLocked),
         @"hostCount":@(ICXStates.allObjects.count), @"ready":@(state.media.readyToPresent),

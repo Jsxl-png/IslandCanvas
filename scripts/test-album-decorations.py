@@ -15,6 +15,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / 'src/ICAlbumDecorations.m').read_text()
+MEDIA = (ROOT / 'Shared/ICDecorationMedia.m').read_text()
 
 
 def region(start, end):
@@ -57,14 +58,18 @@ class AlbumContracts(unittest.TestCase):
         self.assertIn('"com.apple.MediaRemoteUI"', SOURCE)
         self.assertNotIn('version >', constructor)
 
-    def test_notifications_never_authorize_and_change_revokes_first(self):
+    def test_notifications_never_authorize_and_change_only_retires_inflight(self):
         change = region('static void ICADChanged(void) {', 'static void ICADStart(void)')
-        self.assertLess(change.index('ICADRevoke()'), change.index('++ICADGeneration'))
-        self.assertLess(change.index('++ICADGeneration'), change.index('ICADHistoryReset(&ICADHistory)'))
-        self.assertLess(change.index('ICADHistoryReset(&ICADHistory)'), change.index('ICADRequestID ='))
+        self.assertLess(change.index('++ICADGeneration'), change.index('ICADRequestID ='))
         self.assertRegex(change, r'ICADRequestID\s*=\s*NSUUID\.UUID\.UUIDString\s*;')
         self.assertNotIn('lowercaseString', change)
         self.assertLess(change.index('ICADRequestID ='), change.index('ICADRead()'))
+        self.assertIn('40 * NSEC_PER_MSEC', change)
+        # Notification changes no installed authority or lease. The former
+        # eager revoke/reset expectation contradicted continuity's ACK boundary.
+        for forbidden in ('ICADRevoke()', 'ICADHistoryReset(', 'ICADArmLease()',
+                          'ICADConfiguration =', 'ICADFrames =', 'ICADInstalledRequestID ='):
+            self.assertNotIn(forbidden, change)
         bridge = region('(void)notify_register_dispatch(ICDecorationBridgeChangedNotification',
                         '(void)ICADInstall(); ICADChanged();')
         self.assertIn('ICADRead();', bridge)
@@ -76,15 +81,26 @@ class AlbumContracts(unittest.TestCase):
         read = region('static void ICADRead(void) {', 'static void ICADChanged(void)')
         self.assertLess(read.index('dispatch_async(ICADQueue'), read.index('ICDecorationRequest(requestID)'))
         self.assertLess(read.index('ICDecorationRequest(requestID)'),
-                        read.index('ICDecorationReadEnvelope(requestID)'))
-        self.assertLess(read.index('ICDecorationReadEnvelope(requestID)'), read.index('ICDecorationDecode(material)'))
-        self.assertLess(read.index('ICDecorationDecode(material)'), read.index('dispatch_async(dispatch_get_main_queue()'))
-        self.assertLess(read.index('ICADTicket(generation, ICADGeneration'), read.index('ICADConfiguration ='))
-        self.assertIn('[requestID isEqualToString:ICADRequestID]', read)
-        self.assertLess(read.index('ICADTicket(generation, ICADGeneration'),
-                        read.index('ICADHistoryAdmit(&ICADHistory'))
-        self.assertIn('if (!envelope || !ICADHistoryAdmit', read)
-        self.assertIn('ICADRevoke();', read)
+                        read.index('ICDecorationReadEnvelopeStatus(requestID, &awaiting)'))
+        self.assertLess(read.index('ICDecorationReadEnvelopeStatus(requestID, &awaiting)'),
+                        read.index('ICDecorationPrepareAsset('))
+        self.assertLess(read.index('ICDecorationPrepareAsset('),
+                        read.index('ICDecorationFrames *frames'))
+        # Decode moved into the shared immutable asset. Do not require a local
+        # decode or assume the preflight main-queue revoke occurs after decode.
+        self.assertNotIn('ICDecorationDecode(', SOURCE)
+        self.assertIn('_material.length ? ICDecorationDecode(_material) : nil', MEDIA)
+        completion = read.split('ICDecorationFrames *frames', 1)[1]
+        self.assertLess(completion.index('dispatch_async(dispatch_get_main_queue()'),
+                        completion.index('ICADTicket(generation, ICADGeneration'))
+        self.assertLess(completion.index('ICADTicket(generation, ICADGeneration'),
+                        completion.index('ICADConfiguration ='))
+        self.assertIn('[requestID isEqualToString:ICADRequestID]', completion)
+        self.assertLess(completion.index('ICADTicket(generation, ICADGeneration'),
+                        completion.index('ICADHistoryReset(&ICADHistory)'))
+        self.assertLess(completion.index('ICADHistoryAdmit(&ICADHistory'),
+                        completion.index('ICADConfiguration ='))
+        self.assertIn('monotonic, verifiedDeadline)) ICADRevoke();', completion)
         self.assertIn('if (ICADReading) { ICADReadAgain = YES; return; }', read)
         self.assertIn('DISPATCH_QUEUE_SERIAL', SOURCE)
 
@@ -96,10 +112,19 @@ class AlbumContracts(unittest.TestCase):
                      'isEqualToString:requestID', 'ICADLease(now, published, 0, 1)'):
             self.assertIn(item, checked)
         read = region('static void ICADRead(void) {', 'static void ICADChanged(void)')
-        self.assertIn('if (![material isEqualToData:ICADCachedMaterial])', read)
-        self.assertEqual(SOURCE.count('ICDecorationDecode('), 1)
-        self.assertIn('material.length ? ICDecorationDecode(material) : nil', read)
-        self.assertIn('if (!ICADUsableFrames(ICADCachedFrames)) ICADCachedFrames = nil', read)
+        self.assertIn('ICDecorationPrepareAsset(config[@"albumSelectedID"], material, ICADCachedAsset)', read)
+        self.assertIn('ICADCachedAsset = asset;', read)
+        self.assertIn('ICADUsableFrames(asset.frames) ? asset.frames : nil', read)
+        self.assertIn('[config[@"albumSelectedID"] isEqual:installedAsset.identifier] &&', read)
+        self.assertIn('[material isEqualToData:installedAsset.material]', read)
+        prepare = MEDIA.split('ICDecorationAsset *ICDecorationPrepareAsset(', 1)[1].split('@interface ICDecorationFrames', 1)[0]
+        for item in ('NSThread.isMainThread', 'material.length > IC_DM_BYTES',
+                     '[canonical isEqualToString:previous.identifier]',
+                     '[snapshot isEqualToData:previous.material]', 'return previous;',
+                     'initWithIdentifier:canonical material:snapshot'):
+            self.assertIn(item, prepare)
+        self.assertEqual(MEDIA.count('ICDecorationDecode(_material)'), 1)
+        self.assertEqual(SOURCE.count('static ICDecorationAsset *ICADCachedAsset;'), 1)
 
     def test_expiry_uses_own_main_timer_and_no_identical_publication_renewal(self):
         lease = region('static void ICADArmLease(void) {', 'static NSDictionary *ICADCheckedEnvelope')
@@ -164,30 +189,60 @@ class AlbumContracts(unittest.TestCase):
         self.assertGreaterEqual(SOURCE.count('[NSHashTable weakObjectsHashTable]'), 2)
 
     def test_owned_compare_restore_and_no_global_animation_removal(self):
+        # Restoration was factored, not relaxed: every per-property helper must
+        # independently reject an ownership mismatch, and the dispatcher must
+        # actually invoke all four helpers before dropping its registry entry.
         restore = region('- (void)restore {', '@end')
-        for item in ('objc_getAssociatedObject(layer, &ICADLayerKey) != self',
-                     'isEqual:self.token', 'removeAnimationForKey:key',
-                     'CATransform3DEqualToTransform(layer.transform, self.appliedTransform)',
-                     'layer.cornerRadius == self.appliedRadius',
-                     'layer.masksToBounds == self.appliedMasks',
-                     'view.clipsToBounds == self.appliedClips',
-                     'layer.contents == self.appliedContents'):
-            self.assertIn(item, restore)
+        self.assertIn('objc_getAssociatedObject(layer, &ICADLayerKey) != self', restore)
+        for helper in ('Geometry', 'Shape', 'Rotation', 'Contents'):
+            self.assertIn('[self restore' + helper + ']', restore)
+            method = region('- (void)restore' + helper + ' {', '\n}')
+            self.assertIn('objc_getAssociatedObject(layer, &ICADLayerKey) != self', method)
+        geometry = region('- (void)restoreGeometry {', '- (void)restoreShape {')
+        for item in ('CATransform3DEqualToTransform(layer.transform, self.appliedTransform)',
+                     'view.layer == layer', 'view.clipsToBounds == self.appliedClips',
+                     'layer.transform = self.originalTransform', 'view.clipsToBounds = self.originalClips'):
+            self.assertIn(item, geometry)
+        shape = region('- (void)restoreShape {', '- (void)restoreRotation {')
+        for item in ('layer.cornerRadius == self.appliedRadius', 'layer.masksToBounds == self.appliedMasks',
+                     'layer.cornerRadius = self.originalRadius', 'layer.masksToBounds = self.originalMasks'):
+            self.assertIn(item, shape)
+        for helper, key in (('Rotation', 'ICADRotationKey'), ('Contents', 'ICADContentsKey')):
+            method = region('- (void)restore' + helper + ' {', '\n}')
+            self.assertIn('[[animation valueForKey:ICADAnimationOwnerKey] isEqual:self.token]', method)
+            self.assertIn('[layer removeAnimationForKey:' + key + ']', method)
+        contents = region('- (void)restoreContents {', '- (void)restore {')
+        self.assertIn('layer.contents == self.appliedContents', contents)
+        self.assertIn('layer.contents = self.originalContents', contents)
         self.assertIn('- (void)dealloc {', SOURCE)
         self.assertIn('dispatch_async(dispatch_get_main_queue(), cleanup)', SOURCE)
         self.assertNotIn('active', restore.lower())
+        self.assertNotIn('removeAllAnimations', SOURCE)
 
     def test_restore_before_orig_nested_hooks_and_preserve_bool(self):
         before = region('static ICADState *ICADBefore(', 'static void ICADAfter(')
         self.assertIn('ICADStateFor(object, object_getClass(object) == ICADArtworkClass)', before)
         self.assertIn('state.hookDepth++ == 0', before)
+        self.assertIn('if (outermost || structural)', before)
         self.assertIn('[state restore]', before)
         self.assertIn('ICADOwnedLayers.allObjects', before)
         self.assertIn('--state.hookDepth == 0', SOURCE)
+        fast = before.split('if (!structural', 1)[1].split('[state restore];', 1)[0]
+        self.assertIn('ICADFresh() && ICADMatch(object)', fast)
+        self.assertIn('ICADPrepareNativeLayout(state)', fast)
+        prepare = region('static void ICADPrepareNativeLayout(', 'static ICADState *ICADBefore(')
+        self.assertIn('[snapshot restoreGeometry]', prepare)
+        self.assertIn('[snapshot restoreShape]', prepare)
+        self.assertIn('layer.contents = snapshot.originalContents', prepare)
+        for forbidden in ('removeAnimation', 'restoreContents]', 'restoreRotation]'):
+            self.assertNotIn(forbidden, prepare)
         for name in ('Layout', 'Package', 'Image', 'Move'):
             hook = region('static void ICAD' + name + '(', '\n}')
-            self.assertLess(hook.index('ICADBefore(object)'), hook.index('ICAD' + name + 'Original)'))
-            self.assertIn('@finally { ICADAfter(state); }', hook)
+            structural = 'NO' if name == 'Layout' else 'YES'
+            self.assertIn('ICADBefore(object, ' + structural + ')', hook)
+            self.assertLess(hook.index('ICADBefore(object, ' + structural + ')'),
+                            hook.index('ICAD' + name + 'Original)'))
+            self.assertIn('@finally { ICADAfter(state);', hook)
         self.assertIn('void (*)(id, SEL, id, BOOL)', SOURCE)
         self.assertIn('(object, command, image, animated)', SOURCE)
         self.assertIn('@selector(didMoveToWindow)', SOURCE)
@@ -208,15 +263,82 @@ class AlbumContracts(unittest.TestCase):
         self.assertIn('[values addObject:values.lastObject]', SOURCE)
         self.assertIn('animation.keyTimes = ICADFrames.keyTimes', SOURCE)
         self.assertIn('animation.calculationMode = kCAAnimationDiscrete', SOURCE)
-        self.assertEqual(SOURCE.count('animation.beginTime = [layer convertTime:ICADAnimationEpoch fromLayer:nil]'), 2)
+        self.assertEqual(SOURCE.count('animation.beginTime = [layer convertTime:ICADAnimationEpoch fromLayer:nil]'), 1)
+        effects = region('static void ICADDecorateLayer(', 'static void ICADApply(')
+        self.assertIn('snapshot.phase = ICDecorationAdvancePhase(snapshot.phase, snapshot.spin, now - snapshot.phaseTime)', effects)
+        self.assertIn('animation.fromValue = @(snapshot.phase * 2 * M_PI)', effects)
+        self.assertIn('animation.beginTime = now', effects)
+        self.assertIn('snapshot.spin != spin || !existing', effects)
+        self.assertIn('sameFrames && (ICADFrames.images.count < 2 || owned)', effects)
         self.assertIn('animation.additive = YES', SOURCE)
         self.assertIn('animation.duration = 1 / fabs(spin)', SOURCE)
         for name in ('com.jsxl.islandcanvas.album.rotation', 'com.jsxl.islandcanvas.album.contents'):
             self.assertIn(name, SOURCE)
 
+    def test_pending_ack_retains_only_installed_budget(self):
+        read = region('static void ICADRead(void) {', 'static void ICADChanged(void)')
+        waiting = read.split('if (!envelope) {', 1)[1].split('} else {', 1)[0]
+        self.assertIn('if (!ICADWaitAllowed(awaiting, ![requestID isEqual:ICADInstalledRequestID], ICADFresh())) ICADRevoke();', waiting)
+        self.assertIn('ICADPendingRetries++ < 12', waiting)
+        self.assertIn('ICADTicket(generation, ICADGeneration', waiting)
+        for forbidden in ('ICADHistoryReset(', 'ICADHistoryAdmit(', 'ICADConfiguration =',
+                          'ICADFrames =', 'ICADInstalledRequestID =', 'ICADArmLease('):
+            self.assertNotIn(forbidden, waiting)
+        adoption = read.split('NSTimeInterval wall =', 1)[1]
+        self.assertLess(adoption.index('if (![requestID isEqual:ICADInstalledRequestID])'),
+                        adoption.index('ICADHistoryReset(&ICADHistory)'))
+        self.assertLess(adoption.index('ICADHistoryReset(&ICADHistory)'),
+                        adoption.index('ICADHistoryAdmit(&ICADHistory'))
+        preflight = read.split('if (!enabled || !sameAsset)', 1)[1].split('asset = ICDecorationPrepareAsset', 1)[0]
+        self.assertIn('ICADTicket(generation, ICADGeneration', preflight)
+        self.assertIn('restoreContents]', preflight)
+        self.assertIn('if (!enabled || !ICADFresh()) ICADRevoke()', preflight)
+        self.assertNotIn('ICADHistoryReset(', preflight)
+
+    def test_owned_registry_restores_outside_discovery_budget(self):
+        apply = region('static void ICADApply(', 'static void ICADRefresh(void) {')
+        self.assertIn('if (!package) { [state restore]; return; }', apply)
+        self.assertIn('if (!snapshot.seen || objc_getAssociatedObject(snapshot.layer, &ICADLayerKey) != snapshot)', apply)
+        self.assertIn('[snapshot restore]; [state.snapshots removeObject:snapshot]', apply)
+        own = region('static ICADLayerSnapshot *ICADOwn(', 'static void ICADRestoreAll(void) {')
+        self.assertIn('snapshot.state != state', own)
+        self.assertIn('[snapshot restore]; snapshot = nil', own)
+
+    def test_contract_mutations_cannot_weaken_continuity_safety(self):
+        # Mutates in-memory source fixtures ONLY, never production files. These
+        # demonstrate that moving assertions to helpers did not lose the guards.
+        from unittest.mock import patch
+        mutations = (
+            ('test_owned_compare_restore_and_no_global_animation_removal',
+             '- (void)restoreGeometry {\n    CALayer *layer = self.layer;\n    if (!layer || objc_getAssociatedObject(layer, &ICADLayerKey) != self) return;',
+             '- (void)restoreGeometry {\n    CALayer *layer = self.layer;\n    if (!layer) return;'),
+            ('test_restore_before_orig_nested_hooks_and_preserve_bool',
+             'ICADState *state = ICADBefore(object, YES);',
+             'ICADState *state = ICADBefore(object, NO);'),
+            ('test_pending_ack_retains_only_installed_budget',
+             'if (!ICADWaitAllowed(awaiting, ![requestID isEqual:ICADInstalledRequestID], ICADFresh())) ICADRevoke();',
+             'if (!awaiting) ICADRevoke();'),
+            ('test_notifications_never_authorize_and_change_only_retires_inflight',
+             '++ICADGeneration; ICADPendingRetries = 0;',
+             '++ICADGeneration; ICADHistoryReset(&ICADHistory); ICADPendingRetries = 0;'),
+            ('test_owned_registry_restores_outside_discovery_budget',
+             'if (!snapshot.seen || objc_getAssociatedObject(snapshot.layer, &ICADLayerKey) != snapshot)',
+             'if (!snapshot.seen)'),
+        )
+        for test, old, new in mutations:
+            with self.subTest(contract=test):
+                self.assertIn(old, SOURCE)
+                with patch.dict(globals(), SOURCE=SOURCE.replace(old, new, 1)):
+                    with self.assertRaises(AssertionError):
+                        getattr(self, test)()
+
 
 class ProductionC(unittest.TestCase):
-    """No handwritten Python behavior model: calls exact compiled helper bodies."""
+    """Executes verbatim compiled helpers, not a reimplemented Python lease.
+
+    Multi-helper sequences are explicit protocol compositions, not execution of
+    Objective-C callers/queues/UIKit; source contracts above check that wiring.
+    """
     @classmethod
     def setUpClass(cls):
         compiler = shutil.which('cc') or shutil.which('clang')
@@ -247,6 +369,7 @@ class ProductionC(unittest.TestCase):
                 'ICADSpin': ([ctypes.c_int] * 4 + [ctypes.c_double, ctypes.c_int], ctypes.c_double),
                 'ICADLease': ([ctypes.c_double] * 4, ctypes.c_int),
                 'ICADTicket': ([ctypes.c_ulong] * 2 + [ctypes.c_int], ctypes.c_int),
+                'ICADWaitAllowed': ([ctypes.c_int] * 3, ctypes.c_int),
                 'ICADHistoryReset': ([ctypes.POINTER(LeaseHistory)], None),
                 'ICADHistoryRevoke': ([ctypes.POINTER(LeaseHistory)] + [ctypes.c_double] * 2, None),
                 'ICADHistoryFresh': ([ctypes.POINTER(LeaseHistory), ctypes.c_int] +
@@ -437,19 +560,24 @@ class ProductionC(unittest.TestCase):
             self.assertEqual(lib.ICADHistoryAdmit(ref, 100, 100, 10, 16), 1)
             lib.ICADHistoryRevoke(ref, 100.5, 16.5)
             self.assertEqual(history.exhausted, 1)
-            # Production source contracts enforce revoke -> generation increment
-            # -> reset -> new UUID, and ticket check before ANY state mutation.
+            # Explicit protocol composition using production helper calls, NOT
+            # execution of ICADRead/UIKit. A source event increments generation
+            # and UUID only; the existing exhausted tombstone survives waiting.
+            # Only a CURRENT strict ACK resets the installed request history.
             old_generation, current_generation = 7, 8
-            lib.ICADHistoryReset(ref)
-            self.assertEqual((history.publishedAt, history.deadline, history.exhausted), (0, 0, 0))
-            self.assertEqual(lib.ICADHistoryFresh(ref, 0, 99, 17), 0)
-            # Drive the exact production gate and helpers; not a Python lease model.
+            tombstone = bytes(history)
+            self.assertEqual(lib.ICADWaitAllowed(1, 1, 0), 0)
             for generation, same_id in ((old_generation, 1), (old_generation, 0), (current_generation, 0)):
                 if lib.ICADTicket(generation, current_generation, same_id):
-                    lib.ICADHistoryAdmit(ref, 100, 100, 17, 23)
-                self.assertEqual((history.publishedAt, history.deadline, history.exhausted), (0, 0, 0))
+                    lib.ICADHistoryReset(ref)
+                self.assertEqual(bytes(history), tombstone)
             self.assertEqual(lib.ICADTicket(current_generation, current_generation, 1), 1)
-            # A different request epoch may use a lower timestamp after rollback.
+            if lib.ICADTicket(current_generation, current_generation, 1):
+                lib.ICADHistoryReset(ref)
+            self.assertEqual((history.publishedAt, history.deadline, history.exhausted), (0, 0, 0))
+            self.assertEqual(lib.ICADHistoryFresh(ref, 0, 99, 17), 0)
+            # A different strictly acknowledged epoch may use a lower timestamp
+            # after rollback; duplicate publications in one epoch still cannot.
             self.assertEqual(lib.ICADHistoryAdmit(ref, 99, 99, 17, 23), 1)
             self.assertEqual((history.publishedAt, history.deadline, history.exhausted), (99, 23, 0))
             self.assertEqual(lib.ICADHistoryFresh(ref, 1, 99, 17), 1)

@@ -69,6 +69,25 @@ FOUNDATION_EXPORT BOOL ICRenameAsset(NSString *assetID, NSString *name,
 FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
     NSError * _Nullable * _Nullable error);
 
+/* Variant for independent selection owners. cleanup runs synchronously under
+ * the store lock AFTER the item is hidden and compact/expanded clears saved,
+ * but BEFORE logical deletion commits. It must not call any library/store API.
+ * Return NO with an error to roll back the item and compact/expanded settings.
+ * The caller must persist ONLY references matching assetID, never switches.
+ * The legacy entry point above is exactly this operation with no cleanup. */
+FOUNDATION_EXPORT BOOL ICDeleteAssetWithCleanup(NSString *assetID,
+    BOOL (^ _Nullable cleanup)(NSError * _Nullable * _Nullable error),
+    NSError * _Nullable * _Nullable error);
+
+/* Conditional deletion helper implemented by ICDecorations.m under its SAME
+ * write mutex as ICWriteDecorations. Compare current recording/album IDs with
+ * assetID and clear ONLY matching keys; unrelated selections and all switches
+ * survive. On read/sync failure return NO and attempt best-effort restoration.
+ * Weak import keeps callers fail-closed if linked without the writer. This is
+ * process-local coordination, not a cross-process CFPreferences transaction. */
+FOUNDATION_EXPORT BOOL ICClearDecorationSelectionsMatchingAsset(NSString *assetID,
+    NSError * _Nullable * _Nullable error) __attribute__((weak_import));
+
 /* UIKit properties are main-thread API. Setters and loadAsset: also marshal
  * calls made off-main to the main queue. Loading/decoding occurs off-main.
  * active defaults to YES; use it when an ancestor hides/obscures this view.

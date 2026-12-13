@@ -66,6 +66,12 @@ static NSDictionary *ICExpandedSafeStatus(id parsed) {
             }
         }
     }
+    /* These two fields form one bounded observation, never permission. */
+    id checked = raw[@"subtreeContainerChecked"], passed = raw[@"subtreeContainerPassed"];
+    if ([checked isKindOfClass:NSNumber.class] && [passed isKindOfClass:NSNumber.class] &&
+        ICWContainerMasksValid([checked doubleValue],[passed doubleValue])) {
+        safe[@"subtreeContainerChecked"] = checked; safe[@"subtreeContainerPassed"] = passed;
+    }
     /* Schema 3 is a closed vocabulary, not arbitrary caller error text. */
     NSDictionary *categories = @{
         @"requestRootStage":@[@"not-attempted", @"path", @"container-shape", @"container-open", @"container-identity", @"library-open", @"caches-open", @"mirror-open", @"mirror-create", @"mirror-stat", @"mirror-mode", @"mirror-owner", @"ready"],

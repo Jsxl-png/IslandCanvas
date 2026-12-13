@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Local contracts + executable, extracted PRODUCTION C helpers (-O0/-O2).
+"""beta15 local contracts + executable, extracted PRODUCTION C helpers (-O0/-O2).
 
 Run with python3 and python3 -O. unittest assertions remain enabled under -O.
 No network, device, preferences, runtime injection or build-file edits. Does NOT
 execute Objective-C, ImageIO, UIKit, PHPicker, CFPreferences or Darwin's
-O_NOFOLLOW_ANY. Host tests execute the actual bounded descriptor readers and
-numeric/header helpers, not a Python model of the decoder. Optional --compile
-cross-compiles the two new .m files, arm64/arm64e, with the specified local SDK;
+O_NOFOLLOW_ANY. Host tests execute the actual bounded descriptor readers,
+identity/animation/phase/byte-room and numeric/header helpers, not a Python model
+of the decoder or Photos conversion. Source contracts check their ObjC wiring.
+Optional --compile cross-compiles the two .m files, arm64/arm64e, with the specified local SDK;
 this is object compilation, NOT linking, package testing or real-device testing.
 """
 import argparse
@@ -35,7 +36,7 @@ def section(source, start, end):
 
 class StaticContracts(unittest.TestCase):
     def test_complete_immutable_surface_and_background_contract(self):
-        for name in ('ICDecorationFrames', 'ICDecorationImageView'):
+        for name in ('ICDecorationFrames', 'ICDecorationImageView', 'ICDecorationAsset'):
             self.assertIn('@interface ' + name, MEDIA_H)
         for signature in ('ICDecorationReadMaterial(NSString *uuid)', 'ICDecorationDecode(NSData *data)'):
             self.assertIn(signature, MEDIA_H)
@@ -52,6 +53,25 @@ class StaticContracts(unittest.TestCase):
         for marker in ('NSData *ICDecorationReadMaterial(', 'ICDecorationFrames *ICDecorationDecode('):
             method = section(MEDIA, marker, '\n}')
             self.assertIn('NSThread.isMainThread', method)
+
+    def test_asset_reuse_is_exact_immutable_identity_and_background_only(self):
+        for name in ('identifier', 'material'):
+            self.assertRegex(MEDIA_H, r'@property\([^)]*readonly\)[^;]*\b' + name + ';')
+        for token in ('ICDecorationPrepareAsset(', 'ICDecorationAdvancePhase('):
+            self.assertIn(token, MEDIA_H)
+        prepare = section(MEDIA, 'ICDecorationAsset *ICDecorationPrepareAsset(', '\n@interface ICDecorationFrames')
+        for token in ('NSThread.isMainThread', 'isKindOfClass:NSString.class',
+                      'isKindOfClass:NSData.class', 'material.length > IC_DM_BYTES',
+                      'initWithUUIDString:identifier', 'NSData *snapshot = [material copy]',
+                      'ICDMAssetReuse([canonical isEqualToString:previous.identifier]',
+                      '[snapshot isEqualToData:previous.material]', 'return previous',
+                      'initWithIdentifier:canonical material:snapshot'):
+            self.assertIn(token, prepare)
+        asset = section(MEDIA, '@implementation ICDecorationAsset', '\nICDecorationAsset *ICDecorationPrepareAsset(')
+        self.assertIn('_identifier = [identifier copy]; _material = [material copy]', asset)
+        self.assertIn('ICDecorationDecode(_material)', asset)
+        phase = section(MEDIA, 'double ICDecorationAdvancePhase(', '\n@interface ICDecorationAsset')
+        self.assertIn('return ICDMPhase(phase, rate, elapsed)', phase)
 
     def test_source_lookup_manifest_and_fullpath_fail_closed(self):
         read = section(MEDIA, 'NSData *ICDecorationReadMaterial(', '\nstatic BOOL ICDMPropertyDimensions')
@@ -70,9 +90,16 @@ class StaticContracts(unittest.TestCase):
         decode = section(MEDIA, 'static ICDecorationFrames *ICDMDecodeSource(', '\nICDecorationFrames *ICDecorationDecode(')
         for token in ('com.compuserve.gif', 'public.png', 'ICDMCount(count)',
                       'CGImageSourceGetStatus(source)', 'CGImageSourceGetStatusAtIndex(source, index)',
+                      '(!gif && count != 1)', 'kCGImageStatusComplete',
                       'ICDMPropertyDimensions(properties, &pixels)',
                       'ICDMAccumulate(pixels, canvas, &totalPixels)', 'ICDMDelay(',
-                      'duration += seconds', '[times addObject:@1]'):
+                      'kCGImagePropertyGIFUnclampedDelayTime', 'kCGImagePropertyGIFDelayTime',
+                      'kCGImagePropertyAPNGCanvasPixelWidth', 'kCGImagePropertyAPNGCanvasPixelHeight',
+                      'duration += seconds', 'if (!isfinite(duration)) return nil',
+                      '[delays addObject:@(seconds)]', 'double boundary = elapsed / duration',
+                      'boundary <= times.lastObject.doubleValue', '[times addObject:@(boundary)]',
+                      'elapsed += delays[index].doubleValue', 'times.lastObject.doubleValue >= 1',
+                      '[times addObject:@1]'):
             self.assertIn(token, decode)
         self.assertLess(decode.index('ICDMAccumulate('), decode.index('ICDMThumbnail(source, index, &rgba)'))
         self.assertIn('ICDMEncodedCanvas(snapshot.bytes, snapshot.length, &canvas)', MEDIA)
@@ -92,7 +119,7 @@ class StaticContracts(unittest.TestCase):
                          {'ICDMContentsKey', 'ICDMRotationKey', 'ICDMOpacityKey'})
         for token in ('kCAGravityResizeAspect', '(__bridge id)image.CGImage', 'kCAAnimationDiscrete',
                       '[values addObject:values.lastObject]', 'animation.keyTimes = self.frames.keyTimes',
-                      'animation.duration = self.frames.duration', '1.0 / self.rotationsPerSecond',
+                      'animation.duration = self.frames.duration', 'animation.duration = 1.0 / fabs(rate)',
                       '@[@1, @0.18, @1, @0.35, @1]', '@[@0, @0.18, @0.36, @0.68, @1]',
                       '1.0 / self.heartbeatSpeed', 'didMoveToWindow', 'self.active && self.window',
                       'NSCAssert(NSThread.isMainThread'):
@@ -103,6 +130,26 @@ class StaticContracts(unittest.TestCase):
             self.assertIn('ICDMMain()', method)
             self.assertIn('[self ' + updater + ']', method)
             self.assertNotIn('updateContents', method)
+        contents = section(MEDIA, '- (void)updateContents {', '\n- (void)updateRotation')
+        self.assertIn('self.animatedFrames == self.frames', contents)
+        self.assertIn('animationForKey:ICDMContentsKey] == running', contents)
+        for kind, key in (('rotation', 'ICDMRotationKey'), ('opacity', 'ICDMOpacityKey')):
+            method = section(MEDIA, '- (void)update' + kind.capitalize() + ' {', '\n}')
+            change = f'if (!ICDMAnimationChange(self.{kind}Rate, rate, existing != nil)) return'
+            advance = f'ICDMPhase(self.{kind}Phase, self.{kind}Rate, now - self.{kind}Time)'
+            self.assertIn(change, method)
+            self.assertIn(advance, method)
+            self.assertLess(method.index(change), method.index('removeAnimationForKey:'))
+            self.assertLess(method.index(advance), method.index(f'self.{kind}Rate = rate'))
+            self.assertIn('if (!rate) return', method)
+            self.assertIn('animation.beginTime = now', method)
+            self.assertIn('forKey:' + key, method)
+        rotation = section(MEDIA, '- (void)updateRotation {', '\n- (void)updateOpacity')
+        self.assertIn('self.direction * self.rotationsPerSecond', rotation)
+        self.assertIn('self.rotationPhase * 2 * M_PI', rotation)
+        self.assertIn('self.rotationPhase + (rate > 0 ? 1 : -1)', rotation)
+        opacity = section(MEDIA, '- (void)updateOpacity {', '\n- (void)updateAnimations')
+        self.assertIn('animation.timeOffset = self.opacityPhase * animation.duration', opacity)
 
     def test_selection_is_whitelisted_partial_and_async(self):
         self.assertIn('initWithSelectionKey:(NSString *)selectionKey', PREFS_H)
@@ -114,33 +161,172 @@ class StaticContracts(unittest.TestCase):
         self.assertIn('[self writeSelection:@""]', PREFS)
         self.assertIn('dispatch_async(ICDMMaterialQueue()', PREFS)
         self.assertIn('dispatch_async(dispatch_get_main_queue()', PREFS)
-        self.assertIn('ICDecorationReadMaterial(asset[@"id"])', PREFS)
-        self.assertIn('ICDecorationDecode(data)', PREFS)
+        preview = section(PREFS, '- (void)loadPreview:', '\n- (void)requestThumbnail:')
+        self.assertIn('[self.previewQueue addOperationWithBlock:', preview)
+        self.assertIn('ICDecorationReadMaterial(uuid)', preview)
+        self.assertIn('ICDecorationDecode(data)', preview)
+        self.assertLess(preview.index('ICDecorationReadMaterial(uuid)'), preview.index('ICDecorationDecode(data)'))
+        self.assertIn('generation != owner.previewGeneration', preview)
+        self.assertGreaterEqual(preview.count('ticket.cancelled'), 4)
         self.assertIn('generation != owner.generation', PREFS)
         self.assertIn('ticket.cancelled', PREFS)
         for token in ('ICSettingsNotification.UTF8String', 'ICDecorationsChangedNotification.UTF8String', 'notify_cancel'):
             self.assertIn(token, PREFS)
 
-    def test_import_is_original_file_only_and_prevalidated(self):
+    def test_import_is_immutable_bytes_and_prevalidated(self):
         for token in ('initForOpeningContentTypes:@[UTTypePNG, UTTypeGIF] asCopy:YES',
                       'PHPickerConfigurationAssetRepresentationModeCurrent',
-                      'provider.registeredTypeIdentifiers containsObject:UTTypeGIF.identifier',
-                      'provider.registeredTypeIdentifiers containsObject:UTTypePNG.identifier',
-                      'loadFileRepresentationForTypeIdentifier:type', 'dispatch_sync(ICDMMaterialQueue()',
                       'startAccessingSecurityScopedResource', 'stopAccessingSecurityScopedResource'):
             self.assertIn(token, PREFS)
-        for forbidden in ('UIImagePNGRepresentation', 'loadObjectOfClass', 'loadDataRepresentation',
-                          'loadInPlaceFileRepresentation', 'AVURLAsset', 'PHPhotoLibrary', 'requestAuthorization'):
+        for forbidden in ('UIImagePNGRepresentation', 'loadObjectOfClass',
+                          'loadFileRepresentation', 'loadInPlaceFileRepresentation',
+                          'dispatch_sync(', 'ICDMImportURL(', 'AVURLAsset', 'PHPhotoLibrary', 'requestAuthorization'):
             self.assertNotIn(forbidden, PREFS)
-        importer = section(PREFS, 'static NSDictionary *ICDMImportURL(', '\nstatic BOOL ICDMMaterialCandidate(')
+        importer = section(PREFS, 'static NSDictionary *ICDMImportData(', '\nstatic BOOL ICDMMaterialCandidate(')
+        for token in ('NSThread.isMainThread', '!ICDecorationsCanAccessSource()',
+                      '!input.length || input.length > 30u * 1024u * 1024u',
+                      'photoConversion ? ICDMPhotoPNG(input, error) : [input copy]',
+                      'if (!data) return nil', 'decodable = ICDecorationDecode(data) != nil',
+                      'if (!decodable)', 'return nil', 'O_NOFOLLOW_ANY', 'O_EXCL',
+                      'mkdirat(parent, component.fileSystemRepresentation, 0700)',
+                      'O_NOFOLLOW, 0600', '!S_ISDIR(parentStat.st_mode)', 'parentStat.st_uid != geteuid()',
+                      'ICDMWriteBytes(output, data)', 'ICDMExternalStat(&outputStat)',
+                      '(uint64_t)outputStat.st_size == data.length', 'close(output) != 0',
+                      'unlinkat(directory, "material", 0)', 'AT_REMOVEDIR',
+                      'ICImportAsset([NSURL fileURLWithPath:path], name, error)'):
+            self.assertIn(token, importer)
+        self.assertLess(importer.index('ICDecorationDecode(data)'), importer.index('if (!decodable)'))
+        self.assertLess(importer.index('if (!decodable)'), importer.index('mkdirat('))
         self.assertLess(importer.index('ICDecorationDecode(data)'), importer.index('ICImportAsset('))
-        self.assertIn('O_NOFOLLOW_ANY', importer)
-        self.assertIn('O_EXCL', importer)
-        self.assertIn('0700', importer)
-        self.assertIn('0600', importer)
-        self.assertIn('unlinkat(directory, "material", 0)', importer)
-        self.assertIn('AT_REMOVEDIR', importer)
-        self.assertIn('ICImportAsset([NSURL fileURLWithPath:path], name, error)', importer)
+        self.assertLess(importer.index('ICDMExternalStat(&outputStat)'), importer.index('ICImportAsset('))
+        self.assertLess(importer.index('ICImportAsset('), importer.index('unlinkat(directory, "material", 0)'))
+        writer = section(PREFS, 'static BOOL ICDMWriteBytes(', '\ntypedef struct')
+        for token in ('while (remaining)', 'errno == EINTR', 'if (written <= 0) return NO',
+                      'remaining -= (size_t)written', 'return fsync(fd) == 0'):
+            self.assertIn(token, writer)
+
+    def test_material_list_is_metadata_only_and_preview_is_latest_only(self):
+        refresh = section(PREFS, '- (void)refreshMaterials {', '\n- (void)refreshSelection')
+        for token in ('dispatch_async(ICDMMaterialQueue()', 'ICReadLibrary()',
+                      'ICDecorationsCanAccessSource()', 'ICDMMaterialCandidate(asset)',
+                      '++visited > 1000', 'self.refreshing', 'self.refreshAgain',
+                      'ticket.cancelled', 'generation != owner.generation', '!owner.visible'):
+            self.assertIn(token, refresh)
+        for forbidden in ('ICDecorationReadMaterial(', 'ICDecorationDecode(', 'ICAssetThumbnail('):
+            self.assertNotIn(forbidden, refresh)
+        candidate = section(PREFS, 'static BOOL ICDMMaterialCandidate(', '\nstatic UIImage *ICDMListThumbnail(')
+        for token in ('media.png', 'media.gif', 'asset[@"kind"]', '@"image"', '@"gif"'):
+            self.assertIn(token, candidate)
+        settings = section(PREFS, '- (void)refreshSelection {', '\n- (void)loadPreview:')
+        for token in ('ICReadDecorations()', 'generation != owner.settingsGeneration',
+                      'owner.previewID &&', 'caseInsensitiveCompare:uuid', '[owner loadPreview:uuid asset:nil]'):
+            self.assertIn(token, settings)
+        for forbidden in ('ICReadLibrary()', 'ICDecorationDecode(', 'ICDecorationReadMaterial('):
+            self.assertNotIn(forbidden, settings)
+        self.assertIn('self.previewQueue.maxConcurrentOperationCount = 1', PREFS)
+        self.assertNotIn('NSCache<NSString *, ICDecorationFrames', PREFS)
+        cancel = section(PREFS, '- (void)cancelDisplayWork {', '\n- (void)didReceiveMemoryWarning')
+        for token in ('self.settingsTicket.cancelled = YES', 'self.previewTicket.cancelled = YES',
+                      '++self.previewGeneration', 'self.preview.frames = nil', 'cancelAllOperations'):
+            self.assertIn(token, cancel)
+        for start, end in (('- (void)viewDidDisappear:', '\n- (void)cancelDisplayWork'),
+                           ('- (void)didReceiveMemoryWarning', '\n- (void)becameActive')):
+            self.assertIn('[self cancelDisplayWork]', section(PREFS, start, end))
+
+    def test_thumbnail_work_is_lazy_bounded_and_not_full_gif_decode(self):
+        thumbnail = section(PREFS, '- (void)requestThumbnail:', '\n- (void)requestVisibleThumbnails')
+        for token in ('self.thumbnailTickets.count >= 16', '[self.thumbnailQueue addOperationWithBlock:',
+                      'ICDMListThumbnail(ICAssetThumbnail(asset))', 'ticket.cancelled',
+                      'generation != owner.generation', 'owner.thumbnailTickets[uuid] != ticket',
+                      'indexPathsForVisibleRows', 'cost:40u * 40u * 4u', 'thumbnailFailures.count < 1000'):
+            self.assertIn(token, thumbnail)
+        for forbidden in ('ICDecorationReadMaterial(', 'ICDecorationDecode('):
+            self.assertNotIn(forbidden, thumbnail)
+        for token in ('const size_t side = 40', 'self.thumbnails.countLimit = 80',
+                      'self.thumbnails.totalCostLimit = 512u * 1024u',
+                      'self.thumbnailQueue.maxConcurrentOperationCount = 2',
+                      '[self.thumbnails removeAllObjects]'):
+            self.assertIn(token, PREFS)
+
+    def test_external_files_keep_scoped_coordinated_fullpath_reader(self):
+        files = section(PREFS, '- (void)documentPicker:(UIDocumentPickerViewController *)controller',
+                        '\n- (void)picker:(PHPickerViewController *)picker')
+        for token in ('startAccessingSecurityScopedResource', 'dispatch_async(ICDMMaterialQueue()',
+                      'NSFileCoordinator', 'NSFileCoordinatorReadingWithoutChanges',
+                      'ICDMReadExternal(readURL, &readError)', '@finally',
+                      'if (scoped) [url stopAccessingSecurityScopedResource]',
+                      'ICDMImportData(snapshot, name, NO, &error)'):
+            self.assertIn(token, files)
+        self.assertLess(files.index('startAccessingSecurityScopedResource'),
+                        files.index('dispatch_async(ICDMMaterialQueue()'))
+        self.assertLess(files.index('ICDMReadExternal(readURL, &readError)'), files.index('@finally'))
+        reader = section(PREFS, 'static NSData *ICDMReadExternal(', '\nstatic BOOL ICDMWriteBytes(')
+        for token in ('NSThread.isMainThread', '!url.isFileURL', 'ICDMPhysicalPath(url.path)',
+                      'O_NOFOLLOW_ANY', 'O_NONBLOCK', 'O_CLOEXEC', 'ICDMExternalStat(&st)',
+                      'ICDMReadExternalFD(fd, &length)', 'close(fd)'):
+            self.assertIn(token, reader)
+        self.assertNotRegex(re.sub(r'//[^\n]*', '', reader), r'\bO_NOFOLLOW\b')
+        for forbidden in ('realpath(', 'dataWithContentsOfFile:', 'dataWithContentsOfURL:'):
+            self.assertNotIn(forbidden, reader)
+        physical = section(PREFS, 'static NSString *ICDMPhysicalPath(', '// BEGIN PORTABLE DECORATION EXTERNAL READER')
+        for token in ('hasPrefix:@"/var/"', 'hasPrefix:@"/tmp/"', '[@"/private" stringByAppendingString:path]'):
+            self.assertIn(token, physical)
+        self.assertNotIn('realpath(', physical)
+
+    def test_photos_use_bounded_byte_capability_preserve_gif_png_and_cancel(self):
+        photo = section(PREFS, '- (void)picker:(PHPickerViewController *)picker', '\n@end')
+        for token in ('hasItemConformingToTypeIdentifier:UTTypeGIF.identifier',
+                      'hasItemConformingToTypeIdentifier:UTTypePNG.identifier',
+                      'provider.registeredTypeIdentifiers',
+                      '@[UTTypeJPEG.identifier, UTTypeHEIC.identifier, UTTypeHEIF.identifier]',
+                      'BOOL conversion = ![type isEqualToString:UTTypeGIF.identifier] && ![type isEqualToString:UTTypePNG.identifier]',
+                      'owner.importTicket.cancelled = YES', 'owner.importProvider = provider',
+                      'owner.providerProgress = [provider loadDataRepresentationForTypeIdentifier:type',
+                      'completionHandler:^(NSData *data, NSError *providerError)',
+                      '!ticket.cancelled && data.length > 0', 'data.length <= 30u * 1024u * 1024u',
+                      'dispatch_async(ICDMMaterialQueue()', 'NSData *snapshot = [representation copy]',
+                      'ICDMImportData(snapshot, name, conversion, &error)',
+                      'target.importTicket != ticket', 'target.providerProgress = nil', 'target.importProvider = nil'):
+            self.assertIn(token, photo)
+        self.assertLess(photo.index('UTTypeGIF.identifier'), photo.index('UTTypePNG.identifier'))
+        self.assertLess(photo.index('UTTypePNG.identifier'), photo.index('UTTypeJPEG.identifier'))
+        self.assertLess(photo.index('if (!type)'), photo.index('loadDataRepresentationForTypeIdentifier:type'))
+        self.assertLess(photo.index('data.length <= 30u * 1024u * 1024u'),
+                        photo.index('dispatch_async(ICDMMaterialQueue()'))
+        self.assertLess(photo.index('dispatch_async(ICDMMaterialQueue()'), photo.index('[representation copy]'))
+        self.assertLess(photo.index('[representation copy]'), photo.index('ICDMImportData('))
+        for forbidden in ('ICDMReadExternal(', 'NSURL *', 'loadFileRepresentation', 'loadObjectOfClass',
+                          'loadInPlaceFileRepresentation', 'UIImagePNGRepresentation', 'dispatch_sync(',
+                          'UTTypeImage', '@"public.image"', 'PHPhotoLibrary', 'requestAuthorization'):
+            self.assertNotIn(forbidden, photo)
+        self.assertIn('[_providerProgress cancel]', PREFS)
+        self.assertIn('_importTicket.cancelled = YES', PREFS)
+
+    def test_photo_conversion_is_complete_static_whitelist_and_bounded_png(self):
+        conversion = section(PREFS, 'static NSData *ICDMPhotoPNG(', '\n// NSData from NSItemProvider')
+        for token in ('@[@"public.jpeg", @"public.heic", @"public.heif"]',
+                      'staticPhoto && CGImageSourceGetCount(source) == 1',
+                      'CGImageSourceGetStatus(source) == kCGImageStatusComplete',
+                      'isfinite(width) && isfinite(height)', 'width >= 1 && height >= 1',
+                      'width <= 4096 && height <= 4096', 'width * height <= 32u * 1024u * 1024u',
+                      'valid ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL',
+                      'CGDataConsumerCallbacks callbacks = {ICDMPNGPut, NULL}',
+                      'CGImageDestinationCreateWithDataConsumer', 'CFSTR("public.png"), 1, NULL',
+                      'kCGImagePropertyOrientation', 'CGImageDestinationAddImage',
+                      'CGImageDestinationFinalize(destination) && !sink.failed && output.length',
+                      'png = [output copy]', 'CFRelease(destination)', 'CGDataConsumerRelease(consumer)',
+                      'CGImageRelease(image)', 'CFRelease(source)'):
+            self.assertIn(token, conversion)
+        self.assertLess(conversion.index('BOOL valid = staticPhoto'),
+                        conversion.index('CGImageSourceCreateImageAtIndex('))
+        sink = section(PREFS, 'static size_t ICDMPNGPut(', '\nstatic NSData *ICDMPhotoPNG(')
+        self.assertIn('sink->failed || !ICDMByteRoom((size_t)CFDataGetLength(sink->bytes), count)', sink)
+        self.assertIn('sink->failed = YES; return 0', sink)
+        self.assertLess(sink.index('ICDMByteRoom('), sink.index('CFDataAppendBytes('))
+        importer = section(PREFS, 'static NSDictionary *ICDMImportData(', '\nstatic BOOL ICDMMaterialCandidate(')
+        self.assertLess(importer.index('input.length > 30u * 1024u * 1024u'), importer.index('ICDMPhotoPNG('))
+        self.assertLess(importer.index('ICDMPhotoPNG('), importer.index('ICDecorationDecode(data)'))
+        self.assertNotIn('UIImagePNGRepresentation', conversion)
 
     def test_preview_values_come_from_independent_snapshot(self):
         method = section(PREFS, '- (void)applyPreviewSettings', '\n- (void)refreshMaterials')
@@ -221,6 +407,12 @@ int budgetValue(uint64_t p, uint64_t c, uint64_t *t) { return ICDMAccumulate(p, 
 int rgbaValue(size_t w, size_t h, uint64_t *t) { return ICDMRGBA(w, h, t); }
 double delayValue(double value) { return ICDMDelay(value); }
 double speedValue(double value) { return ICDMSpeed(value); }
+int reuseValue(int sameIdentifier, int sameBytes) { return ICDMAssetReuse(sameIdentifier, sameBytes); }
+int animationChangeValue(double applied, double requested, int present) {
+    return ICDMAnimationChange(applied, requested, present);
+}
+double phaseValue(double phase, double rate, double elapsed) { return ICDMPhase(phase, rate, elapsed); }
+size_t byteRoomValue(size_t length, size_t incoming) { return ICDMByteRoom(length, incoming); }
 int statValue(int regular, unsigned links, unsigned uid, unsigned expected, int64_t size) {
     struct stat st = {0};
     st.st_mode = regular ? S_IFREG | 0600 : S_IFDIR | 0700;
@@ -266,6 +458,10 @@ int64_t readValue(const char *path, int useExternal, int mode) {
             'rgbaValue': ([ctypes.c_size_t, ctypes.c_size_t, u64ptr], ctypes.c_int),
             'delayValue': ([ctypes.c_double], ctypes.c_double),
             'speedValue': ([ctypes.c_double], ctypes.c_double),
+            'reuseValue': ([ctypes.c_int, ctypes.c_int], ctypes.c_int),
+            'animationChangeValue': ([ctypes.c_double, ctypes.c_double, ctypes.c_int], ctypes.c_int),
+            'phaseValue': ([ctypes.c_double, ctypes.c_double, ctypes.c_double], ctypes.c_double),
+            'byteRoomValue': ([ctypes.c_size_t, ctypes.c_size_t], ctypes.c_size_t),
             'statValue': ([ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_int64], ctypes.c_int),
             'sameValue': ([ctypes.c_int], ctypes.c_int),
             'readValue': ([ctypes.c_char_p, ctypes.c_int, ctypes.c_int], ctypes.c_int64),
@@ -284,6 +480,70 @@ int64_t readValue(const char *path, int useExternal, int mode) {
                 getattr(lib, name).argtypes = arguments
                 getattr(lib, name).restype = result
             cls.libraries.append(lib)
+
+    def test_asset_reuse_requires_both_identifier_and_exact_bytes(self):
+        for lib in self.libraries:
+            for same_identifier in (0, 1, -7, 2**31 - 1):
+                for same_bytes in (0, 1, -7, 2**31 - 1):
+                    with self.subTest(library=lib._name, identifier=same_identifier, bytes=same_bytes):
+                        self.assertEqual(lib.reuseValue(same_identifier, same_bytes),
+                                         int(bool(same_identifier) and bool(same_bytes)))
+
+    def test_animation_change_is_idempotent_but_restores_missing_animation(self):
+        for lib in self.libraries:
+            for applied in (-3, -.5, -0.0, 0.0, .5, 3):
+                for requested in (-3, -.5, -0.0, 0.0, .5, 3):
+                    for present in (0, 1, -7):
+                        with self.subTest(library=lib._name, applied=applied, requested=requested, present=present):
+                            expected = applied != requested or bool(present) != (requested != 0)
+                            self.assertEqual(lib.animationChangeValue(applied, requested, present), int(expected))
+
+    def test_phase_wrap_direction_pause_resume_and_nonfinite_fail_closed(self):
+        cases = ((0, 0, 0, 0), (.25, 1, .5, .75), (.75, 1, .5, .25),
+                 (.25, -1, .5, .75), (.25, 1, -.5, .75), (.75, -1, .5, .25),
+                 (1.25, 0, 10, .25), (-.25, 0, 10, .75), (.5, 0, 1000, .5),
+                 (.25, -1, .25, 0), (.875, 3, 2**20 + .125, .25))
+        for lib in self.libraries:
+            for phase, rate, elapsed, expected in cases:
+                with self.subTest(library=lib._name, phase=phase, rate=rate, elapsed=elapsed):
+                    result = lib.phaseValue(phase, rate, elapsed)
+                    self.assertTrue(math.isfinite(result))
+                    self.assertGreaterEqual(result, 0)
+                    self.assertLess(result, 1)
+                    self.assertAlmostEqual(result, expected)
+            for index in range(3):
+                for bad in (math.nan, math.inf, -math.inf):
+                    values = [.25, 1, .5]; values[index] = bad
+                    self.assertEqual(lib.phaseValue(*values), 0)
+            for phase in (0, .125, .75):
+                for rate in (-3, -.5, 0, .5, 3):
+                    partial = lib.phaseValue(phase, rate, .125)
+                    self.assertAlmostEqual(lib.phaseValue(partial, rate, .375),
+                                           lib.phaseValue(phase, rate, .5))
+            running = lib.phaseValue(.125, 2, .1875)
+            paused = lib.phaseValue(running, 0, 1000)
+            self.assertEqual(running, .5)
+            self.assertEqual(paused, running)
+            self.assertEqual(lib.phaseValue(paused, -1, .25), .25)
+
+    def test_png_byte_room_exact_limit_and_size_t_overflow(self):
+        limit = 30 * 1024 * 1024
+        maximum = ctypes.c_size_t(-1).value
+        edges = (0, 1, limit - 1, limit, limit + 1, maximum)
+        for lib in self.libraries:
+            for length in edges:
+                for incoming in edges:
+                    with self.subTest(library=lib._name, length=length, incoming=incoming):
+                        self.assertEqual(lib.byteRoomValue(length, incoming), int(length + incoming <= limit))
+            length = 0
+            for incoming in (1, limit - 2, 1):
+                self.assertEqual(lib.byteRoomValue(length, incoming), 1)
+                length += incoming
+            self.assertEqual(length, limit)
+            self.assertEqual(lib.byteRoomValue(length, 0), 1)
+            self.assertEqual(lib.byteRoomValue(length, 1), 0)
+            self.assertEqual(lib.byteRoomValue(maximum, 1), 0)
+            self.assertEqual(lib.byteRoomValue(1, maximum), 0)
 
     def test_dimensions_frame_count_and_canvas_headers(self):
         for lib in self.libraries:

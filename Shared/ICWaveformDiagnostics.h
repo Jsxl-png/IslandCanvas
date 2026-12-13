@@ -16,7 +16,7 @@ enum { ICWLocalFinite=1u, ICWLocalPositive=2u, ICWBoundsRead=4u,
        ICWOutsideMinX=128u, ICWOutsideMaxX=256u, ICWOutsideMinY=512u, ICWOutsideMaxY=1024u };
 typedef struct {
     uint8_t result, views, layers, depth;
-    uint16_t flags;
+    uint16_t flags, containerChecked, containerPassed;
 } ICWaveformSample;
 static inline const char *ICWName(unsigned result) {
     static const char *const values[] = {"not-sampled","pass","view-control","view-budget",
@@ -31,7 +31,7 @@ static inline const char *ICWHealthReason(unsigned result) {
         "expanded-waveform-subtree-layer-budget"};
     return result >= ICWViewControl && result <= ICWLayerBudget ? values[result-ICWViewControl] : NULL;
 }
-/* Source/relay/preferences use the same five exact additional scalar fields.
+/* Source/relay/preferences use the same exact additional scalar fields.
  * The timestamp is the actual validation attempt, not the later file write.
  * Invalid or unknown data is omitted, never repaired into authorization. */
 static inline int ICWScalarValid(const char *key, double value) {
@@ -42,6 +42,12 @@ static inline int ICWScalarValid(const char *key, double value) {
     if (!strcmp(key,"subtreeLayers")) return value <= 96;
     if (!strcmp(key,"subtreeDepth")) return value <= 8;
     if (!strcmp(key,"subtreeFlags")) return value <= 2047;
+    if (!strcmp(key,"subtreeContainerChecked") || !strcmp(key,"subtreeContainerPassed")) return value <= 16383;
     return 0;
+}
+static inline int ICWContainerMasksValid(double checked, double passed) {
+    return ICWScalarValid("subtreeContainerChecked",checked) &&
+        ICWScalarValid("subtreeContainerPassed",passed) &&
+        (((unsigned)passed & ~(unsigned)checked) == 0);
 }
 #endif

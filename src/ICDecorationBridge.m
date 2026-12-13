@@ -27,6 +27,7 @@
 #import <mach-o/dyld.h>
 #import <limits.h>
 NSString * const ICDecorationBridgeChangedNotification = @"com.jsxl.islandcanvas.decorations.bridge.changed";
+NSString * const ICDecorationBridgeNeedsRequestNotification = @"com.jsxl.islandcanvas.decorations.bridge.needs-request";
 static NSString * const ICDBRequestName = @"com.jsxl.islandcanvas.decorations.bridge.request";
 static NSString * const ICDBApplicationRoot = @"/private/var/mobile/Containers/Data/Application";
 static NSString * const ICDBMirrorName = @"com.jsxl.islandcanvas.decorations";
@@ -344,6 +345,9 @@ static int ICDBOpenDestination(BOOL activeRetry) {
 static int ICDBFresh(double stamp, double now, double limit) {
     return isfinite(stamp) && isfinite(now) && stamp > 0 && now >= stamp && now - stamp <= limit;
 }
+static int ICDBPayloadAck(int hasPrevious, int samePayload, int sameRequest) {
+    return !hasPrevious || samePayload || !sameRequest;
+}
 // END PORTABLE DECORATION BRIDGE HELPERS
 static BOOL ICDBIsOwnProcess(void) {
     char executable[PATH_MAX]; uint32_t size = sizeof(executable);
@@ -419,6 +423,12 @@ BOOL ICDecorationRequest(NSString *requestID) {
     if (NSThread.isMainThread || !ICDBIsOwnProcess() || !ICDBUUID(requestID)) return NO;
     int root = ICDBOwnRoot(YES), lock = root >= 0 ? ICDBLock(root, YES) : -1;
     double stamp = NSDate.date.timeIntervalSince1970;
+    NSDictionary *existing = lock >= 0 ? ICDBPrivatePlist(root, "request.plist", ICDBMaxRequestBytes) : nil;
+    BOOL retained = existing.count == 3 && [existing[@"schema"] isEqual:@1] &&
+        [existing[@"requestID"] isEqual:requestID] &&
+        [existing[@"requestedAt"] isKindOfClass:NSNumber.class] &&
+        ICDBFresh([existing[@"requestedAt"] doubleValue], stamp, 60);
+    if (retained) { ICDBUnlock(lock); close(root); return YES; }
     BOOL ok = lock >= 0 && isfinite(stamp) && stamp > 0 &&
         ICDBAtomicPlist(root, "request.plist", @{@"schema":@1, @"requestID":requestID,
             @"requestedAt":@(stamp)}, ICDBMaxRequestBytes);
@@ -427,13 +437,17 @@ BOOL ICDecorationRequest(NSString *requestID) {
     return ok && notify_post(ICDBRequestName.UTF8String) == NOTIFY_STATUS_OK;
 }
 NSDictionary *ICDecorationReadEnvelope(NSString *requestID) {
+    return ICDecorationReadEnvelopeStatus(requestID, NULL);
+}
+NSDictionary *ICDecorationReadEnvelopeStatus(NSString *requestID, BOOL *awaitingAcknowledgement) {
+    if (awaitingAcknowledgement) *awaitingAcknowledgement = NO;
     if (NSThread.isMainThread || !ICDBIsOwnProcess() || !ICDBUUID(requestID)) return nil;
     int root = ICDBOwnRoot(NO), lock = root >= 0 ? ICDBLock(root, NO) : -1;
     NSDictionary *raw = lock >= 0 ? ICDBPrivatePlist(root, "envelope.plist", ICDBMaxEnvelopeBytes) : nil;
     NSDictionary *config = ICNormalizeDecorations(raw[@"configuration"]);
     NSData *material = raw[@"material"];
     BOOL valid = raw.count == 5 && [raw[@"schema"] isEqual:@1] && config &&
-        [config isEqual:raw[@"configuration"]] && [raw[@"requestID"] isEqual:requestID] &&
+        [config isEqual:raw[@"configuration"]] && ICDBUUID(raw[@"requestID"]) &&
         [raw[@"publishedAt"] isKindOfClass:NSNumber.class] &&
         ICDBFresh([raw[@"publishedAt"] doubleValue], NSDate.date.timeIntervalSince1970, 6) &&
         [material isKindOfClass:NSData.class] && material.length <= ICDBMaxMediaBytes;
@@ -445,7 +459,10 @@ NSDictionary *ICDecorationReadEnvelope(NSString *requestID) {
         a.st_dev == b.st_dev && a.st_ino == b.st_ino;
     if (current >= 0) close(current);
     ICDBUnlock(lock); if (root >= 0) close(root);
-    return valid ? raw : nil;
+    BOOL acknowledged = valid && [raw[@"requestID"] isEqual:requestID];
+    if (awaitingAcknowledgement) *awaitingAcknowledgement = valid && !acknowledged &&
+        ICDBFresh([raw[@"publishedAt"] doubleValue], NSDate.date.timeIntervalSince1970, 6);
+    return acknowledged ? raw : nil;
 }
 
 static dispatch_queue_t ICDBPublisherQueue;
@@ -477,7 +494,7 @@ static void ICDBPublish(BOOL forced) {
     int root = ICDBOpenDestination(forced);
     if (!ICDBPrivateDirectory(root)) { if (root >= 0) close(root); return; }
     int lock = ICDBLock(root, YES);
-    BOOL changed = NO;
+    BOOL changed = NO, needsRequest = NO;
     if (lock >= 0) {
         // CFPreferences writes synchronize before posting their source-domain
         // notification. Refresh while holding the target lock so a new config
@@ -489,9 +506,21 @@ static void ICDBPublish(BOOL forced) {
         NSDictionary *previous = ICDBPrivatePlist(root, "envelope.plist", ICDBMaxEnvelopeBytes);
         NSString *requestID = ICDBReadRequest(root, previous);
         double now = NSDate.date.timeIntervalSince1970;
+        // A rapid duplicate wakeup needs no 30 MiB reserialization/fsync.
+        // This does not renew the publication: reader retains the old deadline.
+        BOOL samePayload = [previous[@"configuration"] isEqual:config] &&
+            [previous[@"material"] isEqual:material];
+        if (samePayload && [previous[@"requestID"] isEqual:requestID] &&
+            [previous[@"publishedAt"] isKindOfClass:NSNumber.class] &&
+            ICDBFresh([previous[@"publishedAt"] doubleValue], now, .25)) {
+            ICDBUnlock(lock); close(root); return;
+        }
         // No bootstrap, including startup: only current well-formed requests
         // can be acknowledged. An unrelated expanded request is never used.
-        if (requestID && isfinite(now) && now > 0) {
+        BOOL payloadAck = ICDBPayloadAck(previous != nil, samePayload,
+                                        [previous[@"requestID"] isEqual:requestID]);
+        needsRequest = requestID && !payloadAck;
+        if (requestID && payloadAck && isfinite(now) && now > 0) {
             NSDictionary *envelope = @{@"schema":@1, @"requestID":requestID,
                 @"publishedAt":@(now), @"configuration":config, @"material":material};
             pthread_mutex_lock(&ICDBGenerationMutex);
@@ -505,6 +534,7 @@ static void ICDBPublish(BOOL forced) {
         }
     }
     ICDBUnlock(lock); close(root);
+    if (needsRequest) (void)notify_post(ICDecorationBridgeNeedsRequestNotification.UTF8String);
     if (changed) (void)notify_post(ICDecorationBridgeChangedNotification.UTF8String);
 }
 static void ICDBSchedule(BOOL event) {
@@ -514,7 +544,7 @@ static void ICDBSchedule(BOOL event) {
     if (ICDBScheduled) { pthread_mutex_unlock(&ICDBGenerationMutex); return; }
     ICDBScheduled = YES;
     pthread_mutex_unlock(&ICDBGenerationMutex);
-    dispatch_async(ICDBPublisherQueue, ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC), ICDBPublisherQueue, ^{
         for (;;) {
             pthread_mutex_lock(&ICDBGenerationMutex);
             uint64_t before = ICDBGeneration;

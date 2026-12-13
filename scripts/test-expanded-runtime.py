@@ -539,17 +539,17 @@ ICXRequestNotified = [status[@"requestNotified"] boolValue]''')
         self.assertNotRegex(main, r'ICXRequest(?:Stage|RootStage|RootError)\s*=|'
                                  r'addEntriesFromDictionary|mutableCopy')
 
-    def test_runtime_diagnostics_schema5_sanitized_subtree_fields_only(self):
+    def test_runtime_diagnostics_schema6_sanitized_subtree_fields_only(self):
         write = fn('WriteStatus')
         status = block(write,'NSDictionary *status = @')
         keys = re.findall(r'@"([^"]+)"\s*:',status)
         self.assertCountEqual(keys,'''version diagnosticSchema reason subtreeResult subtreeSampleTimestamp
-            subtreeViews subtreeLayers subtreeDepth subtreeFlags enabled assetSelected
+            subtreeViews subtreeLayers subtreeDepth subtreeFlags subtreeContainerChecked subtreeContainerPassed enabled assetSelected
             playbackAllowed locked hostCount ready hidden outputVisible bridgeFresh
             targetClass containerBounds rootHook waveHook bridgeAwaitingAck bridgeAckRequired
             bridgeReadState requestStage requestPersisted requestNotified requestRootStage
             requestRootError readStage readRootStage readRootError'''.split())
-        self.assertRegex(status,r'@"diagnosticSchema"\s*:\s*@5\b')
+        self.assertRegex(status,r'@"diagnosticSchema"\s*:\s*@6\b')
         self.assertRegex(status, r'@"version"\s*:\s*@IC_BUILD_VERSION\b')
         self.assertIn('ICWName(ICXSubtreeSample.result)',write)
         self.assertIn('ICXSubtreeSampleTimestamp',status)
@@ -604,8 +604,15 @@ layer.contents != nil''')
         self.assertRegex(checker, r'CGRectGetMaxY\(local\)\s*>\s*CGRectGetMaxY\(allowed\)[^;]*ICWOutsideMaxY')
         self.assertRegex(checker, r'if\s*\(\s*\[v isKindOfClass:UIControl\.class\]\s*\)\s*\{\s*sample->result\s*=\s*ICWViewControl;\s*return NO;')
         self.assertRegex(checker, r'if\s*\(\s*views\.count\s*\)\s*\{\s*sample->result\s*=\s*ICWViewBudget;\s*return NO;')
-        self.assertRegex(checker, r'if\s*\(\s*!ICXFinite\(local\)\s*\)\s*\{[^}]*sample->result\s*=\s*finite\s*\?\s*ICWLayerNonpositive\s*:\s*ICWLayerNonfinite;\s*return NO;')
-        self.assertRegex(checker, r'if\s*\(\s*!CGRectContainsRect\(allowed,local\)\s*\)\s*\{[^}]*sample->result\s*=\s*ICWLayerOutside;\s*return NO;')
+        self.assertRegex(checker, r'if\s*\(\s*!ICXFinite\(local\)\s*&&\s*!emptyContainer\s*\)\s*\{[^}]*sample->result\s*=\s*finite\s*\?\s*ICWLayerNonpositive\s*:\s*ICWLayerNonfinite;\s*return NO;')
+        self.assertRegex(checker, r'if\s*\(\s*!emptyContainer\s*&&\s*!CGRectContainsRect\(allowed,local\)\s*\)\s*\{[^}]*sample->result\s*=\s*ICWLayerOutside;\s*return NO;')
+        self.order(checker,'ICEEmptyContainer(layer,local,children,&masks)',
+                   'if (!ICXFinite(local) && !emptyContainer)',
+                   'if (!emptyContainer && !CGRectContainsRect(allowed,local))',
+                   'if (depth >= 8 && children.count)',
+                   'for (CALayer *child in children)')
+        self.assertIn('finite && !positive && layer != wave.layer && children.count',checker)
+        self.assertIn('sample->containerChecked = 0; sample->containerPassed = 0;',checker)
         self.assertRegex(checker, r'if\s*\(depth\s*>=\s*8\s*&&\s*children\.count\s*\)\s*\{\s*sample->result\s*=\s*ICWLayerDepth;\s*return NO;')
         self.assertRegex(checker, r'sample->result\s*=\s*layers\.count\s*\?\s*ICWLayerBudget\s*:\s*ICWPass;')
         waveform = fn('Waveform')

@@ -65,6 +65,7 @@ LIB_H = text('prefs/ICLibraryController.h')
 LIB = text('prefs/ICLibraryController.m')
 LIST, DETAIL = LIB.split('@implementation ICAssetController', 1)
 ROOT_PLIST = plistlib.loads((ROOT / 'prefs/Resources/Root.plist').read_bytes())
+COMPACT_PLIST = plistlib.loads((ROOT / 'prefs/Resources/Compact.plist').read_bytes())
 PAGE = plistlib.loads((ROOT / 'prefs/Resources/Expanded.plist').read_bytes())
 ITEMS = {item['key']: item for item in PAGE['items'] if 'key' in item}
 DEFAULTS = {
@@ -151,12 +152,12 @@ class PrefsStatusModel:
 
 class ExpandedPreferencesContracts(unittest.TestCase):
     def test_root_keeps_old_parameter_order_and_defaults(self):
-        items = [item for item in ROOT_PLIST['items'] if 'key' in item]
+        items = [item for item in COMPACT_PLIST['items'] if 'key' in item]
         self.assertEqual([item['key'] for item in items], COMPACT_ORDER)
         self.assertEqual([item['default'] for item in items], COMPACT_DEFAULTS)
 
     def test_compact_ranges_modes_and_preference_accessors_are_unchanged(self):
-        items = {item['key']: item for item in ROOT_PLIST['items'] if 'key' in item}
+        items = {item['key']: item for item in COMPACT_PLIST['items'] if 'key' in item}
         ranges = {'speed': (0.25, 4), 'size': (16, 64), 'opacity': (0, 1),
                   'rotationDuration': (2, 30), 'offsetX': (-120, 120), 'offsetY': (-60, 160)}
         for key, bounds in ranges.items():
@@ -173,8 +174,9 @@ class ExpandedPreferencesContracts(unittest.TestCase):
                 self.assertEqual(item['set'], 'setPreferenceValue:specifier:')
 
     def test_root_keeps_old_library_and_diagnostics_actions(self):
-        actions = [item['action'] for item in ROOT_PLIST['items'] if 'action' in item]
+        actions = [item['action'] for item in COMPACT_PLIST['items'] if 'action' in item]
         self.assertEqual(actions, ['openLibrary', 'showRuntimeStatus'])
+        self.assertEqual([i['action'] for i in ROOT_PLIST['items'] if 'action' in i], ['showRuntimeStatus'])
         for action in actions:
             self.assertIn('- (void)' + action + ' {', PREFS)
         old = method(PREFS, '- (void)openLibrary')
