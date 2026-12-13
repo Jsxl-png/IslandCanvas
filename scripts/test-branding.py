@@ -251,7 +251,8 @@ class BrandingContracts(unittest.TestCase):
     def test_beta16_assets_remain_exactly_five_and_postinst_has_fixed_hosts(self):
         build = (ROOT / '.github/workflows/build.yml').read_text()
         self.assertIn('runs-on: macos-15', build)
-        self.assertIn("mapfile -t packages < <(find packages -mindepth 1 -maxdepth 1 -type f -name '*.deb')", build)
+        self.assertIn("packages=()", build)
+        self.assertIn('while IFS= read -r file; do packages+=("$file"); done < <(find packages -mindepth 1 -maxdepth 1 -type f -name \'*.deb\' -print)', build)
         self.assertIn('test "${#packages[@]}" -eq 1', build)
         publish = (ROOT / '.github/workflows/publish.yml').read_text()
         expected = ('expected=(IslandCanvas-0.1.0-beta.16-rootless.deb '

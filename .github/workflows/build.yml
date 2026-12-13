@@ -60,7 +60,8 @@ jobs:
         run: |
           set -euo pipefail
           sh ./build-packages.sh "$PACKAGE_SCHEME"
-          mapfile -t packages < <(find packages -mindepth 1 -maxdepth 1 -type f -name '*.deb')
+          packages=()
+          while IFS= read -r file; do packages+=("$file"); done < <(find packages -mindepth 1 -maxdepth 1 -type f -name '*.deb' -print)
           test "${#packages[@]}" -eq 1
           mkdir -p artifacts
           python3 scripts/check-package.py "$PACKAGE_SCHEME" "${packages[0]}"

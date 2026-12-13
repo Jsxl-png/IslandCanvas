@@ -58,7 +58,8 @@ jobs:
           set -euo pipefail
           mkdir release
           for scheme in rootless roothide; do
-            mapfile -t packages < <(find "dist/IslandCanvas-$scheme" -type f -name '*.deb')
+            packages=()
+            while IFS= read -r file; do packages+=("$file"); done < <(find "dist/IslandCanvas-$scheme" -type f -name '*.deb' -print)
             test "${#packages[@]}" -eq 1
             python3 scripts/check-package.py "$scheme" "${packages[0]}"
             cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.16-$scheme.deb"
