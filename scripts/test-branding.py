@@ -138,7 +138,7 @@ class BrandingContracts(unittest.TestCase):
                       'ref: ${{ github.sha }}',
                       'python3 scripts/check-package.py "$scheme" "${packages[0]}"',
                       'BUILD-SOURCE.txt', 'SOURCE-MANIFEST.json',
-                      'sha256sum *.deb *.zip BUILD-SOURCE.txt > SHA256SUMS.txt',
+                      'sha256sum -- IslandCanvas-0.1.0-beta.16-rootless.deb IslandCanvas-0.1.0-beta.16-roothide.deb IslandCanvas-0.1.0-beta.16-source.zip BUILD-SOURCE.txt',
                       '--target "$BUILD_SHA" --prerelease'):
             self.assertIn(token, publish)
 
@@ -249,6 +249,10 @@ class BrandingContracts(unittest.TestCase):
         self.assertIn('不代表设备上已证明零卡顿或零闪现', readme)
 
     def test_beta16_assets_remain_exactly_five_and_postinst_has_fixed_hosts(self):
+        build = (ROOT / '.github/workflows/build.yml').read_text()
+        self.assertIn('runs-on: macos-15', build)
+        self.assertIn("mapfile -t packages < <(find packages -mindepth 1 -maxdepth 1 -type f -name '*.deb')", build)
+        self.assertIn('test "${#packages[@]}" -eq 1', build)
         publish = (ROOT / '.github/workflows/publish.yml').read_text()
         expected = ('expected=(IslandCanvas-0.1.0-beta.16-rootless.deb '
                     'IslandCanvas-0.1.0-beta.16-roothide.deb '

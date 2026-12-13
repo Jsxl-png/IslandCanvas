@@ -23,8 +23,8 @@ jobs:
   build:
     needs: source-contracts
     name: Build ${{ matrix.scheme }} package
-    # Avoid the capacity-constrained macOS arm64 pool; still cross-build both iOS slices.
-    runs-on: macos-15-intel
+    # Apple-silicon runner provides current Homebrew bottles and cross-builds both iOS slices.
+    runs-on: macos-15
     strategy:
       fail-fast: false
       matrix:
@@ -43,13 +43,6 @@ jobs:
           THEOS: ${{ runner.temp }}/theos-${{ matrix.scheme }}
         run: |
           set -euo pipefail
-          # Intel macOS images can retain a stale openssl@1.1 link. Remove only
-          # that exact legacy target; do not overwrite an unrelated executable.
-          brew_prefix="$(brew --prefix)"
-          openssl_link="$brew_prefix/bin/openssl"
-          if [ -L "$openssl_link" ] && [ "$(readlink "$openssl_link")" = "$brew_prefix/opt/openssl@1.1/bin/openssl" ]; then
-            rm -f "$openssl_link"
-          fi
           brew install ldid xz dpkg </dev/null
           case "$PACKAGE_SCHEME" in
             rootless) theos_repository="https://github.com/theos/theos.git" ;;
@@ -67,9 +60,11 @@ jobs:
         run: |
           set -euo pipefail
           sh ./build-packages.sh "$PACKAGE_SCHEME"
+          mapfile -t packages < <(find packages -mindepth 1 -maxdepth 1 -type f -name '*.deb')
+          test "${#packages[@]}" -eq 1
           mkdir -p artifacts
-          python3 scripts/check-package.py "$PACKAGE_SCHEME" packages/*.deb
-          for file in packages/*.deb; do
+          python3 scripts/check-package.py "$PACKAGE_SCHEME" "${packages[0]}"
+          for file in "${packages[@]}"; do
             test -f "$file"
             dpkg-deb --info "$file"
             dpkg-deb --contents "$file"

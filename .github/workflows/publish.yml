@@ -67,7 +67,7 @@ jobs:
           python3 scripts/source-archive.py release/IslandCanvas-0.1.0-beta.16-source.zip
           printf 'Repository: %s\nBuild commit: %s\nBuild run: https://github.com/%s/actions/runs/%s\n' \
             "$REPOSITORY" "$BUILD_SHA" "$REPOSITORY" "$RUN_ID" > release/BUILD-SOURCE.txt
-          (cd release && sha256sum *.deb *.zip BUILD-SOURCE.txt > SHA256SUMS.txt)
+          (cd release && sha256sum -- IslandCanvas-0.1.0-beta.16-rootless.deb IslandCanvas-0.1.0-beta.16-roothide.deb IslandCanvas-0.1.0-beta.16-source.zip BUILD-SOURCE.txt > SHA256SUMS.txt)
       - name: Verify exactly five release assets
         shell: bash
         run: |
