@@ -91,7 +91,7 @@ class ImageOnlyContracts(unittest.TestCase):
 
     def test_picker_and_user_visible_limit(self):
         self.assertIn('configuration.filter = PHPickerFilter.imagesFilter;', PREFS)
-        self.assertIn('initForOpeningContentTypes:@[UTTypeGIF, UTTypeImage]', PREFS)
+        self.assertIn('initForOpeningContentTypes:@[UTTypeData]', PREFS)
         for forbidden in ('UTTypeMovie', 'UTTypeVideo', 'videosFilter', 'AVFoundation'):
             self.assertNotIn(forbidden, PREFS)
         for source in (PREFS, DMP):

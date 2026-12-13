@@ -42,12 +42,13 @@ FOUNDATION_EXPORT double ICDecorationAdvancePhase(double phase, double rate, dou
 // All UIKit access, including ALL setters, MUST be on the main thread. Debug
 // builds assert; release builds ignore off-main setter calls. No dispatch_sync.
 // Defaults: direction=0, rotationsPerSecond=1, heartbeat=NO,
-// heartbeatSpeed=1, active=YES. Speeds are finite and clamped to .1 ... 3.
+// heartbeatSpeed=1, playbackSpeed=1, active=YES. Spin and beat: .1 ... 3.
 // Pausing/detaching removes ONLY this class's three namespaced animation keys
 // and displays the first frame. Reattaching automatically restores animations.
 @interface ICDecorationImageView : UIView
 @property(nonatomic, strong, nullable) ICDecorationFrames *frames;
 @property(nonatomic) NSInteger direction; // -1 / 0 / 1; other values become 0.
+@property(nonatomic) double playbackSpeed; // GIF only, 0.25 ... 4; changes preserve phase.
 @property(nonatomic) double rotationsPerSecond;
 @property(nonatomic) BOOL heartbeat;
 @property(nonatomic) double heartbeatSpeed;

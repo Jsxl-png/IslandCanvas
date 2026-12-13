@@ -226,7 +226,7 @@ class AlbumContracts(unittest.TestCase):
         self.assertIn('if (outermost || structural)', before)
         self.assertIn('[state restore]', before)
         self.assertIn('ICADOwnedLayers.allObjects', before)
-        self.assertIn('--state.hookDepth == 0', SOURCE)
+        self.assertIn('if (!state || --state.hookDepth != 0) return;', SOURCE)
         fast = before.split('if (!structural', 1)[1].split('[state restore];', 1)[0]
         self.assertIn('ICADFresh() && ICADMatch(object)', fast)
         self.assertIn('ICADPrepareNativeLayout(state)', fast)

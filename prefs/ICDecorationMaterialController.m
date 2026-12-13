@@ -6,6 +6,7 @@
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ImageIO/ImageIO.h>
+#import "ICImageImport.h"
 #import <notify.h>
 #import <sys/stat.h>
 #import <fcntl.h>
@@ -99,7 +100,7 @@ static NSData *ICDMReadExternal(NSURL *url, NSError **error) {
     void *bytes = ICDMReadExternalFD(fd, &length);
     close(fd);
     if (!bytes && error) *error = ICDMMaterialError(@"读取期间文件发生变化或读取失败；没有导入。");
-    return bytes ? [[NSData alloc] initWithBytesNoCopy:bytes length:length freeWhenDone:YES] : nil;
+    return bytes && ICDMByteRoom(0, length) ? [[NSData alloc] initWithBytesNoCopy:bytes length:length freeWhenDone:YES] : nil;
 }
 static BOOL ICDMWriteBytes(int fd, NSData *data) {
     const unsigned char *bytes = data.bytes;
@@ -112,61 +113,9 @@ static BOOL ICDMWriteBytes(int fd, NSData *data) {
     }
     return fsync(fd) == 0;
 }
-typedef struct {
-    CFMutableDataRef bytes;
-    BOOL failed;
-} ICDMPNGSink;
-static size_t ICDMPNGPut(void *info, const void *buffer, size_t count) {
-    ICDMPNGSink *sink = info;
-    if (sink->failed || !ICDMByteRoom((size_t)CFDataGetLength(sink->bytes), count)) {
-        sink->failed = YES; return 0;
-    }
-    CFDataAppendBytes(sink->bytes, buffer, (CFIndex)count);
-    return count;
-}
-static NSData *ICDMPhotoPNG(NSData *data, NSError **error) {
-    // Explicit opt-in policy: ONLY single-frame JPEG/HEIC/HEIF from Photos.
-    // Never ask a provider for public.image/UIImage (that could flatten a GIF).
-    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data,
-        (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO});
-    NSData *png = nil;
-    if (source) {
-        NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
-        double width = [properties[(id)kCGImagePropertyPixelWidth] doubleValue];
-        double height = [properties[(id)kCGImagePropertyPixelHeight] doubleValue];
-        NSString *type = (__bridge NSString *)CGImageSourceGetType(source);
-        BOOL staticPhoto = [@[@"public.jpeg", @"public.heic", @"public.heif"] containsObject:type ?: @""];
-        BOOL valid = staticPhoto && CGImageSourceGetCount(source) == 1 &&
-            CGImageSourceGetStatus(source) == kCGImageStatusComplete &&
-            isfinite(width) && isfinite(height) && width >= 1 && height >= 1 &&
-            width <= 4096 && height <= 4096 && width * height <= 32u * 1024u * 1024u;
-        CGImageRef image = valid ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
-        if (image) {
-            NSMutableData *output = [NSMutableData data];
-            ICDMPNGSink sink = {(__bridge CFMutableDataRef)output, NO};
-            CGDataConsumerCallbacks callbacks = {ICDMPNGPut, NULL};
-            CGDataConsumerRef consumer = CGDataConsumerCreate(&sink, &callbacks);
-            CGImageDestinationRef destination = consumer ? CGImageDestinationCreateWithDataConsumer(consumer,
-                CFSTR("public.png"), 1, NULL) : NULL;
-            if (destination) {
-                // Preserve EXIF orientation without a UIKit main-thread decode.
-                NSDictionary *orientation = properties[(id)kCGImagePropertyOrientation] ?
-                    @{(id)kCGImagePropertyOrientation:properties[(id)kCGImagePropertyOrientation]} : @{};
-                CGImageDestinationAddImage(destination, image, (__bridge CFDictionaryRef)orientation);
-                if (CGImageDestinationFinalize(destination) && !sink.failed && output.length) png = [output copy];
-                CFRelease(destination);
-            }
-            if (consumer) CGDataConsumerRelease(consumer);
-            CGImageRelease(image);
-        }
-        CFRelease(source);
-    }
-    if (!png && error) *error = ICDMMaterialError(@"照片转 PNG 失败：只接受完整单帧 JPEG/HEIC/HEIF，单边不超过4096像素，转换后的PNG也必须不超过30MB。原选择未改变。");
-    return png;
-}
 // NSData from NSItemProvider is a byte capability, NOT a trusted provider path.
 // Size-check and take an immutable snapshot before staging into our own 0600 file.
-static NSDictionary *ICDMImportData(NSData *input, NSString *name, BOOL photoConversion, NSError **error) {
+static NSDictionary *ICDMImportData(NSData *input, NSString *name, BOOL requireGIF, NSError **error) {
     if (NSThread.isMainThread || !ICDecorationsCanAccessSource()) {
         if (error) *error = ICDMMaterialError(@"独立素材仅允许系统设置的后台源库访问。");
         return nil;
@@ -175,22 +124,22 @@ static NSDictionary *ICDMImportData(NSData *input, NSString *name, BOOL photoCon
         if (error) *error = ICDMMaterialError(@"素材为空或超过30MB（31457280字节），未导入。");
         return nil;
     }
-    NSData *data = photoConversion ? ICDMPhotoPNG(input, error) : [input copy];
+    NSData *data = ICNormalizeImport([input copy], YES, requireGIF, error);
     if (!data) return nil;
     BOOL decodable = NO;
     @autoreleasepool { decodable = ICDecorationDecode(data) != nil; }
     if (!decodable) {
-        if (error) *error = ICDMMaterialError(@"仅接受完整 PNG/GIF：不超过30MB、160帧、4096像素单边及累计解码预算；不支持视频或动态PNG。GIF不会展平。");
+        if (error) *error = ICDMMaterialError(@"图片解码失败。请确认原图能完整播放，或尝试缩小后导入。");
         return nil;
     }
-    NSString *temp = ICDMPhysicalPath(NSTemporaryDirectory());
+    NSString *temp = ICDMPhysicalPath(ICRootDirectory());
     int parent = open(temp.fileSystemRepresentation,
         O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);
     struct stat parentStat;
     if (parent < 0 || fstat(parent, &parentStat) != 0 ||
         !S_ISDIR(parentStat.st_mode) || parentStat.st_uid != geteuid()) {
         if (parent >= 0) close(parent);
-        if (error) *error = ICDMMaterialError(@"无法安全打开当前进程的临时目录。");
+        if (error) *error = ICDMMaterialError(@"无法写入 IslandCanvas 素材目录，请检查权限与可用存储空间。");
         return nil;
     }
     NSString *component = [@"ic-decoration-" stringByAppendingString:NSUUID.UUID.UUIDString];
@@ -206,7 +155,7 @@ static NSDictionary *ICDMImportData(NSData *input, NSString *name, BOOL photoCon
         if (output >= 0 && close(output) != 0) ready = NO;
         NSString *path = [[temp stringByAppendingPathComponent:component] stringByAppendingPathComponent:@"material"];
         // The legacy importer receives only our validated immutable byte copy;
-        // provider paths never escape, PNG/GIF are never re-encoded.
+        // provider paths never escape, the final bytes match those checked by the runtime decoder.
         if (ready) result = ICImportAsset([NSURL fileURLWithPath:path], name, error);
         (void)unlinkat(directory, "material", 0);
         close(directory);
@@ -395,6 +344,8 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
     self.preview.rotationsPerSecond = [self.snapshot[album ? @"albumSpeed" : @"rotationSpeed"] doubleValue];
     self.preview.direction = album && ![self.snapshot[@"albumRotation"] boolValue] ? 0 :
         [self.snapshot[album ? @"albumRotationDirection" : @"rotationDirection"] integerValue];
+    self.preview.playbackSpeed = [self.snapshot[album ? @"albumPlaybackSpeed" : @"recordingPlaybackSpeed"] doubleValue];
+    self.preview.alpha = [self.snapshot[album ? @"albumOpacity" : @"recordingOpacity"] doubleValue];
     self.preview.heartbeatSpeed = [self.snapshot[@"heartbeatSpeed"] doubleValue];
     self.preview.heartbeat = !album && [self.snapshot[@"heartbeatEnabled"] boolValue];
     self.preview.layer.cornerRadius = album && [self.snapshot[@"albumCircle"] boolValue] ? 48 : 0;
@@ -554,7 +505,7 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     return section == 0 ? @"只更改本页独立选择；不影响小岛/展开态，也不自动开启任何开关。" :
-        @"目录先显示，预览/使用时验证。文件仅PNG/GIF；照片额外支持静态JPEG/HEIC/HEIF转PNG（有损来源，不恢复透明度）。GIF保留原动画。最多30MB、160帧、单边4096像素、累计32 MiPixels；30MB以内不保证均可解码；不支持视频/动态PNG。素材文件共享，重命名/删除影响所有素材库；取消选择仅影响本页。";
+        @"支持系统可解码的静态图片和 GIF。大图自动缩小，部分动图转为 GIF，超过 160 帧会抽帧。单文件最多 30 MB，30MB以内不保证均可解码，不支持视频。重命名、删除影响共用素材库。";
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"DecorationMaterial"];
@@ -704,7 +655,7 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
     if (self.busy) return;
     [self setWorking:YES];
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-        initForOpeningContentTypes:@[UTTypePNG, UTTypeGIF] asCopy:YES];
+        initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
     picker.allowsMultipleSelection = NO; picker.delegate = self;
     [self presentViewController:picker animated:YES completion:nil];
 }
@@ -721,7 +672,7 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
 - (void)chooseImport {
     if (self.busy || self.presentedViewController) return;
     UIAlertController *choice = [UIAlertController alertControllerWithTitle:@"导入独立素材"
-        message:@"文件：仅静态PNG/GIF原文件。照片：PNG/GIF保留字节，静态JPEG/HEIC/HEIF会明确转换为PNG（不会恢复透明度）。GIF不会展平。输入和转换结果最多30MB，仍受160帧、4096像素单边、累计解码预算限制。不自动选择或开启功能。"
+        message:@"支持系统可解码的静态图片和 GIF。大图自动缩小，部分动图转为 GIF，超过 160 帧会抽帧。单文件最多 30 MB，不支持视频。导入不自动选用。"
         preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
     [choice addAction:[UIAlertAction actionWithTitle:@"从文件导入" style:UIAlertActionStyleDefault
@@ -774,24 +725,24 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
         if (!owner) return;
         NSItemProvider *provider = results.firstObject.itemProvider;
         if (!provider) { [owner setWorking:NO]; [owner refreshMaterials]; return; }
-        // Exact advertised GIF first: never ask for generic public.image or a
-        // UIImage that could silently flatten animation. JPEG conversion is
-        // separately disclosed in the import UI, not an original-PNG promise.
+        // Prefer original GIF/PNG, then a concrete image representation, and
+        // only finally public.image. Never request a UIImage object fallback.
         NSString *type = nil;
         if ([provider hasItemConformingToTypeIdentifier:UTTypeGIF.identifier]) type = UTTypeGIF.identifier;
         else if ([provider hasItemConformingToTypeIdentifier:UTTypePNG.identifier]) type = UTTypePNG.identifier;
         else {
             for (NSString *registered in provider.registeredTypeIdentifiers) {
-                if ([@[UTTypeJPEG.identifier, UTTypeHEIC.identifier, UTTypeHEIF.identifier] containsObject:registered]) {
+                if ([[UTType typeWithIdentifier:registered] conformsToType:UTTypeImage] && ![registered isEqualToString:UTTypeImage.identifier]) {
                     type = registered; break;
                 }
             }
         }
+        if (!type && [provider hasItemConformingToTypeIdentifier:UTTypeImage.identifier]) type = UTTypeImage.identifier;
         if (!type) {
-            [owner finishImport:NO error:ICDMMaterialError(@"照片仅支持PNG/GIF原字节或静态JPEG/HEIC/HEIF转PNG；不支持视频、多帧HEIF或动态PNG，不会请求通用图片表示而展平动画。")];
+            [owner finishImport:NO error:ICDMMaterialError(@"相册未提供图片原件，请从文件导入。")];
             return;
         }
-        BOOL conversion = ![type isEqualToString:UTTypeGIF.identifier] && ![type isEqualToString:UTTypePNG.identifier];
+        BOOL requireGIF = [type isEqualToString:UTTypeGIF.identifier];
         NSString *name = provider.suggestedName ?: @"独立素材";
         ICDMMaterialTicket *ticket = [ICDMMaterialTicket new];
         owner.importTicket.cancelled = YES; owner.importTicket = ticket;
@@ -811,7 +762,7 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
                         if (ticket.cancelled) return;
                         NSData *snapshot = [representation copy];
                         NSError *error = providerError;
-                        BOOL imported = snapshot && ICDMImportData(snapshot, name, conversion, &error) != nil;
+                        BOOL imported = snapshot && ICDMImportData(snapshot, name, requireGIF, &error) != nil;
                         if (!imported && !error) error = ICDMMaterialError(@"照片提供方返回空数据或超过30MB；没有导入。请下载原片后重试。");
                         dispatch_async(dispatch_get_main_queue(), ^{
                             typeof(self) target = weakSelf;

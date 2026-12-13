@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>录屏点独立样式</string>
 			<key>footerText</key>
-			<string>仅面向录屏装饰，限首页列出的 iOS 16.0–17.3.1 原生灵动岛 iPhone；无岛与 iPad 不支持。只在明确录屏宿主中修饰，不控制录屏启停，不隐藏麦克风、摄像头等非录屏点。独立装饰总开关与本页开关均默认关闭；不改变紧凑态、展开态或专辑参数，实际效果未设备验收。</string>
+			<string>仅面向录屏装饰，限 iOS 16.0–17.3.1 原生灵动岛 iPhone；无岛与 iPad 不支持。只在明确录屏宿主中修饰，不控制录屏启停，不隐藏麦克风、摄像头等非录屏点。独立装饰总开关与本页开关均默认关闭；不改变紧凑态、展开态或专辑参数，实际效果未设备验收。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -36,7 +36,7 @@
 			<key>label</key>
 			<string>录屏点素材</string>
 			<key>footerText</key>
-			<string>使用独立素材页选择静态 PNG / GIF，单文件最多 30 MiB（31,457,280 字节；31457280 bytes），仍受帧数、尺寸与解码预算限制。不接受视频，历史视频不会加载。这里只保存素材 UUID，不在偏好中保存图片数据、路径或网址；不改变紧凑态、展开态或专辑选材，也不自动启用功能。</string>
+			<string>相册和文件均可导入。系统支持的静态图片转存为 PNG，GIF 保留动画。单文件最多 30 MiB（31,457,280 字节；31457280 bytes），仍有解码限制，不接受视频。选用不会自动启用。 播放速度仅影响 GIF，1.00 为原速。透明度 1.00 为完全显示。录屏提示最低保留 25%。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -45,6 +45,54 @@
 			<string>选择录屏点素材</string>
 			<key>action</key>
 			<string>openRecordingLibrary</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>label</key>
+			<string>播放速度</string>
+			<key>key</key>
+			<string>recordingPlaybackSpeed</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+			<key>cellClass</key>
+			<string>ICDecorationSliderCell</string>
+			<key>height</key>
+			<integer>100</integer>
+			<key>min</key>
+			<real>0.25</real>
+			<key>max</key>
+			<real>4.0</real>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>label</key>
+			<string>透明度</string>
+			<key>key</key>
+			<string>recordingOpacity</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+			<key>cellClass</key>
+			<string>ICDecorationSliderCell</string>
+			<key>height</key>
+			<integer>100</integer>
+			<key>min</key>
+			<real>0.25</real>
+			<key>max</key>
+			<real>1.0</real>
 		</dict>
 		<dict>
 			<key>cell</key>

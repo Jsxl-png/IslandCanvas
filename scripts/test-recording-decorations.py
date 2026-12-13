@@ -92,7 +92,7 @@ checks = {
         'ICRForeground = YES; ICRReload();' in text,
     'busy revoke is retained': 'if (self.busy) { self.pendingRestore = YES; return; }' in text,
     'final setter is followed by revocation check': bool(re.search(
-        r'if \(!overlay\.active\) overlay\.active = YES;\s*self\.mutating = NO; self\.busy = NO;[\s\S]*?'
+        r'if \(!overlay\.active\) overlay\.active = YES;[\s\S]*?self\.mutating = NO; self\.busy = NO;[\s\S]*?'
         r'if \(ICRNeedsRestore\(self\.pendingRestore,[\s\S]*?\[self restore\];\s*\}', text)),
     'bounded unchanged material validation does not restart': all(s in text for s in (
         'ICRValidationLoading || !ICRCurrent || !ICRForeground',

@@ -5,6 +5,7 @@
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ImageIO/ImageIO.h>
+#import "ICImageImport.h"
 #import <sys/stat.h>
 #import <fcntl.h>
 #import <unistd.h>
@@ -65,8 +66,9 @@ static void ICShowMessage(UIViewController *controller, NSString *title, NSStrin
     [controller presentViewController:alert animated:YES completion:nil];
 }
 static NSURL *ICNewStage(NSString *extension, NSError **error) {
-    NSURL *directory = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:[@"IslandCanvasImport-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
-    if (![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+    NSString *root = ICRootDirectory();
+    NSURL *directory = [[NSURL fileURLWithPath:root isDirectory:YES] URLByAppendingPathComponent:[@"IslandCanvasImport-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    if (![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions:@0700} error:error]) return nil;
     NSString *name = extension.length ? [@"media" stringByAppendingPathExtension:extension.lowercaseString] : @"media";
     return [directory URLByAppendingPathComponent:name];
 }
@@ -129,7 +131,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     if (!type) {
         for (NSString *registered in provider.registeredTypeIdentifiers) {
             UTType *candidate = [UTType typeWithIdentifier:registered];
-            if ([candidate conformsToType:UTTypeImage]) {
+            if ([candidate conformsToType:UTTypeImage] && ![candidate isEqual:UTTypeImage]) {
                 type = registered; break;
             }
         }
@@ -141,6 +143,15 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
         if (url) {
             NSError *copyError = nil;
             NSURL *stage = ICStageProviderURL(url, requestedType, &copyError);
+            if (stage && gif) {
+                int fd = open(stage.fileSystemRepresentation,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+                unsigned char signature[6]; ssize_t length=fd>=0 ? read(fd,signature,6) : -1;
+                if (fd>=0) close(fd);
+                if (length!=6 || (memcmp(signature,"GIF87a",6) && memcmp(signature,"GIF89a",6))) {
+                    ICDisposeStage(stage); stage=nil;
+                    copyError=ICPrefsError(@"照片提供方未返回 GIF 原件，请从文件导入以保留动画。");
+                }
+            }
             completion(stage, copyError);
             return;
         }
@@ -399,7 +410,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
                     format.scale = 2;
                     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(56, 56) format:format];
                     // Force thumbnail decoding off the main thread and bound the cache footprint.
-                    decoded = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+                    decoded = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) { (void)context;
                         CGSize size = thumbnail.size;
                         CGFloat scale = MAX(56 / MAX(size.width, 1), 56 / MAX(size.height, 1));
                         CGRect rect = CGRectMake((56 - size.width * scale) / 2, (56 - size.height * scale) / 2, size.width * scale, size.height * scale);
@@ -429,8 +440,8 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 }
 - (void)addMaterial {
     if (self.busy) return;
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"导入素材" message:@"从照片选取无需授予整个照片图库权限；GIF 优先读取原文件以保留动画。仅支持静态图片/GIF，不支持视频；单个最多30MB（31457280字节），仍受尺寸、帧数和解码预算限制。每次最多选取 20 项。" preferredStyle:UIAlertControllerStyleActionSheet];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"从照片选择" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"导入素材" message:@"从照片选取无需授予整个照片图库权限；GIF 优先读取原文件以保留动画。支持系统可解码的静态图片、GIF 和可读取的动态 PNG / WebP，大图自动缩小，不支持视频；单个最多30MB（31457280字节），仍受尺寸、帧数和解码预算限制。每次最多选取 20 项。" preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"从照片选择" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { (void)action;
         PHPickerConfiguration *configuration = [PHPickerConfiguration new];
         configuration.filter = PHPickerFilter.imagesFilter;
         configuration.selectionLimit = 20;
@@ -439,8 +450,8 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
         picker.delegate = self;
         [self presentViewController:picker animated:YES completion:nil];
     }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"从文件导入" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeGIF, UTTypeImage] asCopy:NO];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"从文件导入" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { (void)action;
+        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:NO];
         picker.delegate = self;
         picker.allowsMultipleSelection = YES;
         [self presentViewController:picker animated:YES completion:nil];
@@ -512,7 +523,10 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
             dispatch_async(ICLibraryQueue(), ^{
                 @autoreleasepool {
                     NSError *error = stageError;
-                    NSDictionary *asset = file ? ICImportAsset(file, displayName, &error) : nil;
+                    NSData *input = file ? [NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:&error] : nil;
+                    NSData *image = input ? ICNormalizeImport(input, NO, NO, &error) : nil;
+                    BOOL ready = image && (input == image || [image writeToURL:file options:NSDataWritingAtomic error:&error]);
+                    NSDictionary *asset = ready ? ICImportAsset(file, displayName, &error) : nil;
                     ICDisposeStage(file);
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if (asset) self.importSuccess++;
@@ -785,7 +799,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"操作失败" message:message preferredStyle:UIAlertControllerStyleAlert];
     __weak UIAlertController *weakAlert = alert;
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { (void)action;
         [weakSelf closeAlert:weakAlert then:nil];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -844,7 +858,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     }];
     __weak UIAlertController *weakAlert = alert;
     __weak typeof(self) weakSelf = self;
-    UIAlertAction *save = [UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+    UIAlertAction *save = [UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { (void)action;
         ICAssetController *strongSelf = weakSelf;
         NSString *name = [strongSelf cleanName:weakAlert.textFields.firstObject.text];
         [strongSelf closeAlert:weakAlert then:^{
@@ -854,7 +868,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     }];
     self.renameAction = save;
     [alert addAction:save];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) { (void)action;
         [weakSelf closeAlert:weakAlert then:nil];
     }]];
     [self renameNameChanged:alert.textFields.firstObject];
@@ -867,7 +881,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"删除素材？" message:[NSString stringWithFormat:@"将从共用素材库永久移除“%@”。删除会清空引用此素材的选用项，不改变开关或其他参数；两处均无法再显示此素材。原始照片或文件不会被删除。此操作不可撤销。", ICAssetName(self.asset)] preferredStyle:UIAlertControllerStyleAlert];
     __weak UIAlertController *weakAlert = alert;
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) { (void)action;
         ICAssetController *strongSelf = weakSelf;
         [strongSelf closeAlert:weakAlert then:^{
             [strongSelf performChange:^BOOL(NSError **error) { return ICDeleteAsset(assetID, error); } completion:^{
@@ -880,7 +894,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
             }];
         }];
     }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) { (void)action;
         [weakSelf closeAlert:weakAlert then:nil];
     }]];
     self.mediaView.active = NO;

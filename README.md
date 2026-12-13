@@ -2,13 +2,13 @@
 
 ![原创品牌图标](branding/icon.png)
 
-使用独立编写的 Objective-C 运行时和设置面板，在带原生灵动岛的设备上对右侧小型媒体附件进行保守适配；素材仅支持静态图片与 GIF，单文件最多 30 MiB（31,457,280 字节）。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
+使用独立编写的 Objective-C 运行时和设置面板，在带原生灵动岛的设备上对右侧小型媒体附件进行保守适配；素材大小上限 30 MiB（31,457,280 字节），可导入格式见下文的系统解码及转码边界。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
 
-**本分支：0.1.0-beta.15，`beta15-empty-waveform-containers`，未设备验收的 plain 空 CALayer 中间容器定位候选／保守修复候选。不保证视觉修好；BOOL 显示资格门槛继续 fail-closed，诊断不授予显示资格。展开态仍默认关闭并独立选材；紧凑小岛沿用 beta 6 的显示／播放基线及后续安全门槛，系统／机型与图片素材限制不变，图标不变。构建／发布事实以外部最终交付报告为准，不预填成功。**
+**本地 beta.16 候选：`0.1.0-beta.16` / `beta16-album-artwork`。** 延续 beta15 的展开波形保守门槛，新增展开左侧专辑素材开关、专辑底层遮罩开关、录屏点／专辑独立 GIF 速度与透明度、四库按内容识别并有界转码图片，以及首页状态卡。全部未做真机验收，也未发布；完整范围和边界见 [beta16 本地候选说明](docs/BETA16-CHANGES.md)。
 
 用户新 JSON 将此前的 `expanded-waveform-subtree-unverified` 定位为 `layer-nonpositive`，记录 `flags=29`、`depth=1`；own-cache `ready / pin=1`、桥 `acknowledged`、enabled／asset／playback 和几何／能力提示通过，不等于显示成功。新截图确已展开，仍是原生波形；诊断弹窗可能来自旧采样，不能归因为用户未展开或未安装。此样本无法证明当前设备上的失败图层满足空容器条件。经确认允许开发保守修复：仅对可证无自身绘制、无变换/动画/副作用的 plain 空 CALayer 中间容器，继续完整遍历子层；不是将整个容器子树 skip。精确 predicate 由冻结生产源码及对应回归约束，本文不猜测新的 mask 位数或 schema 常量。
 
-本轮还处理录屏点／专辑调参时的重复装载与动画重建、两个素材库的按需加载／导入／重命名／确认删除／取消当前素材，并将原紧凑态整组参数收进“缩小态独立设置”，页内总开关为“启用缩小态替换”，与展开态入口并列。素材库采用 metadata 优先和按需缩略图／预览；Photos 保留 PNG/GIF，静态 JPEG/HEIC/HEIF 转 PNG，Files 仍仅接收静态 PNG/GIF。优化目标是避免全库解码和重复动画安装，不代表设备上已证明零卡顿或零闪现。详见 [素材库范围与边界](docs/BETA15-MATERIAL-LIBRARY.md)。
+本轮还处理录屏点／专辑调参时的重复装载与动画重建、两个素材库的按需加载／导入／重命名／确认删除／取消当前素材，并将原紧凑态整组参数收进“缩小态独立设置”，页内总开关为“启用缩小态替换”，与展开态入口并列。素材库采用 metadata 优先和按需缩略图／预览；Beta15 历史：Photos 保留 PNG/GIF，静态 JPEG/HEIC/HEIF 转 PNG，Files 仅接收静态 PNG/GIF；beta16 以新导入说明为准。优化目标是避免全库解码和重复动画安装，不代表设备上已证明零卡顿或零闪现。详见 [素材库范围与边界](docs/BETA15-MATERIAL-LIBRARY.md)。
 
 继承的封闭拒绝词表包括 `control`、`view-budget`、`layer-nonfinite`、`layer-nonpositive`、`layer-outside`、`layer-depth`、`layer-budget`；有界 scalar 与可能新增的 bounded container masks 仅经已有异步快照传递。UIControl／protected views、视图与图层预算、深度、几何和 ack／六秒租期保持，不能因空容器、诊断提示或 `acknowledged` 就放宽其他资格。不宣称已修复设备视觉或认证六播放器。范围与验收边界见 [Beta 15 空容器候选](docs/BETA15-EMPTY-CONTAINERS.md)、[Beta 14 历史定位证据](docs/BETA14-SUBTREE-DIAGNOSTICS.md) 及 [构建报告](docs/BUILD-REPORT.md)。
 
@@ -36,9 +36,15 @@
 - [Beta 4 样本分析、实现范围与测试边界](docs/BETA4-ANALYSIS.md)
 - [已发布的 beta 5](https://github.com/Jsxl-png/IslandCanvas/releases/tag/v0.1.0-beta.5)
 - [当前 beta 15 检查范围与历史构建记录](docs/BUILD-REPORT.md)
-- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta15-empty-waveform-containers)
+- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta16-album-artwork)
 
 构建成功不等于全机型兼容，仍需按设备测试清单验收。
+
+## Beta 16 本地修复候选
+
+本轮新改动详见 [完整修复与限制](docs/BETA16-CHANGES.md)。展开左侧专辑开关、左侧背景遮罩开关、录屏及专辑 GIF 播放速度与透明度均有独立参数；缩小素材库入口上移；首页改为配置状态卡。四库统一按图片真实内容识别，静态格式转 PNG，动态 PNG / WebP 在系统提供多帧时转 GIF，大图或超预算动画会缩小／抽帧并保留时间轴。不是所有系统、损坏文件或任意大小的全格式承诺。历史限制记录继续保留，不当作 beta16 当前格式表。状态卡是本地开关状态，不是实时宿主状态或真机验收。
+
+未安装、未发布、未设备验收，不宣称转场零闪现。本地验证结果见工程外的最终报告。
 
 ## 支持范围与显示模式
 
@@ -57,7 +63,7 @@
 - **展开态独立设置**：独立开关、素材与速度／大小／偏移／透明度／裁切／旋转／暂停显示。素材共用库但选择互不联动；删除共用素材会清空引用它的选择项，不改开关或其他参数。
 - 展开仅在可确认的原生音乐活动中精确替换波形，私有语义接口、窗口或镜像不满足时保持原生；不向无岛设备提供展开浮窗。
 - 播放速度 0.25×–4×、大小、位置偏移、透明度、等比适应／裁切铺满。
-- Photos／Files 导入；仅静态图片／GIF，单文件最多 30 MiB（31,457,280 字节；31457280 bytes）。不接受视频，历史视频素材不会加载。紧凑／展开库支持当前系统 ImageIO 可解码的静态图片及 GIF；录屏／专辑的独立素材页仅接受静态 PNG／GIF。尺寸、帧数与解码预算仍受限，文件小于上限不代表一定可解码。
+- Photos／Files 导入；仅静态图片／GIF，单文件最多 30 MiB（31,457,280 字节；31457280 bytes）。不接受视频，历史视频素材不会加载。紧凑／展开库支持当前系统 ImageIO 可解码的静态图片及 GIF；四库导入支持系统可解码的静态图片和 GIF，保存为 PNG／GIF，详见 beta16 说明。尺寸、帧数与解码预算仍受限，文件小于上限不代表一定可解码。
 - 素材目录 `/var/mobile/Library/IslandCanvas`；原子写入和 Darwin 通知实现动态重载。
 - 不主动启用音频会话，不改变音乐输出路线。不提供无岛兼容入口；保留的旧浮窗代码不等于支持无岛设备，也未声称删除全部旧实现。
 - 媒体解码资源有界；隐藏、停用、离开窗口等生命周期会暂停播放。
@@ -84,11 +90,11 @@ python3 scripts/source-archive.py ../IslandCanvas-source.zip
 
 ## 候选发布门槛（不预填执行结果）
 
-仅手动触发 `.github/workflows/publish.yml`：必须引用同仓库 `.github/workflows/build.yml` 在**同一精确 SHA** 上已 `completed / success` 的 push 或手动构建，检出后树干净，两种包均经静态检查。候选 tag 为 `v0.1.0-beta.15`；任何同名 tag 已存在即拒绝，不覆盖、补传或强推。release 精确五资产：
+仅手动触发 `.github/workflows/publish.yml`：必须引用同仓库 `.github/workflows/build.yml` 在**同一精确 SHA** 上已 `completed / success` 的 push 或手动构建，检出后树干净，两种包均经静态检查。候选 tag 为 `v0.1.0-beta.16`；任何同名 tag 已存在即拒绝，不覆盖、补传或强推。release 精确五资产：
 
-1. `IslandCanvas-0.1.0-beta.15-rootless.deb`
-2. `IslandCanvas-0.1.0-beta.15-roothide.deb`
-3. `IslandCanvas-0.1.0-beta.15-source.zip`
+1. `IslandCanvas-0.1.0-beta.16-rootless.deb`
+2. `IslandCanvas-0.1.0-beta.16-roothide.deb`
+3. `IslandCanvas-0.1.0-beta.16-source.zip`
 4. `BUILD-SOURCE.txt`
 5. `SHA256SUMS.txt`
 

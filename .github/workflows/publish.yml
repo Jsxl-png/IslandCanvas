@@ -21,14 +21,14 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
-          test "$GITHUB_REF" = refs/heads/beta15-empty-waveform-containers
+          test "$GITHUB_REF" = refs/heads/beta16-album-artwork
           gh api "repos/$REPOSITORY/actions/runs/$RUN_ID" > /tmp/build.json
           test "$(jq -r .status /tmp/build.json)" = completed
           test "$(jq -r .conclusion /tmp/build.json)" = success
           test "$(jq -r .path /tmp/build.json)" = .github/workflows/build.yml
           test "$(jq -r .head_repository.full_name /tmp/build.json)" = "$REPOSITORY"
           test "$(jq -r .head_sha /tmp/build.json)" = "$GITHUB_SHA"
-          test "$(jq -r .head_branch /tmp/build.json)" = beta15-empty-waveform-containers
+          test "$(jq -r .head_branch /tmp/build.json)" = beta16-album-artwork
           case "$(jq -r .event /tmp/build.json)" in
             push|workflow_dispatch) ;;
             *) printf 'Refusing non-exact PR/other build event\n' >&2; exit 1 ;;
@@ -61,10 +61,10 @@ jobs:
             mapfile -t packages < <(find "dist/IslandCanvas-$scheme" -type f -name '*.deb')
             test "${#packages[@]}" -eq 1
             python3 scripts/check-package.py "$scheme" "${packages[0]}"
-            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.15-$scheme.deb"
+            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.16-$scheme.deb"
             dpkg-deb --info "${packages[0]}"
           done
-          python3 scripts/source-archive.py release/IslandCanvas-0.1.0-beta.15-source.zip
+          python3 scripts/source-archive.py release/IslandCanvas-0.1.0-beta.16-source.zip
           printf 'Repository: %s\nBuild commit: %s\nBuild run: https://github.com/%s/actions/runs/%s\n' \
             "$REPOSITORY" "$BUILD_SHA" "$REPOSITORY" "$RUN_ID" > release/BUILD-SOURCE.txt
           (cd release && sha256sum *.deb *.zip BUILD-SOURCE.txt > SHA256SUMS.txt)
@@ -72,7 +72,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected=(IslandCanvas-0.1.0-beta.15-rootless.deb IslandCanvas-0.1.0-beta.15-roothide.deb IslandCanvas-0.1.0-beta.15-source.zip BUILD-SOURCE.txt SHA256SUMS.txt)
+          expected=(IslandCanvas-0.1.0-beta.16-rootless.deb IslandCanvas-0.1.0-beta.16-roothide.deb IslandCanvas-0.1.0-beta.16-source.zip BUILD-SOURCE.txt SHA256SUMS.txt)
           test "$(find release -mindepth 1 -maxdepth 1 | wc -l)" -eq 5
           for asset in "${expected[@]}"; do test -s "release/$asset"; done
           (cd release && sha256sum --check SHA256SUMS.txt)
@@ -80,12 +80,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cat > /tmp/beta15-notes.md <<EOF
-          Beta 15 empty-waveform-container conservative repair candidate; device-untested. This is a localization and conservative repair candidate, NOT a restored-visuals claim or a guarantee that waveform visuals are fixed. Only iOS 16.0–17.3.1 (inclusive) on iPhone 14 Pro/Pro Max and iPhone 15/Plus/Pro/Pro Max (closed machine allowlist: iPhone15,2; iPhone15,3; iPhone15,4; iPhone15,5; iPhone16,1; iPhone16,2). Unsupported OS/hardware fails closed; no compatibility-window fallback. Static images/GIF only (recording/album PNG/GIF), maximum 30 MiB = 31457280 bytes per raw file; old videos are rejected without deleting originals. Decode/frame/memory budgets remain. NOT a proven sandbox root cause, expanded-waveform fix or six-player certification. No device installation/injection is part of candidate preparation.
+          cat > /tmp/beta16-notes.md <<EOF
+          Beta 16 album, image-import and home UI candidate; inherited Beta 15 container scope follows; device-untested. This is a localization and conservative repair candidate, NOT a restored-visuals claim or a guarantee that waveform visuals are fixed. Only iOS 16.0–17.3.1 (inclusive) on iPhone 14 Pro/Pro Max and iPhone 15/Plus/Pro/Pro Max (closed machine allowlist: iPhone15,2; iPhone15,3; iPhone15,4; iPhone15,5; iPhone16,1; iPhone16,2). Unsupported OS/hardware fails closed; no compatibility-window fallback. Static images/GIF only (recording/album PNG/GIF), maximum 30 MiB = 31457280 bytes per raw file; old videos are rejected without deleting originals. Decode/frame/memory budgets remain. NOT a proven sandbox root cause, expanded-waveform fix or six-player certification. No device installation/injection is part of candidate preparation.
 
           The user-supplied JSON narrows expanded-waveform-subtree-unverified to layer-nonpositive at depth=1 with flags=29. Own-cache ready/pin=1, bridge acknowledged, enabled/asset/playback and geometry/capability hints do not prove display success. The new screenshot is already expanded and still shows the native waveform; a diagnostic popup may contain an older sample. Do not infer that the user failed to expand or install. These observations cannot establish that the current device container satisfies the repair predicate. Conservative repair only admits plain empty CALayer intermediate containers satisfying the strict observed public-property snapshot contract, intended to reject containers with drawing, transforms, animations or side effects. This is not a proof that all internal mechanisms or future state are without transforms, animations or side effects; no-key animation lists do not prove absence of all animations. Accepted containers continue complete child traversal; never skip the whole subtree. The exact predicate is frozen in source, not inferred from flags=29. UIControl/protected views, traversal budgets, depth, geometry and ack/lease guards remain. Inherited closed results include view-control/view-budget/layer-nonfinite/layer-nonpositive/layer-outside/layer-depth/layer-budget; bounded scalar context and any bounded container masks use the existing asynchronous file snapshot. The expanded snapshot uses schema 6 / 14-bit masks are implementation contracts, not authorization; the old subtreeFlags remain 11-bit. Container checked/passed masks are a validated pair (passed is a subset of checked), not display evidence. The BOOL gate remains fail-closed; diagnostics cannot authorize display or prove restored visuals.
 
-          The actual beta 10 package had no postinst. A still-running old MediaRemoteUI, or failed diagnostic-file writes, can leave a beta 9 record. beta 15 configure attempts one TERM each to the fixed Preferences, MediaRemoteUI and SpringBoard hosts; no force, loops, music-app or userspace restart. Missing hosts/tool or denied signals are reported without failing installation. Successful signals do NOT prove a new live version or visual output. Rootless/system command locations and a constrained RootHide jbroot resolver are supported; unavailable tools require the normal bootstrap reload action.
+          The actual beta 10 package had no postinst. A still-running old MediaRemoteUI, or failed diagnostic-file writes, can leave a beta 9 record. beta 16 configure attempts one TERM each to the fixed Preferences, MediaRemoteUI and SpringBoard hosts; no force, loops, music-app or userspace restart. Missing hosts/tool or denied signals are reported without failing installation. Successful signals do NOT prove a new live version or visual output. Rootless/system command locations and a constrained RootHide jbroot resolver are supported; unavailable tools require the normal bootstrap reload action.
 
           Own-cache trusted pin is separate from foreign sidecar identity: inaccessible foreign metadata must not become an own-cache identity failure, and neither path relaxes reader/root validation. Source/config state is distinct from remote adopted state. Media identity stays id/filename/size, not media-byte hashing.
 
@@ -97,7 +97,7 @@ jobs:
 
           Independent recording-indicator and album decorations are included, off by default, with isolated configuration and separate PNG/GIF selections, bounded decoding and previews. Recording adds rotation, opacity double-pulse heartbeat, scale and offsets only for explicitly identified recording attachments. Album adds circle, front/back rotation, scale/offset and optional replacement via an independent request/snapshot bridge. These are independently implemented; no third-party binary, device identifier or authorization whitelist is included. No recording start/stop control, camera/microphone indicator suppression or playback-aware rotation is claimed. Narrow UIKit hooks and lifecycle restoration still require device verification; static checks do not certify private class availability or visible output.
 
-          Beta 15 also restructures the existing compact controls into the independent 缩小态独立设置 pane, with 启用缩小态替换; existing keys, values and selection persist and do not drive expanded settings. Recording/album libraries now use metadata-first lists and bounded on-demand thumbnails/previews instead of decoding every item before display. Photos preserve PNG/GIF bytes and convert only validated single-frame JPEG/HEIC/HEIF to PNG; Files remain static PNG/GIF only. Imports do not auto-select or enable; rename is cancellable and shared deletion conditionally clears only matching independent slots with failure rollback. Same-asset exact-byte reuse and incremental animation updates are intended to reduce repeated work; no measured zero-stutter/zero-flicker or real-provider compatibility guarantee. A pending album request may retain only its previously authorized installed snapshot for the remainder of its original lease, never apply new settings/material or extend the lease before strict current ACK.
+          Beta 15 also restructures the existing compact controls into the independent 缩小态独立设置 pane, with 启用缩小态替换; existing keys, values and selection persist and do not drive expanded settings. Recording/album libraries now use metadata-first lists and bounded on-demand thumbnails/previews instead of decoding every item before display. Historical beta15: Photos preserve PNG/GIF bytes and convert only validated single-frame JPEG/HEIC/HEIF to PNG; Files were static PNG/GIF only. Beta16 uses content-based static image conversion and bounded GIF animation import from both sources. Refer to docs/BETA16-CHANGES.md for all new behavior. Imports do not auto-select or enable; rename is cancellable and shared deletion conditionally clears only matching independent slots with failure rollback. Same-asset exact-byte reuse and incremental animation updates are intended to reduce repeated work; no measured zero-stutter/zero-flicker or real-provider compatibility guarantee. A pending album request may retain only its previously authorized installed snapshot for the remainder of its original lease, never apply new settings/material or extend the lease before strict current ACK.
 
           Built from $BUILD_SHA in successful build run $RUN_ID. Packages and source ZIP are bound to that exact commit; SOURCE-MANIFEST.json records source-file hashes, BUILD-SOURCE.txt records provenance, and SHA256SUMS.txt covers the two packages, source ZIP and provenance. Rootless and RootHide only; choose the package matching your bootstrap. Any existing same-name tag is refused, including a tag already targeting this commit.
 
@@ -110,9 +110,9 @@ jobs:
           Inherited support scope: https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA12-SUPPORT.md
           EOF
           # Refuse every existing same tag, even if it already points to BUILD_SHA.
-          git ls-remote --tags origin refs/tags/v0.1.0-beta.15 'refs/tags/v0.1.0-beta.15^{}' > /tmp/beta15-existing-tag.txt
-          test ! -s /tmp/beta15-existing-tag.txt
-          gh release create v0.1.0-beta.15 release/* --repo "$REPOSITORY" \
+          git ls-remote --tags origin refs/tags/v0.1.0-beta.16 'refs/tags/v0.1.0-beta.16^{}' > /tmp/beta16-existing-tag.txt
+          test ! -s /tmp/beta16-existing-tag.txt
+          gh release create v0.1.0-beta.16 release/* --repo "$REPOSITORY" \
             --target "$BUILD_SHA" --prerelease \
-            --title '鹏的灵动岛跳舞 0.1.0-beta.15 — Pgg · empty-container conservative repair candidate' \
-            --notes-file /tmp/beta15-notes.md
+            --title '鹏的灵动岛跳舞 0.1.0-beta.16 — Pgg · album & image import candidate' \
+            --notes-file /tmp/beta16-notes.md

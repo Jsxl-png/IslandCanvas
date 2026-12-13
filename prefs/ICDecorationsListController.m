@@ -57,7 +57,7 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         stopKeys = [NSSet setWithArray:@[@"enabled", @"recordingEnabled", @"heartbeatEnabled",
-            @"albumEnabled", @"albumReplacementEnabled", @"albumRotation",
+            @"albumEnabled", @"albumReplacementEnabled", @"albumExpandedEnabled", @"albumHideBackdrop", @"albumRotation",
             @"rotationDirection", @"albumRotationDirection"]];
     });
     return [stopKeys containsObject:key] && [value doubleValue] == 0;

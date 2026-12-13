@@ -23,9 +23,10 @@ PREFS = (ROOT / 'prefs/ICDecorationsListController.m').read_text()
 PAGES = {name: plistlib.loads((ROOT / ('prefs/Resources/' + name + '.plist')).read_bytes())
          for name in ('Decorations', 'RecordingStyle', 'AlbumStyle')}
 BOOLS = dict(enabled=False, recordingEnabled=False, heartbeatEnabled=False,
-             albumEnabled=False, albumReplacementEnabled=False, albumCircle=True,
+             albumEnabled=False, albumReplacementEnabled=False, albumExpandedEnabled=False, albumHideBackdrop=False, albumCircle=True,
              albumRotation=True)
-NUMBERS = dict(rotationSpeed=(1, .25, 3), heartbeatSpeed=(1, .1, 3),
+NUMBERS = dict(recordingPlaybackSpeed=(1,.25,4), recordingOpacity=(1,.25,1),
+               albumPlaybackSpeed=(1,.25,4), albumOpacity=(1,0,1), rotationSpeed=(1, .25, 3), heartbeatSpeed=(1, .1, 3),
                shortcutScale=(1, .5, 5), shortcutOffset=(0, -5, 5),
                ccLeftScale=(1, .5, 5), ccRightScale=(1, .5, 5), ccOffset=(-1, -5, 5),
                albumSpeed=(.25, .1, 3), albumLeftScale=(1, .5, 1.5),

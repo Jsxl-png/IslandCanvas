@@ -120,7 +120,7 @@ class StaticContracts(unittest.TestCase):
         for token in ('kCAGravityResizeAspect', '(__bridge id)image.CGImage', 'kCAAnimationDiscrete',
                       '[values addObject:values.lastObject]', 'animation.keyTimes = self.frames.keyTimes',
                       'animation.duration = self.frames.duration', 'animation.duration = 1.0 / fabs(rate)',
-                      '@[@1, @0.18, @1, @0.35, @1]', '@[@0, @0.18, @0.36, @0.68, @1]',
+                      'fmax(.25,opacity*.18)', 'fmax(.25,opacity*.35)', '@[@0, @0.18, @0.36, @0.68, @1]',
                       '1.0 / self.heartbeatSpeed', 'didMoveToWindow', 'self.active && self.window',
                       'NSCAssert(NSThread.isMainThread'):
             self.assertIn(token, MEDIA)
@@ -135,7 +135,7 @@ class StaticContracts(unittest.TestCase):
         self.assertIn('animationForKey:ICDMContentsKey] == running', contents)
         for kind, key in (('rotation', 'ICDMRotationKey'), ('opacity', 'ICDMOpacityKey')):
             method = section(MEDIA, '- (void)update' + kind.capitalize() + ' {', '\n}')
-            change = f'if (!ICDMAnimationChange(self.{kind}Rate, rate, existing != nil)) return'
+            change = f'if (!ICDMAnimationChange(self.{kind}Rate, rate, existing != nil)' + (') return' if kind == 'rotation' else ' && self.appliedOpacityScale == self.alpha) return')
             advance = f'ICDMPhase(self.{kind}Phase, self.{kind}Rate, now - self.{kind}Time)'
             self.assertIn(change, method)
             self.assertIn(advance, method)
@@ -174,7 +174,7 @@ class StaticContracts(unittest.TestCase):
             self.assertIn(token, PREFS)
 
     def test_import_is_immutable_bytes_and_prevalidated(self):
-        for token in ('initForOpeningContentTypes:@[UTTypePNG, UTTypeGIF] asCopy:YES',
+        for token in ('initForOpeningContentTypes:@[UTTypeData] asCopy:YES',
                       'PHPickerConfigurationAssetRepresentationModeCurrent',
                       'startAccessingSecurityScopedResource', 'stopAccessingSecurityScopedResource'):
             self.assertIn(token, PREFS)
@@ -185,7 +185,7 @@ class StaticContracts(unittest.TestCase):
         importer = section(PREFS, 'static NSDictionary *ICDMImportData(', '\nstatic BOOL ICDMMaterialCandidate(')
         for token in ('NSThread.isMainThread', '!ICDecorationsCanAccessSource()',
                       '!input.length || input.length > 30u * 1024u * 1024u',
-                      'photoConversion ? ICDMPhotoPNG(input, error) : [input copy]',
+                      'ICNormalizeImport([input copy], YES, requireGIF, error)',
                       'if (!data) return nil', 'decodable = ICDecorationDecode(data) != nil',
                       'if (!decodable)', 'return nil', 'O_NOFOLLOW_ANY', 'O_EXCL',
                       'mkdirat(parent, component.fileSystemRepresentation, 0700)',
@@ -200,7 +200,7 @@ class StaticContracts(unittest.TestCase):
         self.assertLess(importer.index('ICDecorationDecode(data)'), importer.index('ICImportAsset('))
         self.assertLess(importer.index('ICDMExternalStat(&outputStat)'), importer.index('ICImportAsset('))
         self.assertLess(importer.index('ICImportAsset('), importer.index('unlinkat(directory, "material", 0)'))
-        writer = section(PREFS, 'static BOOL ICDMWriteBytes(', '\ntypedef struct')
+        writer = section(PREFS, 'static BOOL ICDMWriteBytes(', '\n// NSData from NSItemProvider')
         for token in ('while (remaining)', 'errno == EINTR', 'if (written <= 0) return NO',
                       'remaining -= (size_t)written', 'return fsync(fd) == 0'):
             self.assertIn(token, writer)
@@ -278,18 +278,18 @@ class StaticContracts(unittest.TestCase):
         for token in ('hasItemConformingToTypeIdentifier:UTTypeGIF.identifier',
                       'hasItemConformingToTypeIdentifier:UTTypePNG.identifier',
                       'provider.registeredTypeIdentifiers',
-                      '@[UTTypeJPEG.identifier, UTTypeHEIC.identifier, UTTypeHEIF.identifier]',
-                      'BOOL conversion = ![type isEqualToString:UTTypeGIF.identifier] && ![type isEqualToString:UTTypePNG.identifier]',
+                      'conformsToType:UTTypeImage',
+                      'BOOL requireGIF = [type isEqualToString:UTTypeGIF.identifier]',
                       'owner.importTicket.cancelled = YES', 'owner.importProvider = provider',
                       'owner.providerProgress = [provider loadDataRepresentationForTypeIdentifier:type',
                       'completionHandler:^(NSData *data, NSError *providerError)',
                       '!ticket.cancelled && data.length > 0', 'data.length <= 30u * 1024u * 1024u',
                       'dispatch_async(ICDMMaterialQueue()', 'NSData *snapshot = [representation copy]',
-                      'ICDMImportData(snapshot, name, conversion, &error)',
+                      'ICDMImportData(snapshot, name, requireGIF, &error)',
                       'target.importTicket != ticket', 'target.providerProgress = nil', 'target.importProvider = nil'):
             self.assertIn(token, photo)
         self.assertLess(photo.index('UTTypeGIF.identifier'), photo.index('UTTypePNG.identifier'))
-        self.assertLess(photo.index('UTTypePNG.identifier'), photo.index('UTTypeJPEG.identifier'))
+        self.assertLess(photo.index('UTTypePNG.identifier'), photo.index('conformsToType:UTTypeImage'))
         self.assertLess(photo.index('if (!type)'), photo.index('loadDataRepresentationForTypeIdentifier:type'))
         self.assertLess(photo.index('data.length <= 30u * 1024u * 1024u'),
                         photo.index('dispatch_async(ICDMMaterialQueue()'))
@@ -297,35 +297,25 @@ class StaticContracts(unittest.TestCase):
         self.assertLess(photo.index('[representation copy]'), photo.index('ICDMImportData('))
         for forbidden in ('ICDMReadExternal(', 'NSURL *', 'loadFileRepresentation', 'loadObjectOfClass',
                           'loadInPlaceFileRepresentation', 'UIImagePNGRepresentation', 'dispatch_sync(',
-                          'UTTypeImage', '@"public.image"', 'PHPhotoLibrary', 'requestAuthorization'):
+                          '@"public.image"', 'PHPhotoLibrary', 'requestAuthorization'):
             self.assertNotIn(forbidden, photo)
         self.assertIn('[_providerProgress cancel]', PREFS)
         self.assertIn('_importTicket.cancelled = YES', PREFS)
 
-    def test_photo_conversion_is_complete_static_whitelist_and_bounded_png(self):
-        conversion = section(PREFS, 'static NSData *ICDMPhotoPNG(', '\n// NSData from NSItemProvider')
-        for token in ('@[@"public.jpeg", @"public.heic", @"public.heif"]',
-                      'staticPhoto && CGImageSourceGetCount(source) == 1',
-                      'CGImageSourceGetStatus(source) == kCGImageStatusComplete',
-                      'isfinite(width) && isfinite(height)', 'width >= 1 && height >= 1',
-                      'width <= 4096 && height <= 4096', 'width * height <= 32u * 1024u * 1024u',
-                      'valid ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL',
-                      'CGDataConsumerCallbacks callbacks = {ICDMPNGPut, NULL}',
-                      'CGImageDestinationCreateWithDataConsumer', 'CFSTR("public.png"), 1, NULL',
-                      'kCGImagePropertyOrientation', 'CGImageDestinationAddImage',
-                      'CGImageDestinationFinalize(destination) && !sink.failed && output.length',
-                      'png = [output copy]', 'CFRelease(destination)', 'CGDataConsumerRelease(consumer)',
-                      'CGImageRelease(image)', 'CFRelease(source)'):
-            self.assertIn(token, conversion)
-        self.assertLess(conversion.index('BOOL valid = staticPhoto'),
-                        conversion.index('CGImageSourceCreateImageAtIndex('))
-        sink = section(PREFS, 'static size_t ICDMPNGPut(', '\nstatic NSData *ICDMPhotoPNG(')
-        self.assertIn('sink->failed || !ICDMByteRoom((size_t)CFDataGetLength(sink->bytes), count)', sink)
-        self.assertIn('sink->failed = YES; return 0', sink)
-        self.assertLess(sink.index('ICDMByteRoom('), sink.index('CFDataAppendBytes('))
+    def test_bounded_content_based_conversion(self):
+        conversion = (ROOT/'prefs/ICImageImport.h').read_text()
+        for token in ('CGImageSourceGetStatus(src) != kCGImageStatusComplete',
+                      'CGImageSourceGetStatusAtIndex(src,i) != kCGImageStatusComplete',
+                      'w >= 1 && h >= 1', 'canvas * count <= 256000000', 'kCGImageSourceCreateThumbnailWithTransform',
+                      'CGDataConsumerCallbacks callbacks = {ICInPut,NULL}', 'CGImageDestinationCreateWithDataConsumer',
+                      'CGImageDestinationFinalize(dest) && !sink.failed', 'CFRelease(dest)', 'CGDataConsumerRelease(consumer)',
+                      'CGImageRelease(frame)', 'CFRelease(source)', 'sink->failed = YES; return 0'):
+            self.assertIn(token,conversion)
+        self.assertLess(conversion.index('count > ICInLimit -'),conversion.index('CFDataAppendBytes('))
+        self.assertLess(conversion.index('canvas * count <='),conversion.index('CGImageSourceCreateThumbnailAtIndex('))
         importer = section(PREFS, 'static NSDictionary *ICDMImportData(', '\nstatic BOOL ICDMMaterialCandidate(')
-        self.assertLess(importer.index('input.length > 30u * 1024u * 1024u'), importer.index('ICDMPhotoPNG('))
-        self.assertLess(importer.index('ICDMPhotoPNG('), importer.index('ICDecorationDecode(data)'))
+        self.assertLess(importer.index('input.length > 30u * 1024u * 1024u'), importer.index('ICNormalizeImport('))
+        self.assertLess(importer.index('ICNormalizeImport('), importer.index('ICDecorationDecode(data)'))
         self.assertNotIn('UIImagePNGRepresentation', conversion)
 
     def test_preview_values_come_from_independent_snapshot(self):

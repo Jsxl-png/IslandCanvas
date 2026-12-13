@@ -102,7 +102,7 @@ def check(scheme, deb):
         subprocess.run(['dpkg-deb', '-x', str(deb), str(root)], check=True)
         arch = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Architecture'], text=True).strip()
         version = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip()
-        require(version == '0.1.0~beta15', ('Wrong Debian version', version))
+        require(version == '0.1.0~beta16', ('Wrong Debian version', version))
         require(arch == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), arch)
         source_root = pathlib.Path(__file__).resolve().parents[1]
         control_root = root / '_control'
@@ -117,7 +117,8 @@ def check(scheme, deb):
         prefs = bundle / 'IslandCanvasPrefs'
         entry_icon = library / 'PreferenceLoader/Preferences/IslandCanvas.png'
         bundle_icon = bundle / 'IslandCanvas.png'
-        for file in (dylib, prefs, bundle / 'Root.plist', bundle / 'Expanded.plist', bundle / 'Info.plist', bundle_icon, entry_icon,
+        home_badge = bundle / 'HomeBadge.png'
+        for file in (dylib, prefs, bundle / 'Root.plist', bundle / 'Expanded.plist', bundle / 'Info.plist', bundle_icon, home_badge, entry_icon,
                      library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist',
                      library / 'PreferenceLoader/Preferences/IslandCanvas.plist'):
             require(file.is_file() and file.stat().st_size > 0, str(file))
@@ -130,8 +131,8 @@ def check(scheme, deb):
         require('expandedEnabled' in keys and 'expandedMode' not in keys and all(k.startswith('expanded') for k in keys), 'Expanded keys not isolated')
         entry_filter = plistlib.loads((library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist').read_bytes())
         require(set(entry_filter['Filter']['Bundles']) == {'com.apple.springboard', 'com.apple.MediaRemoteUI'}, 'Incorrect process filter')
-        require(info['CFBundleShortVersionString'] == '0.1.0-beta.15', 'Wrong Preferences display version')
-        require(info['CFBundleVersion'] == '15', 'Wrong Preferences build')
+        require(info['CFBundleShortVersionString'] == '0.1.0-beta.16', 'Wrong Preferences display version')
+        require(info['CFBundleVersion'] == '16', 'Wrong Preferences build')
         for marker in (b'ICExpandedState', b'ICExpandedMediaView', b'MRUActivityNowPlayingView', b'bridge-request.plist'):
             for binary in macho_slices(dylib.read_bytes()):
                 require(marker in binary, ('Expanded integration missing in slice', marker))
@@ -161,6 +162,7 @@ def check(scheme, deb):
             require(small[:8] == b'\x89PNG\r\n\x1a\n', 'Not a PNG')
             require(struct.unpack('>IIBB', small[16:26]) == (29*scale, 29*scale, 8, 2), 'Settings icon not 29pt')
         require(bundle_icon.read_bytes() != (source_root / 'branding/icon.png').read_bytes(), 'Raw store icon used in Settings')
+        require(home_badge.read_bytes() == (source_root / 'prefs/Resources/HomeBadge.png').read_bytes() == (source_root / 'branding/icon.png').read_bytes(), 'Home card icon mismatch')
         fields = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Name', 'Author', 'Maintainer'], text=True)
         require('Name: 鹏的灵动岛跳舞' in fields and 'Author: Pgg' in fields and 'Maintainer: Pgg' in fields, fields)
         binaries = {str(p.relative_to(prefix)): inspect_macho(p) for p in (dylib, prefs)}

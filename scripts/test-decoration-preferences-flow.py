@@ -18,13 +18,14 @@ HEADER = (ROOT / 'prefs/ICDecorationsListController.h').read_text()
 SCHEMA = (ROOT / 'Shared/ICDecorations.h').read_text()
 PAGES = {name: plistlib.loads((ROOT / ('prefs/Resources/' + name + '.plist')).read_bytes())
          for name in ('Decorations', 'RecordingStyle', 'AlbumStyle')}
-NUMBERS = dict(rotationSpeed=(1, .25, 3), heartbeatSpeed=(1, .1, 3),
+NUMBERS = dict(recordingPlaybackSpeed=(1,.25,4), recordingOpacity=(1,.25,1),
+               albumPlaybackSpeed=(1,.25,4), albumOpacity=(1,0,1), rotationSpeed=(1, .25, 3), heartbeatSpeed=(1, .1, 3),
                shortcutScale=(1, .5, 5), shortcutOffset=(0, -5, 5),
                ccLeftScale=(1, .5, 5), ccRightScale=(1, .5, 5), ccOffset=(-1, -5, 5),
                albumSpeed=(.25, .1, 3), albumLeftScale=(1, .5, 1.5),
                albumRightScale=(1, .5, 1.5), albumLeftOffset=(0, -5, 5))
 BOOLS = dict(enabled=False, recordingEnabled=False, heartbeatEnabled=False,
-             albumEnabled=False, albumReplacementEnabled=False, albumCircle=True, albumRotation=True)
+             albumEnabled=False, albumReplacementEnabled=False, albumExpandedEnabled=False, albumHideBackdrop=False, albumCircle=True, albumRotation=True)
 DIRECTIONS = dict(rotationDirection=1, albumRotationDirection=1)
 STOPS = set(BOOLS) - {'albumCircle'} | set(DIRECTIONS)
 DEFAULTS = dict(BOOLS, **{k: v[0] for k, v in NUMBERS.items()}, **DIRECTIONS,
@@ -167,10 +168,10 @@ class UIResourceContracts(unittest.TestCase):
     def test_context_groups_and_no_auto_enable_or_migration(self):
         recording = {i['key'] for i in PAGES['RecordingStyle']['items'] if 'key' in i}
         album = {i['key'] for i in PAGES['AlbumStyle']['items'] if 'key' in i}
-        self.assertEqual(recording, {'recordingEnabled', 'heartbeatEnabled', 'rotationDirection',
+        self.assertEqual(recording, {'recordingPlaybackSpeed', 'recordingOpacity', 'recordingEnabled', 'heartbeatEnabled', 'rotationDirection',
                                     'rotationSpeed', 'heartbeatSpeed', 'shortcutScale', 'shortcutOffset',
                                     'ccLeftScale', 'ccRightScale', 'ccOffset'})
-        self.assertEqual(album, {'albumEnabled', 'albumReplacementEnabled', 'albumCircle', 'albumRotation',
+        self.assertEqual(album, {'albumPlaybackSpeed', 'albumOpacity', 'albumExpandedEnabled', 'albumHideBackdrop', 'albumEnabled', 'albumReplacementEnabled', 'albumCircle', 'albumRotation',
                                 'albumRotationDirection', 'albumSpeed', 'albumLeftScale', 'albumRightScale', 'albumLeftOffset'})
         self.assertTrue(recording.isdisjoint(album))
         for name, expected in [('RecordingStyle', {'快捷入口样式', '控制中心样式'}), ('AlbumStyle', {'专辑布局'})]:

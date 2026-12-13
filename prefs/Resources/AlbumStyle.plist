@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>专辑独立样式</string>
 			<key>footerText</key>
-			<string>仅限首页列出的 iOS 16.0–17.3.1 原生灵动岛 iPhone；无岛与 iPad 不支持。此页不改变紧凑态、展开态或录屏点参数。专辑开关与自选素材替换分别控制，另受独立装饰总开关约束；默认均关闭。仅匹配明确的原生专辑宿主，不代表已通过 MediaRemoteUI 跨容器渲染或真机视觉验收。</string>
+			<string>缩小与展开共用已选专辑素材，可分别开启。关闭展开替换时保留原生封面。隐藏遮罩仅作用于左侧自选素材，不去除图片本身的背景。需开启独立装饰总开关。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -34,9 +34,41 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>label</key>
-			<string>使用自选专辑素材</string>
+			<string>缩小态使用自选专辑素材</string>
 			<key>key</key>
 			<string>albumReplacementEnabled</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>展开灵动岛专辑</string>
+			<key>key</key>
+			<string>albumExpandedEnabled</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>隐藏专辑背后遮罩</string>
+			<key>key</key>
+			<string>albumHideBackdrop</string>
 			<key>default</key>
 			<false/>
 			<key>defaults</key>
@@ -52,7 +84,7 @@
 			<key>label</key>
 			<string>专辑素材</string>
 			<key>footerText</key>
-			<string>使用独立素材页选择静态 PNG / GIF，单文件最多 30 MiB（31,457,280 字节；31457280 bytes），仍受帧数、尺寸与解码预算限制。不接受视频，历史视频不会加载。偏好仅保存素材 UUID；导入或选用不会自动开启装饰或替换。</string>
+			<string>相册和文件均可导入。系统支持的静态图片转存为 PNG，GIF 保留动画。单文件最多 30 MiB（31,457,280 字节；31457280 bytes），仍有解码限制，不接受视频。选用不会自动启用。 播放速度仅影响 GIF，1.00 为原速。透明度 1.00 为完全显示。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -61,6 +93,54 @@
 			<string>选择专辑素材</string>
 			<key>action</key>
 			<string>openAlbumLibrary</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>label</key>
+			<string>播放速度</string>
+			<key>key</key>
+			<string>albumPlaybackSpeed</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+			<key>cellClass</key>
+			<string>ICDecorationSliderCell</string>
+			<key>height</key>
+			<integer>100</integer>
+			<key>min</key>
+			<real>0.25</real>
+			<key>max</key>
+			<real>4.0</real>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>label</key>
+			<string>透明度</string>
+			<key>key</key>
+			<string>albumOpacity</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+			<key>cellClass</key>
+			<string>ICDecorationSliderCell</string>
+			<key>height</key>
+			<integer>100</integer>
+			<key>min</key>
+			<real>0.0</real>
+			<key>max</key>
+			<real>1.0</real>
 		</dict>
 		<dict>
 			<key>cell</key>

@@ -138,7 +138,7 @@ class Contracts(unittest.TestCase):
             self.assertIn(required, files)
         self.assertLess(files.index('startAccessingSecurityScopedResource'),
                         files.index('dispatch_async(ICDMMaterialQueue()'))
-        self.assertIn('initForOpeningContentTypes:@[UTTypePNG, UTTypeGIF] asCopy:YES', P)
+        self.assertIn('initForOpeningContentTypes:@[UTTypeData] asCopy:YES', P)
         reader = part(P, 'static NSData *ICDMReadExternal(', 'static BOOL ICDMWriteBytes')
         self.assertIn('O_NOFOLLOW_ANY', reader)
         self.assertIn('ICDMExternalStat(&st)', reader)
@@ -152,22 +152,21 @@ class Contracts(unittest.TestCase):
                          'NSData *snapshot = [representation copy]', 'ticket.cancelled'):
             self.assertIn(required, photo)
         self.assertLess(photo.index('UTTypeGIF.identifier'), photo.index('UTTypePNG.identifier'))
-        for required in ('UTTypeJPEG.identifier', 'UTTypeHEIC.identifier', 'UTTypeHEIF.identifier'):
+        for required in ('conformsToType:UTTypeImage', 'provider.registeredTypeIdentifiers', 'BOOL requireGIF'):
             self.assertIn(required, photo)
         for forbidden in ('loadObjectOfClass', 'loadFileRepresentationForTypeIdentifier',
                           'loadInPlaceFileRepresentation', 'PHPhotoLibrary', 'requestAuthorization'):
             self.assertNotIn(forbidden, photo)
 
     def test_photo_conversion_cannot_flatten_gif_or_apng(self):
-        convert = part(P, 'static NSData *ICDMPhotoPNG(', '// NSData from NSItemProvider')
-        for required in ('@"public.jpeg"', '@"public.heic"', '@"public.heif"',
-                         'CGImageSourceGetCount(source) == 1', 'width <= 4096',
-                         'height <= 4096', 'CGImageSourceGetStatus(source)',
+        convert = (ROOT/'prefs/ICImageImport.h').read_text()
+        for required in ('if (requireGIF && !gif)', 'CGImageSourceGetCount(src)',
+                         'animated && !(gif || png || webp)', 'CGImageSourceGetCount(check) == outCount',
                          'CGImageDestinationCreateWithDataConsumer', '!sink.failed',
-                         'CGDataConsumerRelease(consumer)'):
+                         'CGDataConsumerRelease(consumer)', 'kCGImagePropertyGIFDelayTime'):
             self.assertIn(required, convert)
-        self.assertNotIn('@"public.png"', convert)
-        self.assertNotIn('@"com.compuserve.gif"', convert)
+        self.assertNotIn('NSTemporaryDirectory()',P)
+        self.assertIn('ICDMPhysicalPath(ICRootDirectory())',P)
         importer = part(P, 'static NSDictionary *ICDMImportData(', 'static BOOL ICDMMaterialCandidate(')
         self.assertLess(importer.index('ICDecorationDecode(data)'), importer.index('ICImportAsset('))
         for required in ('O_NOFOLLOW_ANY', '0700', '0600', 'O_EXCL',

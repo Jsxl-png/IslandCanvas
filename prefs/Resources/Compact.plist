@@ -56,6 +56,22 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>素材库</string>
+			<key>footerText</key>
+			<string>此入口仅选择紧凑态素材，不影响展开态、录屏点或专辑。仅接受静态图片 / GIF，单文件最多 30 MiB（31,457,280 字节）；不接受视频，历史视频素材不会加载。可导入、预览、重命名、选择或删除设备本地素材，选材不会自动启用。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>打开素材库</string>
+			<key>action</key>
+			<string>openLibrary</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>外观与速度</string>
 			<key>footerText</key>
 			<string>仅静态图片与 GIF；GIF 使用这里的播放速度。单文件最多 30 MiB（31,457,280 字节；31457280 bytes），仍受解码预算限制。偏移量以屏幕点为单位。</string>
@@ -261,22 +277,6 @@
 			<string>readPreferenceValue:</string>
 			<key>set</key>
 			<string>setPreferenceValue:specifier:</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>素材库</string>
-			<key>footerText</key>
-			<string>此入口仅选择紧凑态素材，不影响展开态、录屏点或专辑。仅接受静态图片 / GIF，单文件最多 30 MiB（31,457,280 字节）；不接受视频，历史视频素材不会加载。可导入、预览、重命名、选择或删除设备本地素材，选材不会自动启用。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>打开素材库</string>
-			<key>action</key>
-			<string>openLibrary</string>
 		</dict>
 		<dict>
 			<key>cell</key>

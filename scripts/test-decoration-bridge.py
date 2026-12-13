@@ -101,7 +101,7 @@ class BridgeContracts(unittest.TestCase):
                        re.findall(r'X\((\w+),\s*(-?\d+)\)', defaults)})
         for key in ('recordingSelectedID', 'albumSelectedID'):
             config[key] = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'
-        self.assertEqual(len(config), 22)
+        self.assertEqual(len(config), 28)
         limit = 31457280
         for size in (0, 1, 8*1024*1024+1, limit-1, limit, limit+1):
             raw = {'schema': 1, 'requestID': 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',

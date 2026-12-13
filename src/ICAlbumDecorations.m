@@ -6,6 +6,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <dispatch/dispatch.h>
 #import <mach-o/dyld.h>
 #import <notify.h>
@@ -143,7 +144,11 @@ static void ICADRefresh(void);
 @property(nonatomic) BOOL hasTransform, hasRadius, hasMasks, hasClips, hasContents, seen;
 @property(nonatomic, weak) ICADState *state;
 @property(nonatomic, strong) ICDecorationFrames *frames;
-@property(nonatomic) double spin, phase, phaseTime;
+@property(nonatomic) double spin, phase, phaseTime, playback;
+@property(nonatomic) BOOL hasOpacity;
+@property(nonatomic) float originalOpacity, appliedOpacity;
+- (void)applyOpacity:(float)opacity;
+- (void)restoreOpacity;
 - (void)restoreGeometry;
 - (void)restoreShape;
 - (void)restoreRotation;
@@ -188,7 +193,21 @@ static void ICADRefresh(void);
     }
     self.spin = 0;
 }
+- (void)restoreOpacity {
+    CALayer *layer = self.layer;
+    if (self.hasOpacity && layer && objc_getAssociatedObject(layer, &ICADLayerKey) == self &&
+        layer.opacity == self.appliedOpacity) layer.opacity = self.originalOpacity;
+    self.hasOpacity = NO;
+}
+- (void)applyOpacity:(float)opacity {
+    CALayer *layer = self.layer;
+    if (!self.hasOpacity || layer.opacity != self.appliedOpacity) self.originalOpacity = layer.opacity;
+    self.appliedOpacity = self.originalOpacity * opacity;
+    self.hasOpacity = YES;
+    if (layer.opacity != self.appliedOpacity) layer.opacity = self.appliedOpacity;
+}
 - (void)restoreContents {
+    [self restoreOpacity];
     CALayer *layer = self.layer;
     if (!layer || objc_getAssociatedObject(layer, &ICADLayerKey) != self) return;
     CAAnimation *animation = [layer animationForKey:ICADContentsKey];
@@ -212,6 +231,9 @@ static void ICADRefresh(void);
 @property(nonatomic, weak) UIView *root;
 @property(nonatomic, strong) NSMutableArray<ICADLayerSnapshot *> *snapshots;
 @property(nonatomic) NSUInteger hookDepth;
+@property(nonatomic) BOOL expanded, left, transitionQueued;
+@property(nonatomic, strong) CALayer *clearArt;
+- (void)detachArt;
 - (void)restore;
 @end
 @implementation ICADState
@@ -220,13 +242,18 @@ static void ICADRefresh(void);
     return self;
 }
 - (void)restore {
+    [self detachArt];
     // Registry, not tree matching: detached, renamed and non-square layers too.
     for (ICADLayerSnapshot *snapshot in self.snapshots) [snapshot restore];
     [self.snapshots removeAllObjects];
 }
+- (void)detachArt {
+    [self.clearArt removeFromSuperlayer]; self.clearArt = nil;
+}
 - (void)dealloc {
+    CALayer *art = _clearArt;
     NSArray *snapshots = [_snapshots copy];
-    dispatch_block_t cleanup = ^{ for (ICADLayerSnapshot *snapshot in snapshots) [snapshot restore]; };
+    dispatch_block_t cleanup = ^{ [art removeFromSuperlayer]; for (ICADLayerSnapshot *snapshot in snapshots) [snapshot restore]; };
     if (NSThread.isMainThread) cleanup(); else dispatch_async(dispatch_get_main_queue(), cleanup);
 }
 @end
@@ -287,13 +314,63 @@ static UIView *ICADMatch(UIView *root) {
         if (package) return nil; // Ambiguous package: never pick a prefix winner.
         package = child;
     }
-    return package && !package.hidden && isfinite(package.alpha) && package.alpha > .001 &&
+    ICADLayerSnapshot *base = objc_getAssociatedObject(package.layer,&ICADLayerKey);
+    BOOL owned = base.hasOpacity && base.state.clearArt.superlayer == root.layer && base.originalOpacity > .001 &&
+        base.appliedOpacity == 0 && package.layer.opacity == 0;
+    return package && !package.hidden && isfinite(package.alpha) && (package.alpha > .001 || owned) &&
         ICADFiniteRect(package.bounds) ? package : nil;
+}
+// The music accessory can be reparented for the detached minimal island.
+// Prefer the native expansion bit; never classify a compact right bubble as
+// expanded merely because it was re-laid out or appears on another side.
+static int ICADPresentation(UIView *root, UIView *package, BOOL *left) {
+    UIWindow *window = root.window;
+    CGPoint center = [package convertPoint:CGPointMake(CGRectGetMidX(package.bounds),CGRectGetMidY(package.bounds)) toView:window];
+    int side = ICADSide(center.x,window.bounds.origin.x,window.bounds.size.width);
+    if (!isfinite(center.y)) return -1;
+    *left = side < 0;
+    BOOL compact = ICADCompact(root.bounds.size.width,root.bounds.size.height);
+    Class player = NSClassFromString(@"MRUActivityNowPlayingView");
+    Class owner = NSClassFromString(@"MRUActivityNowPlayingViewController");
+    UIView *v = root.superview;
+    for (unsigned i = 0; v && i < 16; ++i, v = v.superview) {
+        if (!player || ![v isKindOfClass:player]) continue;
+        CGPoint local = [package convertPoint:CGPointMake(CGRectGetMidX(package.bounds),CGRectGetMidY(package.bounds)) toView:v];
+        if (ICADFiniteRect(v.bounds) && v.bounds.size.width >= 300 && CGRectContainsPoint(v.bounds,local))
+            *left = local.x < CGRectGetMidX(v.bounds);
+        SEL getter = NSSelectorFromString(@"_viewControllerForAncestor");
+        Method get = class_getInstanceMethod(object_getClass(v),getter);
+        if (!get || method_getNumberOfArguments(get)!=2 || method_getTypeEncoding(get)[0]!='@') break;
+        UIViewController *vc = ((id (*)(id,SEL))objc_msgSend)(v,getter);
+        if (!owner || ![vc isKindOfClass:owner] || vc.viewIfLoaded != v) break;
+        SEL sel = NSSelectorFromString(@"isExpanded");
+        Method method = class_getInstanceMethod(object_getClass(vc),sel);
+        SEL visibleSelector = NSSelectorFromString(@"isOnScreen");
+        Method visibleMethod = class_getInstanceMethod(object_getClass(vc),visibleSelector);
+        if (!method || !visibleMethod || method_getNumberOfArguments(method)!=2 ||
+            method_getNumberOfArguments(visibleMethod)!=2 ||
+            !strchr("Bc",method_getTypeEncoding(method)[0]) ||
+            !strchr("Bc",method_getTypeEncoding(visibleMethod)[0])) break;
+        BOOL expanded = ((BOOL (*)(id,SEL))objc_msgSend)(vc,sel);
+        BOOL onScreen = ((BOOL (*)(id,SEL))objc_msgSend)(vc,visibleSelector);
+        if (expanded) {
+            if (!onScreen) return -1;
+            if (*left) return 1;
+            return compact ? 0 : -1;
+        }
+        if (compact) return 0;
+        break;
+    }
+    if (compact) return 0;
+    // A detached leading accessory can live outside the player hierarchy.
+    // Only the original exact artwork + package match is eligible here.
+    CGFloat w = root.bounds.size.width, h = root.bounds.size.height;
+    return *left && h > 30 && h <= 120 && w >= 24 && w <= 140 ? 1 : -1;
 }
 static void ICADGeometry(ICADState *state, UIView *root, UIView *package) {
     ICADLayerSnapshot *snapshot = ICADOwn(state, package.layer);
     NSDictionary *config = ICADConfiguration;
-    if (![config[@"albumEnabled"] boolValue] ||
+    if (state.expanded || ![config[@"albumEnabled"] boolValue] ||
         !ICADCompact(root.bounds.size.width, root.bounds.size.height)) { [snapshot restoreGeometry]; return; }
     UIWindow *window = root.window;
     CGPoint center = [package convertPoint:CGPointMake(CGRectGetMidX(package.bounds),
@@ -342,7 +419,7 @@ static void ICADDecorateLayer(ICADState *state, CALayer *layer, int role) {
     NSDictionary *config = ICADConfiguration;
     ICADLayerSnapshot *snapshot = ICADOwn(state, layer);
     if (role == 1) {
-        [snapshot restoreRotation]; [snapshot restoreContents];
+        [snapshot restoreRotation]; [snapshot restoreContents]; [snapshot restoreOpacity];
         if ([config[@"albumEnabled"] boolValue] && [config[@"albumCircle"] boolValue]) {
             if (!snapshot.hasRadius || layer.cornerRadius != snapshot.appliedRadius)
                 snapshot.originalRadius = layer.cornerRadius;
@@ -378,13 +455,17 @@ static void ICADDecorateLayer(ICADState *state, CALayer *layer, int role) {
         [layer addAnimation:animation forKey:ICADRotationKey];
     }
     // Replacement has its own switch; a failed/empty material never blanks art.
-    if (![config[@"albumReplacementEnabled"] boolValue] || !ICADFrames) {
-        [snapshot restoreContents]; return;
+    BOOL replace = state.expanded ? [config[@"albumExpandedEnabled"] boolValue] : [config[@"albumReplacementEnabled"] boolValue];
+    if (!replace || !ICADFrames) {
+        [snapshot restoreContents]; [snapshot restoreOpacity]; return;
     }
     existing = [layer animationForKey:ICADContentsKey];
     owned = [[existing valueForKey:ICADAnimationOwnerKey] isEqual:snapshot.token];
     if (existing && !owned) return;
-    BOOL sameFrames = snapshot.frames == ICADFrames;
+    double playback = [config[@"albumPlaybackSpeed"] doubleValue];
+    [snapshot applyOpacity:[config[@"albumOpacity"] floatValue]];
+    BOOL sameFrames = snapshot.frames == ICADFrames && snapshot.playback == playback;
+    snapshot.playback = playback;
     if (!snapshot.hasContents || layer.contents != snapshot.appliedContents)
         snapshot.originalContents = layer.contents;
     snapshot.hasContents = YES; snapshot.frames = ICADFrames;
@@ -398,7 +479,7 @@ static void ICADDecorateLayer(ICADState *state, CALayer *layer, int role) {
         [values addObject:values.lastObject];
         CAKeyframeAnimation *animation = [CAKeyframeAnimation animationWithKeyPath:@"contents"];
         animation.values = values; animation.keyTimes = ICADFrames.keyTimes;
-        animation.duration = ICADFrames.duration; animation.repeatCount = HUGE_VALF;
+        animation.duration = ICADFrames.duration / playback; animation.repeatCount = HUGE_VALF;
         animation.beginTime = [layer convertTime:ICADAnimationEpoch fromLayer:nil];
         animation.calculationMode = kCAAnimationDiscrete;
         animation.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
@@ -412,13 +493,48 @@ static void ICADApply(ICADState *state) {
     if (!root || !ICADFresh() || ![ICADConfiguration[@"enabled"] boolValue]) { [state restore]; return; }
     UIView *package = ICADMatch(root);
     if (!package) { [state restore]; return; }
+    BOOL left = NO;
+    int presentation = -1;
+    @try { presentation = ICADPresentation(root,package,&left); }
+    @catch (__unused NSException *exception) { [state restore]; return; }
+    state.expanded = presentation == 1; state.left = left;
+    if (presentation < 0 || (state.expanded &&
+        (![ICADConfiguration[@"albumExpandedEnabled"] boolValue] || !ICADFrames))) {
+        [state restore]; return;
+    }
     for (ICADLayerSnapshot *snapshot in state.snapshots) snapshot.seen = NO;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
         ICADGeometry(state, root, package);
+        BOOL replace = [ICADConfiguration[state.expanded ? @"albumExpandedEnabled" : @"albumReplacementEnabled"] boolValue];
+        BOOL transparent = left && replace && ICADFrames && [ICADConfiguration[@"albumHideBackdrop"] boolValue];
+        ICADLayerSnapshot *base = ICADOwn(state,package.layer);
+        if (transparent) {
+            // Keep the original package intact. A private sibling replaces only
+            // this album package, not its accessory, the island, or any control.
+            CGRect box = [package convertRect:package.bounds toView:root];
+            if (!ICADFiniteRect(box)) { [state restore]; return; }
+            CGFloat d = MIN(box.size.width,box.size.height);
+            CALayer *art = state.clearArt;
+            if (!art) {
+                state.clearArt = art = [CALayer layer];
+                art.contentsGravity = kCAGravityResizeAspect;
+            }
+            if (art.superlayer != root.layer) [root.layer insertSublayer:art above:package.layer];
+            art.bounds = CGRectMake(0,0,d,d);
+            art.position = CGPointMake(CGRectGetMidX(box),CGRectGetMidY(box));
+            art.cornerRadius = [ICADConfiguration[@"albumEnabled"] boolValue] &&
+                [ICADConfiguration[@"albumCircle"] boolValue] ? d/2 : 0;
+            art.masksToBounds = art.cornerRadius > 0;
+            ICADDecorateLayer(state,art,2);
+            if (!art.contents || art.superlayer != root.layer) { [state restore]; return; }
+            [base applyOpacity:0];
+        } else {
+            [base restoreOpacity]; [state detachArt];
+        }
         // Breadth-first: <=20 nodes at EACH depth, depth 0..7, <=160 total.
         // Restore never reuses this bounded discovery tree.
-        NSArray<CALayer *> *level = @[package.layer];
+        NSArray<CALayer *> *level = transparent ? @[] : @[package.layer];
         unsigned total = 0;
         for (unsigned depth = 0; depth <= 7 && level.count; ++depth) {
             NSMutableArray *next = [NSMutableArray arrayWithCapacity:20];
@@ -455,7 +571,7 @@ static void ICADRefresh(void) {
 static void ICADPrepareNativeLayout(ICADState *state) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     for (ICADLayerSnapshot *snapshot in state.snapshots) {
-        [snapshot restoreGeometry];
+        [snapshot restoreGeometry]; [snapshot restoreOpacity];
         // Expose native MODEL contents/shape for layout's reads, without
         // removing owned presentation animations or their phase. Reapply in
         // the same transaction, so layout cannot turn old replacement pixels
@@ -497,7 +613,18 @@ static ICADState *ICADBefore(id object, BOOL structural) {
     return state;
 }
 static void ICADAfter(ICADState *state) {
-    if (state && --state.hookDepth == 0) ICADApply(state);
+    if (!state || --state.hookDepth != 0) return;
+    ICADApply(state);
+    // A minimal/leading hand-off can finish after this layout. Re-evaluate
+    // the current host, never a retained old material or lease.
+    if (state.transitionQueued || !state.root.window || !ICADFrames || !ICADFresh()) return;
+    state.transitionQueued = YES;
+    __weak ICADState *weakState = state;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ICADState *current = weakState;
+        current.transitionQueued = NO;
+        if (current && !current.hookDepth) ICADApply(current);
+    });
 }
 static void ICADLayout(id object, SEL command) {
     BOOL main = NSThread.isMainThread;
@@ -507,19 +634,34 @@ static void ICADLayout(id object, SEL command) {
     @finally { ICADAfter(state); if (main) [CATransaction commit]; }
 }
 static void ICADPackage(id object, SEL command) {
+    BOOL transaction = NSThread.isMainThread && ICADFrames && ICADFresh();
+    if (transaction) { [CATransaction begin]; [CATransaction setDisableActions:YES]; }
     ICADState *state = ICADBefore(object, YES);
     @try { ((void (*)(id, SEL))ICADPackageOriginal)(object, command); }
-    @finally { ICADAfter(state); }
+    @finally { ICADAfter(state); if (transaction) [CATransaction commit]; }
 }
 static void ICADImage(id object, SEL command, id image, BOOL animated) {
+    BOOL transaction = NSThread.isMainThread && ICADFrames && ICADFresh();
+    if (transaction) { [CATransaction begin]; [CATransaction setDisableActions:YES]; }
     ICADState *state = ICADBefore(object, YES);
-    @try { ((void (*)(id, SEL, id, BOOL))ICADImageOriginal)(object, command, image, animated); }
-    @finally { ICADAfter(state); }
+    @try {
+        if (transaction && state) {
+            UIView *package = ICADMatch(object); BOOL left = NO;
+            @try {
+                int mode = package ? ICADPresentation(object,package,&left) : -1;
+                if (mode >= 0 && [ICADConfiguration[@"enabled"] boolValue] &&
+                    [ICADConfiguration[mode ? @"albumExpandedEnabled" : @"albumReplacementEnabled"] boolValue]) animated = NO;
+            } @catch (__unused NSException *ignored) { }
+        }
+        ((void (*)(id, SEL, id, BOOL))ICADImageOriginal)(object, command, image, animated); }
+    @finally { ICADAfter(state); if (transaction) [CATransaction commit]; }
 }
 static void ICADMove(id object, SEL command) {
+    BOOL transaction = NSThread.isMainThread && ICADFrames && ICADFresh();
+    if (transaction) { [CATransaction begin]; [CATransaction setDisableActions:YES]; }
     ICADState *state = ICADBefore(object, YES);
     @try { ((void (*)(id, SEL))ICADMoveOriginal)(object, command); }
-    @finally { ICADAfter(state); }
+    @finally { ICADAfter(state); if (transaction) [CATransaction commit]; }
 }
 static BOOL ICADType(Method method, unsigned index, const char *expected, BOOL result) {
     char *type = result ? method_copyReturnType(method) : method_copyArgumentType(method, index);
@@ -634,6 +776,7 @@ static void ICADRead(void) {
                             [CATransaction begin]; [CATransaction setDisableActions:YES];
                             for (CALayer *layer in ICADOwnedLayers.allObjects)
                                 [(ICADLayerSnapshot *)objc_getAssociatedObject(layer, &ICADLayerKey) restoreContents];
+                            for (ICADState *state in ICADStates.allObjects) [state detachArt];
                             [CATransaction commit];
                             ICADFrames = nil; ICADAsset = nil;
                         }
@@ -670,6 +813,12 @@ static void ICADRead(void) {
                         else {
                             BOOL changed = ![ICADConfiguration isEqual:envelope[@"configuration"]] || ICADAsset != asset;
                             if (ICADFrames != frames) ICADAnimationEpoch = monotonic;
+                            else if (frames) {
+                                double old = [ICADConfiguration[@"albumPlaybackSpeed"] doubleValue];
+                                double rate = [envelope[@"configuration"][@"albumPlaybackSpeed"] doubleValue];
+                                if (rate > 0 && old != rate)
+                                    ICADAnimationEpoch = monotonic - fmod((monotonic - ICADAnimationEpoch) * old, frames.duration) / rate;
+                            }
                             ICADConfiguration = envelope[@"configuration"]; ICADAsset = asset; ICADFrames = frames;
                             ICADArmLease();
                             if (changed) ICADRefresh();

@@ -382,7 +382,7 @@ static int ICOpenExpandedOwnCache(void) {
 static const char *ICBFindContainer(BOOL retry) { (void)retry; return "/foreign/container"; }
 static int ICBOpenAbsolute(const char *path) { (void)path; return 10; }
 static BOOL ICBContainerMatches(int fd) {
-    if (fd != 10) bad++; sidecars++; errno = EACCES; return sidecar_valid;
+    if (fd != 10) { bad++; } sidecars++; errno = EACCES; return sidecar_valid;
 }
 static int ICBDirectoryAt(int parent, const char *name, BOOL create, BOOL privateMode) {
     return ICBDirectoryAtWithStatus(parent, name, create, privateMode, NULL);

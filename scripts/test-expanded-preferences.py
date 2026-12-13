@@ -176,7 +176,7 @@ class ExpandedPreferencesContracts(unittest.TestCase):
     def test_root_keeps_old_library_and_diagnostics_actions(self):
         actions = [item['action'] for item in COMPACT_PLIST['items'] if 'action' in item]
         self.assertEqual(actions, ['openLibrary', 'showRuntimeStatus'])
-        self.assertEqual([i['action'] for i in ROOT_PLIST['items'] if 'action' in i], ['showRuntimeStatus'])
+        self.assertEqual([i['action'] for i in ROOT_PLIST['items'] if 'action' in i], [])
         for action in actions:
             self.assertIn('- (void)' + action + ' {', PREFS)
         old = method(PREFS, '- (void)openLibrary')
@@ -191,7 +191,7 @@ class ExpandedPreferencesContracts(unittest.TestCase):
         self.assertEqual(links[0]['label'], '展开态独立设置')
         self.assertNotIn('key', links[0])
         self.assertNotIn('enabled', links[0])
-        self.assertIn('当前小岛', str(ROOT_PLIST))
+        self.assertIn('选择小岛素材', str(ROOT_PLIST))
 
     def test_subclass_and_bundle_include_only_one_new_controller(self):
         self.assertIn('ICExpandedListController : ICRootListController', EXPANDED_H)

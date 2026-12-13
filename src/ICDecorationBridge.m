@@ -479,10 +479,10 @@ static void ICDBPublish(BOOL forced) {
     uint64_t generation = ICDBGenerationSnapshot();
     NSDictionary *config = ICReadDecorations();
     if (!config) return;
-    BOOL active = [config[@"enabled"] boolValue] &&
-        ([config[@"albumEnabled"] boolValue] || [config[@"albumReplacementEnabled"] boolValue]);
+    BOOL wantsArt = [config[@"albumReplacementEnabled"] boolValue] || [config[@"albumExpandedEnabled"] boolValue];
+    BOOL active = [config[@"enabled"] boolValue] && ([config[@"albumEnabled"] boolValue] || wantsArt);
     if (!active && !forced) return;
-    BOOL replace = active && [config[@"albumReplacementEnabled"] boolValue] &&
+    BOOL replace = active && wantsArt &&
         [config[@"albumSelectedID"] length];
     // Source acquisition precedes all target locks. A missing/deleted/invalid
     // replacement never blanks the original; styles can remain independent.

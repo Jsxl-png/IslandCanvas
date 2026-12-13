@@ -2,6 +2,7 @@
 // Independent recording-only runtime. All UIKit state belongs to the main queue.
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dispatch/dispatch.h>
@@ -161,6 +162,10 @@ static ICRSnapshot *ICRCurrent;
 @property(nonatomic) UIViewContentMode savedContentMode;
 - (void)restore;
 - (void)reconcile;
+- (void)reconcileNow;
+- (void)restoreNow;
+@property(nonatomic) BOOL retryingTransition;
+@property(nonatomic) NSUInteger transition;
 @end
 
 @implementation ICRPortal
@@ -179,6 +184,17 @@ static ICRSnapshot *ICRCurrent;
 }
 @end
 @implementation ICRLocalView
+// A visible, identified SpringBoard accessory can outlive an application
+// resign-active notification. The state, not UIApplication, owns its lifetime.
+- (BOOL)canAnimate {
+    if (!self.active || !self.frames.images.count || !self.window || self.superview != self.owner.host) return NO;
+    UIView *v = self;
+    for (unsigned n = 0; v && n < 32; ++n, v = v.superview) {
+        if (v.hidden || !isfinite(v.alpha) || v.alpha <= .001) return NO;
+        if (v == self.window) return YES;
+    }
+    return NO;
+}
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     // Local media stopping is NOT native restoration. Revoke the host lease too.
@@ -210,13 +226,36 @@ static void ICRObservedLayout(id object, SEL selector) {
     ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&s, selector);
     [(ICRState *)objc_getAssociatedObject(object, &ICRStateKey) reconcile];
 }
+// Bounded follow-up for the window/portal handover. Never capture the old
+// presentation; every retry resolves identity, host and current settings again.
+static void ICRTransition(ICRState *state) {
+    if (!state || state.busy || !NSThread.isMainThread) return;
+    [state reconcile];
+    if (!state.host.window || !state.element || !ICRCurrent || !ICRForeground) return;
+    NSUInteger ticket = ++state.transition;
+    __weak ICRState *weak = state;
+    __weak id element = state.element;
+    __weak UIWindow *window = state.host.window;
+    for (int i = 0; i < 3; ++i) {
+        int64_t wait = (i == 0 ? 0 : i == 1 ? 32 : 150) * NSEC_PER_MSEC;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,wait),dispatch_get_main_queue(), ^{
+            ICRState *now = weak;
+            if (now && ticket == now.transition && element && element == now.element && window &&
+                now.host.window == window && ICRForeground && ICRCurrent) {
+                now.retryingTransition = YES;
+                [now reconcile];
+                now.retryingTransition = NO;
+            }
+        });
+    }
+}
 static void ICRObservedMove(id object, SEL selector) {
     struct objc_super s = ICRSuper(object);
     ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&s, selector);
     ICRState *state = objc_getAssociatedObject(object, &ICRStateKey);
-    [state reconcile];
+    ICRTransition(state);
     ICRPortal *portal = objc_getAssociatedObject(object, &ICRPortalKey);
-    [portal.owner reconcile];
+    ICRTransition(portal.owner);
 }
 static void ICRObservedImage(id object, SEL selector, UIImage *image) {
     struct objc_super s = ICRSuper(object);
@@ -343,6 +382,12 @@ static UIView *ICRUniquePortal(UIView *host) {
         return;
     }
     if (self.busy) { self.pendingRestore = YES; return; }
+    if (!self.retryingTransition) ++self.transition;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    @try { [self restoreNow]; }
+    @finally { [CATransaction commit]; }
+}
+- (void)restoreNow {
     self.pendingRestore = NO;
     self.busy = YES; self.mutating = YES;
     // Native restoration is independent of the overlay's own active/window logic.
@@ -368,6 +413,11 @@ static UIView *ICRUniquePortal(UIView *host) {
 }
 - (void)reconcile {
     if (!NSThread.isMainThread || self.busy) return;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    @try { [self reconcileNow]; }
+    @finally { [CATransaction commit]; }
+}
+- (void)reconcileNow {
     UIView *host = self.host; BOOL scene = self.role != ICRShortcut;
     id expectedElement = self.element; ICRRole expectedRole = self.role;
     ICRSnapshot *expectedSnapshot = ICRCurrent;
@@ -423,6 +473,8 @@ static UIView *ICRUniquePortal(UIView *host) {
         (self.role == ICRLeft ? ICROffset([settings[@"ccOffset"] doubleValue]) : 0);
     overlay.bounds = CGRectMake(0, 0, side, side);
     overlay.center = CGPointMake(CGRectGetMidX(host.bounds) + offset, CGRectGetMidY(host.bounds));
+    overlay.playbackSpeed = [settings[@"recordingPlaybackSpeed"] doubleValue];
+    overlay.alpha = MAX(.25, [settings[@"recordingOpacity"] doubleValue]);
     if (overlay.frames != ICRCurrent.frames) overlay.frames = ICRCurrent.frames;
     NSInteger direction = [settings[@"rotationDirection"] integerValue];
     double spin = [settings[@"rotationSpeed"] doubleValue], beat = [settings[@"heartbeatSpeed"] doubleValue];
@@ -432,13 +484,18 @@ static UIView *ICRUniquePortal(UIView *host) {
     if (overlay.heartbeat != heartbeat) overlay.heartbeat = heartbeat;
     if (overlay.heartbeatSpeed != beat) overlay.heartbeatSpeed = beat;
     if (overlay.superview != host) [host addSubview:overlay];
-    [host bringSubviewToFront:overlay];
+    if (host.subviews.lastObject != overlay) [host bringSubviewToFront:overlay];
     if (overlay.hidden) overlay.hidden = NO;
     // UIKit insertion may re-enter getters and retire/rebind this host.
     if (ICRNeedsRestore(self.pendingRestore, self.element == expectedElement,
         self.role == expectedRole, ICRCurrent == expectedSnapshot, ICRForeground)) {
         self.mutating = NO; self.busy = NO; [self restore]; return;
     }
+    if (overlay.superview != host || !overlay.window || !ICRVisible(overlay) ||
+        (scene && (ICRUniquePortal(host) != portal || portal.superview != host))) {
+        self.mutating = NO; self.busy = NO; [self restore]; return;
+    }
+    if (!overlay.active) overlay.active = YES;
     // Prepared frames and attached overlay precede any native suppression.
     if (scene) {
         if (!self.portal) {
@@ -466,7 +523,6 @@ static UIView *ICRUniquePortal(UIView *host) {
             ((UIImageView *)host).image = self.transparent; self.writingImage = NO;
         }
     }
-    if (!overlay.active) overlay.active = YES;
     self.mutating = NO; self.busy = NO;
     // The LAST native setter (and animation activation) can re-enter too.
     // Retire/reload requests made while busy must be fulfilled before return.
@@ -532,9 +588,10 @@ static void ICRBind(id element, id result, ICRRole role, const void *slot) {
         objc_setAssociatedObject(host, &ICRStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [ICRHosts addObject:host];
     }
-    if (state.element != element || state.role != role) [state restore];
+    BOOL changed = state.element != element || state.role != role;
+    if (changed) [state restore];
     state.element = element; state.role = role;
-    [state reconcile];
+    if (changed) ICRTransition(state); else [state reconcile];
 }
 static IMP ICRPillLeadingOriginal, ICRPillMinimalOriginal;
 static IMP ICRSceneLeadingOriginal, ICRSceneMinimalOriginal, ICRSceneLayoutOriginal;
@@ -663,8 +720,7 @@ static void ICRInstall(void) {
     ICRHook(@"SBSystemApertureSceneElementAccessoryView", @selector(layoutSubviews),
         (IMP)ICRSceneLayout, &ICRSceneLayoutOriginal, 'v');
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    for (NSString *name in @[UIApplicationWillResignActiveNotification,
-                            UIApplicationDidEnterBackgroundNotification]) {
+    for (NSString *name in @[UIApplicationDidEnterBackgroundNotification]) {
         [ICRObservers addObject:[center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
             usingBlock:^(__unused NSNotification *note) { ICRForeground = NO; ICRVisit(YES); }]];
     }

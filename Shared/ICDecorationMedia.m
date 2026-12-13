@@ -200,9 +200,10 @@ static BOOL ICDMPropertyDimensions(NSDictionary *properties, uint64_t *pixels) {
         ICDMDimensions([width doubleValue], [height doubleValue], pixels);
 }
 static UIImage *ICDMThumbnail(CGImageSourceRef source, size_t index, uint64_t *rgba) {
+    size_t limit = MIN((size_t)IC_DM_THUMB, (size_t)sqrt((double)IC_DM_RGBA / (4 * MAX(1UL, CGImageSourceGetCount(source)))));
     NSDictionary *options = @{(id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
         (id)kCGImageSourceCreateThumbnailWithTransform:@YES,
-        (id)kCGImageSourceThumbnailMaxPixelSize:@(IC_DM_THUMB),
+        (id)kCGImageSourceThumbnailMaxPixelSize:@(limit),
         (id)kCGImageSourceShouldCacheImmediately:@YES};
     CGImageRef thumb = CGImageSourceCreateThumbnailAtIndex(source, index, (__bridge CFDictionaryRef)options);
     if (!thumb) return nil;
@@ -314,11 +315,20 @@ static BOOL ICDMMain(void) {
 @property(nonatomic) BOOL applicationActive;
 @property(nonatomic, strong) ICDecorationFrames *animatedFrames;
 @property(nonatomic) double rotationPhase, rotationRate, rotationTime;
-@property(nonatomic) double opacityPhase, opacityRate, opacityTime;
+@property(nonatomic) double opacityPhase, opacityRate, opacityTime, appliedOpacityScale;
 @end
+// Retiming one discrete contents animation must not affect the layer clock,
+// rotation or heartbeat. beginTime/timeOffset are in the layer's local time.
+static double ICDMPlaybackSpeed(double value) {
+    return isfinite(value) ? fmin(4.0, fmax(0.25, value)) : 1.0;
+}
+static double ICDMPlaybackPhase(double now, double begin, double offset, double duration) {
+    if (!isfinite(duration) || duration <= 0) return 0;
+    return ICDMPhase(offset / duration, 1.0 / duration, now - begin);
+}
 @implementation ICDecorationImageView
 - (void)configureDecorationView {
-    _active = YES; _rotationsPerSecond = 1; _heartbeatSpeed = 1;
+    _active = YES; _rotationsPerSecond = 1; _heartbeatSpeed = 1; _playbackSpeed = 1;
     _applicationActive = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     self.layer.contentsGravity = kCAGravityResizeAspect;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationChanged:)
@@ -357,7 +367,8 @@ static BOOL ICDMMain(void) {
     CAKeyframeAnimation *animation = [CAKeyframeAnimation animationWithKeyPath:@"contents"];
     animation.values = values; animation.keyTimes = self.frames.keyTimes;
     animation.calculationMode = kCAAnimationDiscrete;
-    animation.duration = self.frames.duration; animation.repeatCount = HUGE_VALF;
+    animation.beginTime = [self.layer convertTime:CACurrentMediaTime() fromLayer:nil];
+    animation.duration = self.frames.duration / self.playbackSpeed; animation.repeatCount = HUGE_VALF;
     [self.layer addAnimation:animation forKey:ICDMContentsKey];
 }
 - (void)updateRotation {
@@ -380,14 +391,17 @@ static BOOL ICDMMain(void) {
 - (void)updateOpacity {
     double rate = [self canAnimate] && self.heartbeat ? self.heartbeatSpeed : 0;
     CAAnimation *existing = [self.layer animationForKey:ICDMOpacityKey];
-    if (!ICDMAnimationChange(self.opacityRate, rate, existing != nil)) return;
+    if (!ICDMAnimationChange(self.opacityRate, rate, existing != nil) && self.appliedOpacityScale == self.alpha) return;
+    self.appliedOpacityScale = self.alpha;
     double now = [self.layer convertTime:CACurrentMediaTime() fromLayer:nil];
     self.opacityPhase = ICDMPhase(self.opacityPhase, self.opacityRate, now - self.opacityTime);
     self.opacityTime = now; self.opacityRate = rate;
     [self.layer removeAnimationForKey:ICDMOpacityKey];
     if (!rate) return;
     CAKeyframeAnimation *animation = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
-    animation.values = @[@1, @0.18, @1, @0.35, @1];
+    double opacity = self.alpha;
+    animation.values = @[@(opacity), @(fmax(.25,opacity*.18)), @(opacity),
+                        @(fmax(.25,opacity*.35)), @(opacity)];
     animation.keyTimes = @[@0, @0.18, @0.36, @0.68, @1];
     animation.duration = 1.0 / self.heartbeatSpeed; animation.repeatCount = HUGE_VALF;
     animation.beginTime = now; animation.timeOffset = self.opacityPhase * animation.duration;
@@ -405,6 +419,20 @@ static BOOL ICDMMain(void) {
         if (![self.layer animationForKey:ICDMRotationKey]) [self updateRotation];
         if (![self.layer animationForKey:ICDMOpacityKey]) [self updateOpacity];
     }
+}
+- (void)setPlaybackSpeed:(double)speed {
+    if (!ICDMMain()) return;
+    double value = ICDMPlaybackSpeed(speed);
+    if (_playbackSpeed == value) return;
+    _playbackSpeed = value;
+    CAAnimation *current = [self.layer animationForKey:ICDMContentsKey];
+    if (!current || self.frames.images.count < 2) return;
+    double now = [self.layer convertTime:CACurrentMediaTime() fromLayer:nil];
+    double phase = ICDMPlaybackPhase(now,current.beginTime,current.timeOffset,current.duration);
+    CAAnimation *updated = [current copy];
+    updated.duration = self.frames.duration / value; updated.beginTime = now;
+    updated.timeOffset = phase * updated.duration;
+    [self.layer addAnimation:updated forKey:ICDMContentsKey];
 }
 - (void)setDirection:(NSInteger)direction {
     if (!ICDMMain()) return;
@@ -427,6 +455,12 @@ static BOOL ICDMMain(void) {
     double value = ICDMSpeed(speed);
     if (_heartbeatSpeed == value) return;
     _heartbeatSpeed = value; [self updateOpacity];
+}
+- (void)setAlpha:(CGFloat)alpha {
+    if (!ICDMMain()) return;
+    CGFloat value = isfinite(alpha) ? fmin(1,fmax(0,alpha)) : 1;
+    if (self.alpha == value) return;
+    [super setAlpha:value]; [self updateOpacity];
 }
 - (void)setActive:(BOOL)active {
     if (!ICDMMain() || _active == active) return;

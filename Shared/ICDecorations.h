@@ -11,8 +11,13 @@ FOUNDATION_EXPORT NSString * const ICDecorationsChangedNotification;
 #define IC_DECORATION_BOOL_FIELDS(X) \
     X(enabled, NO) X(recordingEnabled, NO) X(heartbeatEnabled, NO) \
     X(albumEnabled, NO) X(albumReplacementEnabled, NO) \
+    X(albumExpandedEnabled, NO) X(albumHideBackdrop, NO) \
     X(albumCircle, YES) X(albumRotation, YES)
 #define IC_DECORATION_NUMBER_FIELDS(X) \
+    X(recordingPlaybackSpeed, 1.0, 0.25, 4.0) \
+    X(recordingOpacity, 1.0, 0.25, 1.0) \
+    X(albumPlaybackSpeed, 1.0, 0.25, 4.0) \
+    X(albumOpacity, 1.0, 0.0, 1.0) \
     X(rotationSpeed, 1.0, 0.25, 3.0) \
     X(heartbeatSpeed, 1.0, 0.1, 3.0) \
     X(shortcutScale, 1.0, 0.5, 5.0) \

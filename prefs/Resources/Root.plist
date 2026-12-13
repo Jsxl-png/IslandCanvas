@@ -2,18 +2,78 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>title</key><string>鹏的灵动岛跳舞</string>
-    <key>items</key><array>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>音乐岛可视化</string><key>footerText</key><string>仅限 iOS 16.0–17.3.1 的 iPhone 14 Pro / 14 Pro Max、iPhone 15 / 15 Plus / 15 Pro / 15 Pro Max。iOS 15、17.3.2 及更新系统、iPad、无岛、模拟器与未知机型不支持；不提供兼容浮窗。这里只列目标范围，不代表全机型实测。覆盖升级保留旧设置；请重新选择“仅原生”。</string></dict>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>缩小态</string><key>footerText</key><string>缩小态独立开关、素材及参数；沿用原紧凑态配置，不需要先启用展开态。</string></dict>
-        <dict><key>cell</key><string>PSLinkCell</string><key>label</key><string>缩小态独立设置</string><key>detail</key><string>ICCompactListController</string></dict>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>展开态</string><key>footerText</key><string>展开态拥有独立开关、素材及外观参数，不与当前小岛联动，也不需要先启用当前小岛。</string></dict>
-        <dict><key>cell</key><string>PSLinkCell</string><key>label</key><string>展开态独立设置</string><key>detail</key><string>ICExpandedListController</string></dict>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>录屏点与专辑封面</string><key>footerText</key><string>录屏点与专辑各有独立开关、静态 PNG / GIF 素材及动画参数，另受独立装饰总开关约束；不改变紧凑态或展开态配置。单文件最多 30 MiB（31,457,280 字节），不接受视频及历史视频。只匹配明确的录屏附件，不隐藏麦克风、摄像头等非录屏点；默认不启用，效果仍需设备验证。</string></dict>
-        <dict><key>cell</key><string>PSLinkCell</string><key>label</key><string>录屏与专辑独立设置</string><key>detail</key><string>ICDecorationsListController</string></dict>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>运行诊断 · beta 15</string><key>footerText</key><string>此入口显示 SpringBoard 紧凑态文件快照；展开态设置另有请求端/读取端独立实时心跳，用于发现旧进程或桥访问失败。包和设置版本不证明两个宿主已更新；旧文件不代表当前状态。notify 心跳仅未经认证诊断提示，不证明进程身份、ack 或实际显示；beta 15 是 plain 空 CALayer 中间容器保守修复候选，仅对可证无自身绘制、无变换/动画/副作用的容器继续完整遍历子层，不能整树跳过；不保证视觉修好，本版仍未通过设备/六播放器验证。</string></dict>
-        <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>查看运行状态</string><key>action</key><string>showRuntimeStatus</string></dict>
-        <dict><key>cell</key><string>PSGroupCell</string><key>footerText</key><string>鹏的灵动岛跳舞 0.1.0-beta.15 · 作者 Pgg · MIT · 仅隐藏经识别的右侧小型媒体附件。出现系统升级或显示异常时，请关闭插件并恢复系统界面。</string></dict>
-    </array>
+	<key>title</key>
+	<string>鹏的灵动岛跳舞</string>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>cellClass</key>
+			<string>ICHomeStatusCell</string>
+			<key>height</key>
+			<integer>178</integer>
+			<key>label</key>
+			<string></string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>选择小岛素材，调整大小和位置。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
+			<string>缩小态独立设置</string>
+			<key>detail</key>
+			<string>ICCompactListController</string>
+			<key>ICSymbol</key>
+			<string>capsule.fill</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>单独设置展开后的右侧动画。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
+			<string>展开态独立设置</string>
+			<key>detail</key>
+			<string>ICExpandedListController</string>
+			<key>ICSymbol</key>
+			<string>viewfinder</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>自定义录屏点和专辑封面的样式。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
+			<string>录屏与专辑独立设置</string>
+			<key>detail</key>
+			<string>ICDecorationsListController</string>
+			<key>ICSymbol</key>
+			<string>record.circle</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>0.1.0-beta.16  ·  Pgg  ·  MIT</string>
+		</dict>
+	</array>
 </dict>
 </plist>

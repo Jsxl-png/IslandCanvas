@@ -107,6 +107,13 @@ class PlistResourceContracts(unittest.TestCase):
         self.path.symlink_to(self.source)
         with self.assertRaises(ValueError): CHECKER.check_plist_resource(self.path, self.source)
 
+    def test_home_branding_resource_is_packaged_and_validated(self):
+        source=(ROOT/'prefs/Resources/HomeBadge.png').read_bytes()
+        self.assertEqual(source,(ROOT/'branding/icon.png').read_bytes())
+        checker=(ROOT/'scripts/check-package.py').read_text()
+        self.assertIn("bundle / 'HomeBadge.png'",checker)
+        self.assertIn('home_badge.read_bytes()',checker)
+
     def test_package_loop_checks_all_four_resources(self):
         source = (ROOT / 'scripts/check-package.py').read_text()
         self.assertIn("for name in ('Decorations.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'Compact.plist'):", source)
