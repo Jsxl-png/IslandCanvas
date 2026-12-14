@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('package_checker', ROOT / 'scripts/check-package.py')
 CHECKER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECKER)
-NAMES = ('Decorations.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'Compact.plist')
+NAMES = ('Decorations.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist')
 
 
 class PlistResourceContracts(unittest.TestCase):
@@ -114,9 +114,9 @@ class PlistResourceContracts(unittest.TestCase):
         self.assertIn("bundle / 'HomeBadge.png'",checker)
         self.assertIn('home_badge.read_bytes()',checker)
 
-    def test_package_loop_checks_all_four_resources(self):
+    def test_package_loop_checks_all_five_resources(self):
         source = (ROOT / 'scripts/check-package.py').read_text()
-        self.assertIn("for name in ('Decorations.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'Compact.plist'):", source)
+        self.assertIn("for name in ('Decorations.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist'):", source)
         self.assertIn("check_plist_resource(bundle / name, source_root / 'prefs/Resources' / name)", source)
         self.assertNotRegex(source, r'(?m)^\s*assert ')
 

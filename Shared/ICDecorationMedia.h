@@ -36,7 +36,8 @@ FOUNDATION_EXPORT ICDecorationFrames * _Nullable ICDecorationDecode(NSData *data
 @end
 FOUNDATION_EXPORT ICDecorationAsset * _Nullable ICDecorationPrepareAsset(
     NSString *identifier, NSData *material, ICDecorationAsset * _Nullable previous);
-// Normalized turns after signed-rate elapsed time; shared by both runtimes.
+// Shared monotonic clock for compact left-album/right-artwork synchronization.
+FOUNDATION_EXPORT CFTimeInterval ICDecorationSynchronizedPlaybackEpoch(void);
 FOUNDATION_EXPORT double ICDecorationAdvancePhase(double phase, double rate, double elapsed);
 
 // All UIKit access, including ALL setters, MUST be on the main thread. Debug
@@ -52,6 +53,9 @@ FOUNDATION_EXPORT double ICDecorationAdvancePhase(double phase, double rate, dou
 @property(nonatomic) double rotationsPerSecond;
 @property(nonatomic) BOOL heartbeat;
 @property(nonatomic) double heartbeatSpeed;
+/* Recording previews retain a visibility floor; album previews use the
+ * configured opacity exactly, including zero, to match album runtime. */
+@property(nonatomic) BOOL heartbeatUsesVisibilityFloor;
 @property(nonatomic) BOOL active;
 @end
 

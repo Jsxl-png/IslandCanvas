@@ -14,8 +14,13 @@ def page(name):return plistlib.loads((R/f'prefs/Resources/{name}.plist').read_by
 class Features(unittest.TestCase):
  def test_material_entry_is_immediately_after_mode(self):
   a=page('Compact')['items'];i=next(i for i,v in enumerate(a) if v.get('key')=='mode')
+  self.assertEqual(a[i+1].get('label'),'素材库')
   self.assertEqual(a[i+2].get('action'),'openLibrary')
-  self.assertEqual(a[i+3].get('label'),'外观与速度')
+  self.assertEqual(a[i+3].get('label'),'左右同步播放')
+  self.assertEqual(a[i+4].get('key'),'albumSyncPlayback')
+  self.assertEqual(a[i+5].get('label'),'外观与速度')
+  self.assertEqual(a[i+15].get('key'),'albumHeartbeatEnabled')
+  self.assertEqual(a[i+16].get('key'),'albumHeartbeatSpeed')
  def test_new_independent_defaults_and_ranges(self):
   a={v['key']:v for v in page('AlbumStyle')['items'] if 'key'in v}
   r={v['key']:v for v in page('RecordingStyle')['items'] if 'key'in v}
@@ -50,7 +55,7 @@ class Features(unittest.TestCase):
  def test_album_replacement_and_original_restoration(self):
   s=(R/'src/ICAlbumDecorations.m').read_text()
   apply=body(s,'static void ICADApply(ICADState *state) {')
-  for k in ['state.expanded','albumExpandedEnabled','[state restore]','albumHideBackdrop','left && replace && ICADFrames',
+  for k in ['state.expanded','albumExpandedEnabled','[state restore]','albumHideBackdrop','left && replace && stateFrames',
             '[base applyOpacity:0]','[base restoreOpacity]','[state detachArt]']:
    self.assertIn(k,apply)
   self.assertLess(apply.index('if (!art.contents'),apply.index('[base applyOpacity:0]'))
@@ -67,8 +72,8 @@ class Features(unittest.TestCase):
   self.assertLess(reconcile.index('overlay.active = YES'),reconcile.index('self.portal.ownsHidden = YES'))
   self.assertIn('overlay.alpha = MAX(.25',reconcile)
   media=(R/'Shared/ICDecorationMedia.m').read_text()
-  self.assertIn('fmax(.25,opacity*.18)',media)
-  self.assertIn('fmax(.25,opacity*.35)',media)
+  self.assertIn('double low = self.heartbeatUsesVisibilityFloor ?',media)
+  self.assertIn('double lower = self.heartbeatUsesVisibilityFloor ?',media)
  def test_exact_production_time_groups_preserve_total_and_minimum_frame_time(self):
   source=(R/'prefs/ICImageImport.h').read_text()
   helper=body(source,'static size_t ICInGroupFrames(')

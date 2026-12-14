@@ -304,6 +304,14 @@ ICDecorationFrames *ICDecorationDecode(NSData *data) {
     return frames;
 }
 
+CFTimeInterval ICDecorationSynchronizedPlaybackEpoch(void) {
+    // CACurrentMediaTime uses the device-wide Mach monotonic clock. A process-
+    // local first-call timestamp differs in SpringBoard and MediaRemoteUI.
+    // Use one fixed nonzero origin: CAAnimation interprets beginTime == 0 as
+    // "start now", so zero must not be used as the shared animation epoch.
+    return 1.0;
+}
+
 static NSString * const ICDMContentsKey = @"com.jsxl.islandcanvas.decoration.contents";
 static NSString * const ICDMRotationKey = @"com.jsxl.islandcanvas.decoration.rotation";
 static NSString * const ICDMOpacityKey = @"com.jsxl.islandcanvas.decoration.opacity";
@@ -328,7 +336,7 @@ static double ICDMPlaybackPhase(double now, double begin, double offset, double 
 }
 @implementation ICDecorationImageView
 - (void)configureDecorationView {
-    _active = YES; _rotationsPerSecond = 1; _heartbeatSpeed = 1; _playbackSpeed = 1;
+    _active = YES; _heartbeatSpeed = 1; _playbackSpeed = 1; _heartbeatUsesVisibilityFloor = YES;
     _applicationActive = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     self.layer.contentsGravity = kCAGravityResizeAspect;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationChanged:)
@@ -400,8 +408,9 @@ static double ICDMPlaybackPhase(double now, double begin, double offset, double 
     if (!rate) return;
     CAKeyframeAnimation *animation = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
     double opacity = self.alpha;
-    animation.values = @[@(opacity), @(fmax(.25,opacity*.18)), @(opacity),
-                        @(fmax(.25,opacity*.35)), @(opacity)];
+    double low = self.heartbeatUsesVisibilityFloor ? fmax(.25, opacity * .18) : opacity * .18;
+    double lower = self.heartbeatUsesVisibilityFloor ? fmax(.25, opacity * .35) : opacity * .35;
+    animation.values = @[@(opacity), @(low), @(opacity), @(lower), @(opacity)];
     animation.keyTimes = @[@0, @0.18, @0.36, @0.68, @1];
     animation.duration = 1.0 / self.heartbeatSpeed; animation.repeatCount = HUGE_VALF;
     animation.beginTime = now; animation.timeOffset = self.opacityPhase * animation.duration;

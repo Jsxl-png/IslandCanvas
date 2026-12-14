@@ -53,6 +53,7 @@
 #import <stdlib.h>
 #import <string.h>
 #import "../Shared/ICShared.h"
+#import "../Shared/ICDecorations.h"
 #import "../Shared/ICDeviceSupport.h"
 #import "../Shared/ICBuildVersion.h"
 #import "ICMeasuredSignature.h"
@@ -140,10 +141,9 @@ static void ICRestoreSnapshots(NSArray<ICLayerSnapshot *> *records) {
 @implementation ICPresentation
 - (void)showIn:(UIView *)parent frame:(CGRect)frame {
     if (self.nativeOutput) ICActivateNativeCache(self);
-    if (self.loadedAsset && ![self.loadedAsset isEqualToDictionary:ICAsset]) {
-        [self clear];
-        self.media = nil; /* No stale ready-for-display frame from the previous item. */
-    }
+    /* A non-null replacement is decoded off-main. Keep the last ready frame
+     * mounted until ICMediaView atomically publishes the new decoded frame;
+     * otherwise restoring the native artwork here produces a visible flash. */
     if (!self.media) {
         self.media = [[ICMediaView alloc] initWithFrame:frame];
         self.media.userInteractionEnabled = NO;
@@ -174,6 +174,8 @@ static void ICRestoreSnapshots(NSArray<ICLayerSnapshot *> *records) {
     if (view.alpha != opacity) view.alpha = opacity;
     double speed = [ICSettings[@"speed"] doubleValue];
     if (view.speed != speed) view.speed = speed;
+    if (view.synchronizedPlayback != [ICSettings[@"albumSyncPlayback"] boolValue])
+        view.synchronizedPlayback = [ICSettings[@"albumSyncPlayback"] boolValue];
     BOOL rotates = [ICSettings[@"rotateArtwork"] boolValue];
     if (view.rotatesImages != rotates) view.rotatesImages = rotates;
     double rotation = [ICSettings[@"rotationDuration"] doubleValue];
@@ -1751,6 +1753,7 @@ static void ICReloadSettings(void) {
     dispatch_async(ICStoreQueue, ^{
         @autoreleasepool {
             NSDictionary *settings = ICReadSettings();
+            NSDictionary *decorationSettings = ICReadDecorations();
             NSDictionary *asset = ICSelectedAsset();
             /* The two shared reads are separately locked. Never display an
              * item from a different selection if Preferences changed between. */
@@ -1761,6 +1764,7 @@ static void ICReloadSettings(void) {
                  * mode for rollback, but never activate a compatibility window. */
                 NSMutableDictionary *nativeSettings = [settings mutableCopy] ?: [NSMutableDictionary dictionary];
                 nativeSettings[@"mode"] = @1;
+                nativeSettings[@"albumSyncPlayback"] = @([decorationSettings[@"albumSyncPlayback"] boolValue]);
                 ICSettings = [nativeSettings copy];
                 ICAsset = asset;
                 if (![ICSettings[@"enabled"] boolValue]) ICInvalidatePlayback(@"disabled");
@@ -1789,6 +1793,10 @@ static void ICStart(void) {
     uint32_t result = notify_register_dispatch(ICSettingsNotification.UTF8String,
         &ICNotifyToken, dispatch_get_main_queue(), ^(__unused int token) { ICReloadSettings(); });
     if (result != NOTIFY_STATUS_OK) ICNotifyToken = -1;
+    static int decorationToken = -1;
+    uint32_t decorationResult = notify_register_dispatch(ICDecorationsChangedNotification.UTF8String,
+        &decorationToken, dispatch_get_main_queue(), ^(__unused int token) { ICReloadSettings(); });
+    if (decorationResult != NOTIFY_STATUS_OK) decorationToken = -1;
     /* SpringBoard can be inactive/background while displaying system UI over
      * another app. Do not gate its overlays on applicationState == Active.
      * ICMediaView owns decoder/application lifecycle pausing; we re-evaluate

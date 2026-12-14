@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Run the recording scheduler's control flow with deterministic FIFO interleavings.
+
+Only object access, block syntax, the clock and I/O are adapted for a C++ host.
+This is not UIKit, Darwin dispatch, a decoder benchmark or a real thread test.
+"""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+source = (Path(__file__).resolve().parents[1] / 'src/ICRecordingDecorations.m').read_text()
+
+
+def region(start, end):
+    i = source.index(start)
+    return source[i:source.index(end, i)]
+
+
+helpers = (region('static int ICRAuthorizationAllows(', 'static double ICRScale(') +
+           region('static int ICRAcceptGeneration(', 'static int ICRNeedsRestore('))
+state = (region('static dispatch_queue_t ICRQueue,', 'static int ICRNotifyToken') +
+         region('static BOOL ICRValidationLoading;', 'static NSMutableArray *ICRObservers;') +
+         region('static ICRSnapshot *ICRCurrent;', '@interface ICRBinding'))
+logic = region('static void ICRRevokeCurrent(void) {', 'static void ICRInstall(void) {')
+# Keep the scheduling decisions, captured variables, guard expressions, callback
+# order, flag changes and publication in the source, not a hand-copied model.
+for old, new in (
+    ('^{', '[=]{'), ('@autoreleasepool', ''),
+    ('[settings[@"recordingSelectedID"] isKindOfClass:NSString.class]', 'selection(settings) != nil'),
+    ('[settings[@"enabled"] boolValue]', '(settings && settings->enabled)'),
+    ('[settings[@"recordingEnabled"] boolValue]', '(settings && settings->recording)'),
+    ('uuid.length', '(uuid ? uuid->length : 0)'),
+    ('[settings isEqual:finalSettings]', '(settings && settings == finalSettings)'),
+    ('ICRFramesValid(asset.frames)', 'ICRFramesValid(asset ? asset->frames : 0)'),
+    ('[[ICRSnapshot alloc] initWithSettings:settings asset:asset]', 'snapshotFor(settings, asset)'),
+    ('[uuid isEqualToString:snapshot.settings[@"recordingSelectedID"]]',
+     '(uuid && uuid == selection(snapshot->settings))'),
+    ('settings[@"recordingSelectedID"]', 'selection(settings)'),
+    ('[current isEqualToData:snapshot.material]', '(current == snapshot->material)'),
+    ('[settings isEqualToDictionary:snapshot.settings]', '(settings && settings == snapshot->settings)'),
+):
+    if old not in logic:
+        raise SystemExit('Recording test shim needs review: ' + old)
+    logic = logic.replace(old, new)
+
+host = r'''
+#include <cassert>
+#include <cstdio>
+#include <deque>
+#include <functional>
+using BOOL = bool;
+using NSUInteger = unsigned long;
+constexpr bool NO = false, YES = true;
+constexpr auto nil = nullptr;
+using Task = std::function<void()>;
+using Queue = std::deque<Task>;
+using dispatch_queue_t = Queue *;
+Queue mainQueue, timer, control, decode, validation;
+constexpr int DISPATCH_TIME_NOW = 0, NSEC_PER_MSEC = 1000000;
+int dispatch_time(int start, int delay) { return start + delay; }
+Queue *dispatch_get_main_queue() { return &mainQueue; }
+void dispatch_async(Queue *q, Task callback) { q->push_back(callback); }
+void dispatch_after(int delay, Queue *q, Task callback) {
+    assert(delay > 0 && q == &mainQueue);
+    timer.push_back([=]{ dispatch_async(q,callback); });
+}
+void run(Queue &q) {
+    assert(!q.empty()); auto f=q.front(); q.pop_front(); f();
+}
+void fire() { run(timer); run(mainQueue); }
+struct NSString { int length; } idA{1}, idB{1};
+struct NSDictionary { bool enabled, recording; NSString *selection; };
+NSDictionary A{true,true,&idA}, B{true,true,&idB}, off{true,false,&idA}, empty{true,true,nil};
+NSDictionary *config = &A;
+NSString *selection(NSDictionary *s) { return s ? s->selection : nil; }
+bool ICRIsActor() { return true; }
+NSDictionary *ICReadDecorations() { return config; }
+struct NSData {} bytesA, bytesB;
+struct ICDecorationAsset { int frames; NSData *data; } a{1,&bytesA}, b{1,&bytesB};
+struct ICRSnapshot { NSDictionary *settings; NSData *material; };
+std::deque<ICRSnapshot> pool;
+ICRSnapshot *snapshotFor(NSDictionary *s, ICDecorationAsset *asset) {
+    pool.push_back({s,asset->data}); return &pool.back();
+}
+bool available = true;
+int reads = 0, installs = 0, restores = 0;
+Task duringDecode;
+NSData *ICDecorationReadMaterial(NSString *uuid) {
+    ++reads; return available ? (uuid == &idA ? &bytesA : &bytesB) : nil;
+}
+ICDecorationAsset *ICDecorationPrepareAsset(NSString *, NSData *data, ICDecorationAsset *) {
+    if (duringDecode) { Task f=duringDecode; duringDecode=nullptr; f(); }
+    return data == &bytesA ? &a : &b;
+}
+bool ICRFramesValid(int n) { return n > 0; }
+'''
+visit = r'''
+void ICRVisit(bool restore) {
+    if (restore) assert(ICRCurrent == nil);
+    if (ICRCurrent) ++installs; else ++restores;
+}
+'''
+cases = r'''
+void auth() { run(control); run(mainQueue); }
+void publish() { run(decode); run(mainQueue); }
+void idle() {
+    assert(timer.empty() && control.empty() && decode.empty() && validation.empty() && mainQueue.empty());
+    assert(!ICRLoading && !ICRReloadQueued && !ICRValidationLoading);
+    assert(!ICRAuthorizationCheckQueued && !ICRAuthorizationCheckLoading);
+}
+int main() {
+    ICRQueue=&decode; ICRControlQueue=&control; ICRValidationQueue=&validation; ICRForeground=true;
+    // Unreadable preferences and no selection cannot cause repeated material reads.
+    config=nil; ICRReload(); auth(); fire(); run(decode); run(mainQueue); run(mainQueue); idle();
+    config=&empty; ICRValidateMaterial(); auth(); idle();
+    assert(!ICRCurrent && !reads && !installs);
+    // Silent recovery, and multiple timer probes during a slow initial load.
+    config=&A; ICRValidateMaterial(); auth(); auth(); fire();
+    auto generation=ICRGeneration;
+    for (int i=0; i<4; ++i) { ICRValidateMaterial(); auth(); }
+    assert(generation==ICRGeneration && decode.size()==1 && timer.empty());
+    publish(); idle(); assert(ICRCurrent && ICRCurrent->settings==&A && installs==1);
+    puts("PASS silent recovery, no-selection and slow startup");
+
+    // While B is being decoded, OFF must restore without draining decode.
+    config=&B; ICRReload(); auth(); fire();
+    duringDecode=[] {
+        assert(ICRCurrent && ICRCurrent->settings==&A && ICRLoading);
+        config=&off; ICRReload(); auth();
+        assert(!ICRCurrent && ICRLoading && restores>0);
+        fire(); // throttled callback finds the decode busy
+        config=&B; // simulate lost re-enable notification before final read
+    };
+    publish(); assert(!ICRCurrent && installs==1 && decode.size()==1);
+    publish(); idle(); assert(ICRCurrent && ICRCurrent->settings==&B && installs==2);
+    puts("PASS revoke during decode, stale completion and queued reload");
+
+    // An older stop read awaits main when a newer settings event arrives.
+    auto previous=ICRCurrent; config=&off; ICRReload(); run(control);
+    config=&A; ICRReload(); ICRReload(); run(mainQueue);
+    assert(previous==ICRCurrent && control.size()==1 && timer.size()==1);
+    auth(); fire(); publish(); idle(); assert(ICRCurrent && ICRCurrent->settings==&A);
+    puts("PASS overlapping authorizations coalesce without losing the last one");
+
+    // Disabled validation read is stale after a newer notification.
+    previous=ICRCurrent; config=&off; ICRValidateMaterial(); run(validation);
+    config=&B; ICRReload(); run(mainQueue); assert(previous==ICRCurrent);
+    auth(); fire();
+    generation=ICRGeneration;
+    ICRValidateMaterial(); run(validation); run(mainQueue);
+    assert(generation==ICRGeneration && timer.empty());
+    publish(); idle(); assert(ICRCurrent && ICRCurrent->settings==&B);
+    puts("PASS superseded validation and live replacement without decode starvation");
+
+    // Pending validation observes a different snapshot at the same generation.
+    ICRReload(); auth(); fire(); ICRValidateMaterial(); generation=ICRGeneration;
+    publish(); previous=ICRCurrent; config=&off; run(validation); run(mainQueue); idle();
+    assert(previous && ICRCurrent==previous && ICRGeneration==generation);
+    ICRValidateMaterial(); run(validation); run(mainQueue); idle(); assert(!ICRCurrent);
+    config=&A; available=false; ICRValidateMaterial(); auth(); auth(); fire(); publish(); idle();
+    assert(!ICRCurrent); available=true; ICRValidateMaterial(); auth(); auth(); fire(); publish(); idle();
+    assert(ICRCurrent && ICRCurrent->material==&bytesA);
+    puts("PASS same-generation stale validation, silent stop and missing material recovery");
+}
+'''
+compiler = shutil.which('c++') or shutil.which('clang++') or shutil.which('clang++-16')
+if not compiler:
+    raise SystemExit('C++17 compiler required')
+with tempfile.TemporaryDirectory(prefix='ic-recording-order-') as directory:
+    file = Path(directory) / 'order.cpp'
+    file.write_text(host + helpers + state + visit + logic + cases)
+    for opt in ('-O0', '-O2'):
+        exe = Path(directory) / ('order' + opt)
+        subprocess.run([compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-UNDEBUG',
+                        opt, str(file), '-o', str(exe)], check=True, timeout=90)
+        subprocess.run([str(exe)], check=True, timeout=15)
+        print('PASS recording scheduler host simulation', opt, flush=True)

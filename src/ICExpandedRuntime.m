@@ -478,7 +478,10 @@ static void ICXApply(ICExpandedState *state, UIView *wave, NSUInteger epoch) {
         };
     }
     if (![state.loadedAsset isEqualToDictionary:ICXAsset]) {
-        [state restoreLayer]; state.loadedAsset = ICXAsset;
+        /* Keep a validated old frame until the current asset has decoded; the
+         * current owner's transaction will swap pixels without exposing the
+         * native waveform between those two moments. */
+        state.loadedAsset = ICXAsset;
         [state.media loadAsset:ICXAsset];
     }
     ICMediaView *media = state.media;

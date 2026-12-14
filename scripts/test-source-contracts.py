@@ -37,7 +37,8 @@ class SourceContracts(unittest.TestCase):
     def test_slider_bounds(self):
         sliders = [x for x in PLIST['items'] if x.get('cellClass') == 'ICSliderCell']
         self.assertEqual({x['key'] for x in sliders},
-                         {'speed', 'size', 'opacity', 'offsetX', 'offsetY', 'rotationDuration'})
+                         {'speed', 'size', 'opacity', 'offsetX', 'offsetY', 'rotationDuration',
+                          'albumHeartbeatSpeed'})
         for item in sliders:
             self.assertLessEqual(item['min'], item['default'])
             self.assertLessEqual(item['default'], item['max'])

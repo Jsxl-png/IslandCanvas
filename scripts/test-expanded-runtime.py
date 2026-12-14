@@ -360,6 +360,9 @@ state.root.window != ICXContinuityWindow
                    'state.originalHidden = wave.layer.hidden','wave.layer.hidden = YES','media.contentVisible = YES')
         self.need(a,'''if (!media.readyToPresent) { [state restoreLayer]; return; }
 if (![state.loadedAsset isEqualToDictionary:ICXAsset])''')
+        asset_change = a.split('if (![state.loadedAsset isEqualToDictionary:ICXAsset])', 1)[1].split('ICMediaView *media = state.media', 1)[0]
+        self.assertNotIn('[state restoreLayer]', asset_change)
+        self.assertIn('[state.media loadAsset:ICXAsset];', asset_change)
         for token in ('epoch != ICXLayoutEpoch || !ICXPlaybackAllowed()',
                       '[state clear]; ICXRetryAfter = CACurrentMediaTime()+1; return;'):
             self.assertEqual(a.count(token),2)
@@ -732,15 +735,35 @@ class Compact(unittest.TestCase):
                  * mode for rollback, but never activate a compatibility window. */
                 NSMutableDictionary *nativeSettings = [settings mutableCopy] ?: [NSMutableDictionary dictionary];
                 nativeSettings[@"mode"] = @1;
+                nativeSettings[@"albumSyncPlayback"] = @([decorationSettings[@"albumSyncPlayback"] boolValue]);
                 ICSettings = [nativeSettings copy];'''
         self.assertEqual(b.count(native_projection), 1)
         reload = block(b.decode(), 'static void ICReloadSettings(void) {')
         self.assertLess(reload.index('generation != ICStoreGeneration'), reload.index('nativeSettings[@"mode"] = @1'))
         self.assertLess(reload.index('ICSettings = [nativeSettings copy]'), reload.index('ICRefresh()'))
         self.assertNotIn('ICWriteSettings', reload)
+        handoff = b'''    /* A non-null replacement is decoded off-main. Keep the last ready frame
+     * mounted until ICMediaView atomically publishes the new decoded frame;
+     * otherwise restoring the native artwork here produces a visible flash. */
+    if (!self.media) {'''
+        previous_handoff = b'''    if (self.loadedAsset && ![self.loadedAsset isEqualToDictionary:ICAsset]) {
+        [self clear];
+        self.media = nil; /* No stale ready-for-display frame from the previous item. */
+    }
+    if (!self.media) {'''
+        self.assertEqual(b.count(handoff), 1)
+        show_start = b.index(b'- (void)showIn:(UIView *)parent frame:(CGRect)frame {')
+        show_end = b.index(b'- (void)suspend {', show_start)
+        self.assertNotIn(b'[self clear];', b[show_start:show_end])
         restored = b.replace(native_projection, b'                ICSettings = settings ?: @{};')
         restored = restored.replace(build_import, b'')
         restored = restored.replace(added_import,b'').replace(current_constructor,baseline_constructor).replace(new,old)
+        restored = restored.replace(b'#import "../Shared/ICDecorations.h"\n', b'')
+        restored = restored.replace(b'    if (view.synchronizedPlayback != [ICSettings[@"albumSyncPlayback"] boolValue])\n        view.synchronizedPlayback = [ICSettings[@"albumSyncPlayback"] boolValue];\n', b'')
+        restored = restored.replace(b'            NSDictionary *decorationSettings = ICReadDecorations();\n', b'')
+        restored = restored.replace(b'                nativeSettings[@"albumSyncPlayback"] = @([decorationSettings[@"albumSyncPlayback"] boolValue]);\n', b'')
+        restored = restored.replace(b'    static int decorationToken = -1;\n    uint32_t decorationResult = notify_register_dispatch(ICDecorationsChangedNotification.UTF8String,\n        &decorationToken, dispatch_get_main_queue(), ^(__unused int token) { ICReloadSettings(); });\n    if (decorationResult != NOTIFY_STATUS_OK) decorationToken = -1;\n', b'')
+        restored = restored.replace(handoff, previous_handoff, 1)
         self.assertEqual(hashlib.sha256(restored).hexdigest(),
                          '4f3ed87dc49ccc1fd08cc71751affb619c28d566b668237ba4fa5d9dde495d36')
 
@@ -774,6 +797,11 @@ class Compact(unittest.TestCase):
                       '[view notifyContentReadyChanged]'):
             self.assertIn(token, load)
         self.assertLess(load.index('ICImageAssetManifest(asset)'), load.index('[self.decodeQueue addOperationWithBlock:'))
+        uuid_pending = load.split('NSString *uuid =', 1)[1].split('if (!uuid)', 1)[0]
+        self.assertNotIn('self.imageView.image = nil', uuid_pending)
+        empty = load.split('if (!uuid)', 1)[1].split('__weak typeof(self) weakSelf', 1)[0]
+        self.assertIn('self.imageView.image = nil', empty)
+        self.assertIn('view.imageView.image = image', load)
         self.assertIn('return self.imageView.image != nil;', block(s, '- (BOOL)readyToPresent'))
 
     def test_complete_selected_asset(self):

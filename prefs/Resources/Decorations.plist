@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>独立录屏点与专辑装饰</string>
 			<key>footerText</key>
-			<string>仅限 iOS 16.0–17.3.1 的六种受支持原生灵动岛 iPhone；无岛与 iPad 不支持，目标范围不代表实测。此模块不读取或修改紧凑态、展开态设置。独立装饰总开关、录屏点及专辑开关默认关闭；设置页与素材选择不代表已验证宿主效果，开关仅记录意愿。不控制录屏启停，不隐藏麦克风、摄像头等非录屏点。</string>
+			<string>指定机型/iOS16–17.3.1；开关不代表实机验证。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -36,7 +36,7 @@
 			<key>label</key>
 			<string>分别配置</string>
 			<key>footerText</key>
-			<string>紧凑态、展开态、录屏点、专辑四组设置独立，录屏点与专辑互不选材或修改参数。支持静态图片和 GIF，装饰保存为 PNG / GIF，单文件最多 30 MiB（31,457,280 字节；31457280 bytes），仍受解码预算限制；不接受视频，历史视频不会加载。选材、导入与数值调整不会自动打开任何开关。</string>
+			<string>图片/GIF≤30 MiB（31,457,280 字节），仍限解码；不支持视频。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -60,7 +60,7 @@
 			<key>label</key>
 			<string>隔离与安全默认</string>
 			<key>footerText</key>
-			<string>这里管理独立装饰的 source/config 源配置，不代表宿主已实际采用（remote adopted）。总开关关闭时不请求装饰；本模块不创建悬浮窗口，也不读取 MediaRemoteUI 的跨容器数据。只在明确宿主中修饰，不改变录屏启停或麦克风、摄像头等隐私指示；实际显示仍需设备验证。</string>
+			<string>仅在明确宿主修饰；不建浮窗，不改录屏或麦克风/摄像头指示。</string>
 		</dict>
 	</array>
 </dict>

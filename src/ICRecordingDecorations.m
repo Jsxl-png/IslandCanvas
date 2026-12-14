@@ -50,6 +50,12 @@ static int ICRGate(int enabled, int recordingEnabled, int material, int identity
                    int foreground, int attached) {
     return enabled && recordingEnabled && material && identity && foreground && attached;
 }
+static int ICRAuthorizationAllows(int sourceReadable, int enabled, int recordingEnabled, int hasSelection) {
+    return sourceReadable && enabled && recordingEnabled && hasSelection;
+}
+static int ICRRetryMissing(int loading, int reloadQueued) {
+    return !loading && !reloadQueued;
+}
 static double ICRScale(double value) {
     return isfinite(value) ? fmin(5.0, fmax(0.5, value)) : 1.0;
 }
@@ -112,8 +118,9 @@ typedef NS_ENUM(NSInteger, ICRRole) { ICRShortcut = 1, ICRLeft = 2, ICRRight = 3
 @class ICRState;
 static char ICRStateKey, ICRPortalKey, ICRGeneratedKey, ICRLeadingKey, ICRMinimalKey;
 static NSHashTable<UIView *> *ICRHosts;
-static dispatch_queue_t ICRQueue;
+static dispatch_queue_t ICRQueue, ICRControlQueue, ICRValidationQueue;
 static BOOL ICRForeground, ICRLoading, ICRReloadQueued;
+static BOOL ICRAuthorizationCheckLoading, ICRAuthorizationCheckQueued;
 static NSUInteger ICRGeneration;
 static int ICRNotifyToken = -1, ICRLibraryNotifyToken = -1;
 static BOOL ICRValidationLoading;
@@ -221,10 +228,24 @@ static Class ICRNativeClass(id object) {
 static struct objc_super ICRSuper(id object) {
     return (struct objc_super){object, class_getSuperclass(ICRGeneratedClass(object))};
 }
+static void ICRAtomic(dispatch_block_t work) {
+    if (!NSThread.isMainThread) { if (work) work(); return; }
+    [CATransaction begin];
+    @try { if (work) work(); }
+    @finally { [CATransaction commit]; }
+}
+static void ICRAtomicNoActions(dispatch_block_t work) {
+    if (!NSThread.isMainThread) { if (work) work(); return; }
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    @try { if (work) work(); }
+    @finally { [CATransaction commit]; }
+}
 static void ICRObservedLayout(id object, SEL selector) {
-    struct objc_super s = ICRSuper(object);
-    ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&s, selector);
-    [(ICRState *)objc_getAssociatedObject(object, &ICRStateKey) reconcile];
+    ICRAtomic(^{
+        struct objc_super s = ICRSuper(object);
+        ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&s, selector);
+        [(ICRState *)objc_getAssociatedObject(object, &ICRStateKey) reconcile];
+    });
 }
 // Bounded follow-up for the window/portal handover. Never capture the old
 // presentation; every retry resolves identity, host and current settings again.
@@ -250,46 +271,54 @@ static void ICRTransition(ICRState *state) {
     }
 }
 static void ICRObservedMove(id object, SEL selector) {
-    struct objc_super s = ICRSuper(object);
-    ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&s, selector);
-    ICRState *state = objc_getAssociatedObject(object, &ICRStateKey);
-    ICRTransition(state);
-    ICRPortal *portal = objc_getAssociatedObject(object, &ICRPortalKey);
-    ICRTransition(portal.owner);
+    ICRAtomic(^{
+        struct objc_super s = ICRSuper(object);
+        ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&s, selector);
+        ICRState *state = objc_getAssociatedObject(object, &ICRStateKey);
+        ICRTransition(state);
+        ICRPortal *portal = objc_getAssociatedObject(object, &ICRPortalKey);
+        ICRTransition(portal.owner);
+    });
 }
 static void ICRObservedImage(id object, SEL selector, UIImage *image) {
-    struct objc_super s = ICRSuper(object);
-    ((void (*)(struct objc_super *, SEL, id))objc_msgSendSuper)(&s, selector, image);
-    if (!NSThread.isMainThread) return;
-    ICRState *state = objc_getAssociatedObject(object, &ICRStateKey);
-    if (state && !state.writingImage) {
-        state.savedImage = ((UIImageView *)object).image;
-        state.ownsImage = NO;
-        // Capture native writes even when overlay insertion re-enters layout.
-        if (!state.busy) [state reconcile];
-    }
+    ICRAtomicNoActions(^{
+        struct objc_super s = ICRSuper(object);
+        ((void (*)(struct objc_super *, SEL, id))objc_msgSendSuper)(&s, selector, image);
+        if (!NSThread.isMainThread) return;
+        ICRState *state = objc_getAssociatedObject(object, &ICRStateKey);
+        if (state && !state.writingImage) {
+            state.savedImage = ((UIImageView *)object).image;
+            state.ownsImage = NO;
+            // Capture native writes and replace them before this transaction commits.
+            if (!state.busy) [state reconcile];
+        }
+    });
 }
 static void ICRObservedClips(id object, SEL selector, BOOL clips) {
-    struct objc_super s = ICRSuper(object);
-    ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(&s, selector, clips);
-    if (!NSThread.isMainThread) return;
-    ICRState *state = objc_getAssociatedObject(object, &ICRStateKey);
-    if (state && !state.writingClips) {
-        state.savedClips = ((UIView *)object).clipsToBounds; state.ownsClips = NO;
-        if (!state.busy) [state reconcile];
-    }
+    ICRAtomic(^{
+        struct objc_super s = ICRSuper(object);
+        ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(&s, selector, clips);
+        if (!NSThread.isMainThread) return;
+        ICRState *state = objc_getAssociatedObject(object, &ICRStateKey);
+        if (state && !state.writingClips) {
+            state.savedClips = ((UIView *)object).clipsToBounds; state.ownsClips = NO;
+            if (!state.busy) [state reconcile];
+        }
+    });
 }
 static void ICRObservedHidden(id object, SEL selector, BOOL hidden) {
-    struct objc_super s = ICRSuper(object);
-    ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(&s, selector, hidden);
-    if (!NSThread.isMainThread) return;
-    ICRState *state = objc_getAssociatedObject(object, &ICRStateKey);
-    if (!state.busy && !state.mutating) [state reconcile];
-    ICRPortal *portal = objc_getAssociatedObject(object, &ICRPortalKey);
-    if (portal && !portal.writingHidden) {
-        portal.savedHidden = ((UIView *)object).hidden; portal.ownsHidden = NO;
-        if (!portal.owner.busy) [portal.owner reconcile];
-    }
+    ICRAtomic(^{
+        struct objc_super s = ICRSuper(object);
+        ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(&s, selector, hidden);
+        if (!NSThread.isMainThread) return;
+        ICRState *state = objc_getAssociatedObject(object, &ICRStateKey);
+        if (!state.busy && !state.mutating) [state reconcile];
+        ICRPortal *portal = objc_getAssociatedObject(object, &ICRPortalKey);
+        if (portal && !portal.writingHidden) {
+            portal.savedHidden = ((UIView *)object).hidden; portal.ownsHidden = NO;
+            if (!portal.owner.busy) [portal.owner reconcile];
+        }
+    });
 }
 static BOOL ICRAddObserver(Class generated, Class base, SEL sel, IMP imp, char arg) {
     Method m = class_getInstanceMethod(base, sel);
@@ -560,38 +589,46 @@ static void ICRRetire(UIView *host, id element) {
 }
 static void ICRBind(id element, id result, ICRRole role, const void *slot) {
     if (!NSThread.isMainThread) return;
-    ICRBinding *old = objc_getAssociatedObject(element, slot);
-    UIView *host = [result isKindOfClass:UIView.class] ? result : nil;
-    BOOL scene = role != ICRShortcut;
-    BOOL match = ICRMatches(element, scene) &&
-        (scene ? ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView") :
-                 [host isKindOfClass:UIImageView.class]);
-    if (old.host && (old.host != host || !match)) ICRRetire(old.host, element);
-    if (!match) {
-        // A reused return value must lose its OLD identity, not just pixels.
-        ICRState *stale = objc_getAssociatedObject(host, &ICRStateKey);
-        ICRRetire(host, stale.element);
-        objc_setAssociatedObject(element, slot, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-    ICRBinding *binding = [ICRBinding new]; binding.host = host;
-    objc_setAssociatedObject(element, slot, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (!ICRObserve(host, scene ? 2 : 1)) {
-        ICRState *stale = objc_getAssociatedObject(host, &ICRStateKey);
-        ICRRetire(host, stale.element);
-        objc_setAssociatedObject(element, slot, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-    ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
-    if (!state) {
-        state = [ICRState new]; state.host = host;
-        objc_setAssociatedObject(host, &ICRStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [ICRHosts addObject:host];
-    }
-    BOOL changed = state.element != element || state.role != role;
-    if (changed) [state restore];
-    state.element = element; state.role = role;
-    if (changed) ICRTransition(state); else [state reconcile];
+    ICRAtomic(^{
+        ICRBinding *old = objc_getAssociatedObject(element, slot);
+        UIView *host = [result isKindOfClass:UIView.class] ? result : nil;
+        BOOL scene = role != ICRShortcut;
+        BOOL match = ICRMatches(element, scene) &&
+            (scene ? ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView") :
+                     [host isKindOfClass:UIImageView.class]);
+        if (old.host && (old.host != host || !match)) ICRRetire(old.host, element);
+        if (!match) {
+            // A reused return value must lose its OLD identity, not just pixels.
+            ICRState *stale = objc_getAssociatedObject(host, &ICRStateKey);
+            ICRRetire(host, stale.element);
+            objc_setAssociatedObject(element, slot, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+        ICRBinding *binding = [ICRBinding new]; binding.host = host;
+        objc_setAssociatedObject(element, slot, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!ICRObserve(host, scene ? 2 : 1)) {
+            ICRState *stale = objc_getAssociatedObject(host, &ICRStateKey);
+            ICRRetire(host, stale.element);
+            objc_setAssociatedObject(element, slot, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+        ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
+        if (!state) {
+            state = [ICRState new]; state.host = host;
+            objc_setAssociatedObject(host, &ICRStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [ICRHosts addObject:host];
+        }
+        BOOL changed = state.element != element || state.role != role;
+        BOOL ownsOutput = scene ? (state.portal.view != nil && state.portal.ownsHidden) : state.ownsImage;
+        BOOL keepFrameForSameVisibleHost = changed && state.element && state.host == host &&
+            state.overlay.superview == host && ownsOutput && ICRCurrent && ICRForeground && ICRVisible(host);
+        /* Reused scene elements can change identity/side while the same native
+         * host remains on-screen. Retarget its verified overlay in this one
+         * transaction instead of restoring the recording dot for one frame. */
+        if (changed && !keepFrameForSameVisibleHost) [state restore];
+        state.element = element; state.role = role;
+        if (changed) ICRTransition(state); else [state reconcile];
+    });
 }
 static IMP ICRPillLeadingOriginal, ICRPillMinimalOriginal;
 static IMP ICRSceneLeadingOriginal, ICRSceneMinimalOriginal, ICRSceneLayoutOriginal;
@@ -612,8 +649,10 @@ static id ICRSceneMinimal(id self, SEL cmd) {
     ICRBind(self, result, ICRRight, &ICRMinimalKey); return result;
 }
 static void ICRSceneLayout(id self, SEL cmd) {
-    ((void (*)(id, SEL))ICRSceneLayoutOriginal)(self, cmd);
-    [(ICRState *)objc_getAssociatedObject(self, &ICRStateKey) reconcile];
+    ICRAtomic(^{
+        ((void (*)(id, SEL))ICRSceneLayoutOriginal)(self, cmd);
+        [(ICRState *)objc_getAssociatedObject(self, &ICRStateKey) reconcile];
+    });
 }
 static BOOL ICRHook(NSString *name, SEL selector, IMP replacement, IMP *original, char result) {
     Class cls = NSClassFromString(name);
@@ -631,13 +670,40 @@ static void ICRVisit(BOOL restore) {
         if (restore) [state restore]; else [state reconcile];
     }
 }
+static void ICRRevokeCurrent(void) {
+    // Main queue only: fence every pending decode, including a completion that
+    // read enabled settings just before a notification-free stop was observed.
+    ++ICRGeneration;
+    ICRCurrent = nil; ICRVisit(YES);
+}
 static ICDecorationAsset *ICRCachedAsset; // serial ICRQueue, exactly one asset
 static void ICRStartReload(void);
+static void ICRCheckAuthorization(void) {
+    if (!ICRControlQueue || ICRAuthorizationCheckLoading || !ICRAuthorizationCheckQueued) return;
+    ICRAuthorizationCheckQueued = NO; ICRAuthorizationCheckLoading = YES;
+    NSUInteger generation = ICRGeneration;
+    ICRSnapshot *snapshot = ICRCurrent;
+    dispatch_async(ICRControlQueue, ^{
+        NSDictionary *settings = ICRIsActor() ? ICReadDecorations() : nil;
+        NSString *uuid = [settings[@"recordingSelectedID"] isKindOfClass:NSString.class] ?
+            settings[@"recordingSelectedID"] : nil;
+        BOOL authorized = ICRAuthorizationAllows(settings != nil,
+            [settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue], uuid.length != 0);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ICRAuthorizationCheckLoading = NO;
+            if (ICRAcceptGeneration(generation, ICRGeneration) && ICRCurrent == snapshot && !authorized) {
+                ICRRevokeCurrent();
+            }
+            if (ICRAuthorizationCheckQueued) ICRCheckAuthorization();
+        });
+    });
+}
 static void ICRReload(void) {
-    // Invalidate pending results, not a still-valid presentation. The BG
-    // preflight below revokes actual disable/selection/byte changes BEFORE
-    // decoding. Numeric-only events retain the same frames and native lease.
+    // Invalidate pending results immediately. A separate bounded control queue
+    // checks stop authorization so it can restore the native indicator even
+    // while a previous large GIF decode occupies ICRQueue.
     ++ICRGeneration;
+    ICRAuthorizationCheckQueued = YES; ICRCheckAuthorization();
     if (ICRReloadQueued) return;
     ICRReloadQueued = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC),
@@ -647,24 +713,27 @@ static void ICRStartReload(void) {
     if (ICRLoading || !ICRReloadQueued) return;
     ICRReloadQueued = NO; ICRLoading = YES;
     NSUInteger generation = ICRGeneration;
-    ICRSnapshot *previous = ICRCurrent;
     dispatch_async(ICRQueue, ^{
         @autoreleasepool {
             NSDictionary *settings = ICRIsActor() ? ICReadDecorations() : nil;
             NSData *data = nil;
             NSString *uuid = settings[@"recordingSelectedID"];
             BOOL enabled = [settings[@"enabled"] boolValue] && [settings[@"recordingEnabled"] boolValue];
-            BOOL sameSelection = enabled && [uuid isEqualToString:previous.asset.identifier];
-            if (!sameSelection) dispatch_async(dispatch_get_main_queue(), ^{
-                if (ICRAcceptGeneration(generation, ICRGeneration)) { ICRCurrent = nil; ICRVisit(YES); }
-            });
+            if (!enabled || !uuid.length) {
+                // A confirmed stop must not wait behind another GIF's
+                // potentially expensive decode. Generation fences this fast
+                // revoke against newer explicit settings.
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (ICRAcceptGeneration(generation, ICRGeneration)) {
+                        ICRRevokeCurrent();
+                    }
+                });
+            }
             if (enabled && uuid.length) data = ICDecorationReadMaterial(uuid);
-            BOOL same = sameSelection && [data isEqualToData:previous.material];
-            if (!same) dispatch_async(dispatch_get_main_queue(), ^{
-                if (ICRAcceptGeneration(generation, ICRGeneration)) {
-                    ICRCurrent = nil; ICRVisit(YES);
-                }
-            });
+            /* Keep the still-authorized current snapshot installed while the
+             * candidate is read and fully decoded. ICRVisit(NO) then commits
+             * the replacement frames on the main thread; nil/invalid snapshots
+             * restore the native host only after that decision is final. */
             ICDecorationAsset *asset = data ? ICDecorationPrepareAsset(uuid, data, ICRCachedAsset) : nil;
             if (asset) ICRCachedAsset = asset; // disable/missing input does not flush the one-entry decode cache
             // Source may change while decoding. Do not install a now-disabled
@@ -685,18 +754,55 @@ static void ICRStartReload(void) {
 }
 static void ICRValidateMaterial(void) {
     // Bounded two-second fallback for lost notifications or silent deletion.
-    // No UIKit or ImageIO on this path; unchanged bytes do not restart animation.
-    if (ICRValidationLoading || !ICRCurrent || !ICRForeground) return;
+    // Re-read authorization as well as bytes; unchanged old bytes do not bless
+    // a now-disabled indicator or stale settings snapshot. Separate serial
+    // lanes prevent timer I/O from queueing behind GIF preparation or stop checks.
+    if (ICRValidationLoading || !ICRForeground) return;
     ICRValidationLoading = YES;
     ICRSnapshot *snapshot = ICRCurrent; NSUInteger generation = ICRGeneration;
-    dispatch_async(ICRQueue, ^{
-        @autoreleasepool {
-            NSData *current = ICRIsActor() ? ICDecorationReadMaterial(snapshot.settings[@"recordingSelectedID"]) : nil;
-            BOOL valid = current && [current isEqualToData:snapshot.material];
+    if (!snapshot) {
+        // A transient unreadable preference or missing material can leave the
+        // current snapshot empty. Poll only the small authorization tuple, and
+        // retry a full load only when settings again authorize an attachment.
+        dispatch_async(ICRControlQueue, ^{
+            NSDictionary *settings = ICRIsActor() ? ICReadDecorations() : nil;
+            NSString *uuid = [settings[@"recordingSelectedID"] isKindOfClass:NSString.class] ?
+                settings[@"recordingSelectedID"] : nil;
+            BOOL authorized = ICRAuthorizationAllows(settings != nil,
+                [settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue], uuid.length != 0);
             dispatch_async(dispatch_get_main_queue(), ^{
                 ICRValidationLoading = NO;
-                if (ICRAcceptGeneration(generation, ICRGeneration) && ICRCurrent == snapshot && !valid)
+                if (!ICRAcceptGeneration(generation, ICRGeneration) || ICRCurrent) return;
+                if (!authorized) ICRRevokeCurrent();
+                else if (ICRRetryMissing(ICRLoading, ICRReloadQueued)) ICRReload();
+            });
+        });
+        return;
+    }
+    dispatch_async(ICRValidationQueue, ^{
+        @autoreleasepool {
+            NSDictionary *settings = ICRIsActor() ? ICReadDecorations() : nil;
+            NSString *uuid = [settings[@"recordingSelectedID"] isKindOfClass:NSString.class] ?
+                settings[@"recordingSelectedID"] : nil;
+            BOOL authorized = ICRAuthorizationAllows(settings != nil,
+                [settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue], uuid.length != 0);
+            BOOL sameSelection = [uuid isEqualToString:snapshot.settings[@"recordingSelectedID"]];
+            NSData *current = authorized && sameSelection ? ICDecorationReadMaterial(uuid) : nil;
+            BOOL valid = current && [current isEqualToData:snapshot.material];
+            BOOL settingsMatch = [settings isEqualToDictionary:snapshot.settings];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                ICRValidationLoading = NO;
+                if (!ICRAcceptGeneration(generation, ICRGeneration) || ICRCurrent != snapshot) return;
+                if (!authorized) {
+                    // Stops, unreadable settings and deselection restore native
+                    // output immediately; no decode or stale-byte retry needed.
+                    ICRRevokeCurrent();
+                } else if ((!valid || !settingsMatch) && ICRRetryMissing(ICRLoading, ICRReloadQueued)) {
+                    // A live replacement stays visible until its checked,
+                    // bounded candidate commits. Timer probes must not restart
+                    // a slow in-flight decode on every two-second tick.
                     ICRReload();
+                }
             });
         }
     });
@@ -705,6 +811,8 @@ static void ICRInstall(void) {
     if (!ICRIsActor()) return;
     ICRHosts = [NSHashTable weakObjectsHashTable];
     ICRQueue = dispatch_queue_create("com.jsxl.islandcanvas.recording.decorations", DISPATCH_QUEUE_SERIAL);
+    ICRControlQueue = dispatch_queue_create("com.jsxl.islandcanvas.recording.authorization", DISPATCH_QUEUE_SERIAL);
+    ICRValidationQueue = dispatch_queue_create("com.jsxl.islandcanvas.recording.material-validation", DISPATCH_QUEUE_SERIAL);
     ICRObservers = [NSMutableArray array];
     ICRForeground = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     // Five measured recording entry points. No mic/camera, generic container,

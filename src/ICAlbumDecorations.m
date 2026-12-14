@@ -114,14 +114,16 @@ static int ICADHistoryAdmit(ICADLeaseHistory *history, double wall, double publi
 
 static NSString * const ICADRotationKey = @"com.jsxl.islandcanvas.album.rotation";
 static NSString * const ICADContentsKey = @"com.jsxl.islandcanvas.album.contents";
+static NSString * const ICADHeartbeatKey = @"com.jsxl.islandcanvas.album.heartbeat";
 static NSString * const ICADAnimationOwnerKey = @"icAlbumDecorationOwner";
 static char ICADStateKey, ICADLayerKey;
 static NSHashTable *ICADStates, *ICADOwnedLayers;
 static Class ICADArtworkClass, ICADPackageClass, ICADWindowClass;
 static IMP ICADLayoutOriginal, ICADPackageOriginal, ICADImageOriginal, ICADMoveOriginal;
 static NSDictionary *ICADConfiguration;
-static ICDecorationFrames *ICADFrames;
-static ICDecorationAsset *ICADAsset;
+static ICDecorationFrames *ICADFrames, *ICADExpandedFrames;
+static ICDecorationAsset *ICADAsset, *ICADExpandedAsset;
+static BOOL ICADAnyFrames(void) { return ICADFrames != nil || ICADExpandedFrames != nil; }
 static NSString *ICADRequestID;
 // Installed presentation retains only its original, unextended lease while a
 // different generation awaits strict acknowledgement. It cannot adopt bytes.
@@ -129,7 +131,7 @@ static NSString *ICADInstalledRequestID;
 static BOOL ICADChangeQueued;
 static NSUInteger ICADGeneration, ICADLeaseToken, ICADPendingRetries;
 static ICADLeaseHistory ICADHistory;
-static CFTimeInterval ICADAnimationEpoch;
+static CFTimeInterval ICADCompactAnimationEpoch, ICADExpandedAnimationEpoch;
 static dispatch_queue_t ICADQueue;
 static BOOL ICADReady, ICADReading, ICADReadAgain;
 static void ICADRead(void);
@@ -145,10 +147,15 @@ static void ICADRefresh(void);
 @property(nonatomic, weak) ICADState *state;
 @property(nonatomic, strong) ICDecorationFrames *frames;
 @property(nonatomic) double spin, phase, phaseTime, playback;
-@property(nonatomic) BOOL hasOpacity;
+@property(nonatomic) BOOL hasOpacity, heartbeatEnabled, synchronizedPlayback;
 @property(nonatomic) float originalOpacity, appliedOpacity;
+@property(nonatomic) double heartbeatSpeed;
+@property(nonatomic) float heartbeatOpacity;
+- (void)applyHeartbeat:(BOOL)enabled speed:(double)speed;
+- (void)restoreHeartbeat;
 - (void)applyOpacity:(float)opacity;
 - (void)restoreOpacity;
+- (void)prepareOpacityForNativeLayout;
 - (void)restoreGeometry;
 - (void)restoreShape;
 - (void)restoreRotation;
@@ -193,7 +200,44 @@ static void ICADRefresh(void);
     }
     self.spin = 0;
 }
+- (void)restoreHeartbeat {
+    CALayer *layer = self.layer;
+    if (layer && objc_getAssociatedObject(layer, &ICADLayerKey) == self) {
+        CAAnimation *animation = [layer animationForKey:ICADHeartbeatKey];
+        if ([[animation valueForKey:ICADAnimationOwnerKey] isEqual:self.token])
+            [layer removeAnimationForKey:ICADHeartbeatKey];
+    }
+    self.heartbeatEnabled = NO;
+    self.heartbeatOpacity = 0;
+}
+- (void)applyHeartbeat:(BOOL)enabled speed:(double)speed {
+    CALayer *layer = self.layer;
+    if (!layer || objc_getAssociatedObject(layer, &ICADLayerKey) != self) return;
+    speed = isfinite(speed) ? fmin(3.0, fmax(.1, speed)) : 1.0;
+    CAAnimation *existing = [layer animationForKey:ICADHeartbeatKey];
+    BOOL owned = [[existing valueForKey:ICADAnimationOwnerKey] isEqual:self.token];
+    if (!enabled) { [self restoreHeartbeat]; return; }
+    if (existing && !owned) return;
+    CGFloat base = self.hasOpacity ? self.appliedOpacity : layer.opacity;
+    if (owned && self.heartbeatEnabled && self.heartbeatSpeed == speed && self.heartbeatOpacity == base) return;
+    if (owned) [layer removeAnimationForKey:ICADHeartbeatKey];
+    CAKeyframeAnimation *animation = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    animation.values = @[@(base), @(base * .18), @(base), @(base * .35), @(base)];
+    animation.keyTimes = @[@0, @.18, @.36, @.68, @1];
+    animation.duration = 1.0 / speed; animation.repeatCount = HUGE_VALF;
+    animation.beginTime = [layer convertTime:CACurrentMediaTime() fromLayer:nil];
+    animation.calculationMode = kCAAnimationLinear;
+    [animation setValue:self.token forKey:ICADAnimationOwnerKey];
+    [layer addAnimation:animation forKey:ICADHeartbeatKey];
+    self.heartbeatEnabled = YES; self.heartbeatSpeed = speed; self.heartbeatOpacity = base;
+}
+- (void)prepareOpacityForNativeLayout {
+    CALayer *layer = self.layer;
+    if (self.hasOpacity && layer && objc_getAssociatedObject(layer, &ICADLayerKey) == self &&
+        layer.opacity == self.appliedOpacity) layer.opacity = self.originalOpacity;
+}
 - (void)restoreOpacity {
+    [self restoreHeartbeat];
     CALayer *layer = self.layer;
     if (self.hasOpacity && layer && objc_getAssociatedObject(layer, &ICADLayerKey) == self &&
         layer.opacity == self.appliedOpacity) layer.opacity = self.originalOpacity;
@@ -285,7 +329,8 @@ static void ICADRestoreAll(void) {
     for (ICADState *state in ICADStates.allObjects) [state restore];
 }
 static void ICADRevoke(void) {
-    ICADRestoreAll(); ICADConfiguration = nil; ICADFrames = nil; ICADAsset = nil;
+    ICADRestoreAll(); ICADConfiguration = nil; ICADFrames = ICADExpandedFrames = nil;
+    ICADAsset = ICADExpandedAsset = nil;
     ICADHistoryRevoke(&ICADHistory, NSDate.date.timeIntervalSince1970, CACurrentMediaTime());
     ++ICADLeaseToken;
 }
@@ -370,30 +415,51 @@ static int ICADPresentation(UIView *root, UIView *package, BOOL *left) {
 static void ICADGeometry(ICADState *state, UIView *root, UIView *package) {
     ICADLayerSnapshot *snapshot = ICADOwn(state, package.layer);
     NSDictionary *config = ICADConfiguration;
-    if (state.expanded || ![config[@"albumEnabled"] boolValue] ||
-        !ICADCompact(root.bounds.size.width, root.bounds.size.height)) { [snapshot restoreGeometry]; return; }
+    if (state.expanded) {
+        [snapshot restoreGeometry];
+        if (![config[@"albumExpandedEnabled"] boolValue] || !state.left ||
+            !ICADFiniteRect(root.bounds) || !ICADFiniteRect(package.bounds)) return;
+        CGRect box = [package convertRect:package.bounds toView:root];
+        if (!ICADFiniteRect(box)) return;
+        CGRect zone = CGRectMake(CGRectGetMinX(root.bounds), CGRectGetMinY(root.bounds),
+                                 root.bounds.size.width * .5, root.bounds.size.height);
+        double requested = [config[@"albumExpandedScale"] doubleValue];
+        double maxFit = MIN(zone.size.width / box.size.width, zone.size.height / box.size.height);
+        double scale = fmin(requested, fmin(1.5, maxFit));
+        if (!isfinite(scale) || scale < .5) return;
+        CGFloat width = box.size.width * scale, height = box.size.height * scale;
+        CGFloat dx = [config[@"albumExpandedOffsetX"] doubleValue] * root.bounds.size.width / 100.0;
+        CGFloat dy = [config[@"albumExpandedOffsetY"] doubleValue] * root.bounds.size.height / 100.0;
+        CGFloat cx = fmin(CGRectGetMaxX(zone)-width/2, fmax(CGRectGetMinX(zone)+width/2, CGRectGetMidX(box)+dx));
+        CGFloat cy = fmin(CGRectGetMaxY(zone)-height/2, fmax(CGRectGetMinY(zone)+height/2, CGRectGetMidY(box)+dy));
+        dx = cx - CGRectGetMidX(box); dy = cy - CGRectGetMidY(box);
+        if (scale == 1 && dx == 0 && dy == 0) return;
+        CALayer *layer = package.layer;
+        snapshot.originalTransform = layer.transform; snapshot.hasTransform = YES;
+        snapshot.appliedTransform = CATransform3DConcat(snapshot.originalTransform,
+            CATransform3DTranslate(CATransform3DMakeScale(scale, scale, 1), dx/scale, dy/scale, 0));
+        if (!CATransform3DEqualToTransform(layer.transform, snapshot.appliedTransform)) layer.transform = snapshot.appliedTransform;
+        if (!snapshot.hasClips || package.clipsToBounds != snapshot.appliedClips) snapshot.originalClips = package.clipsToBounds;
+        snapshot.clipView = package; snapshot.hasClips = YES; snapshot.appliedClips = NO;
+        if (package.clipsToBounds) package.clipsToBounds = NO;
+        return;
+    }
+    if (![config[@"albumEnabled"] boolValue] || !ICADCompact(root.bounds.size.width,root.bounds.size.height)) { [snapshot restoreGeometry]; return; }
     UIWindow *window = root.window;
-    CGPoint center = [package convertPoint:CGPointMake(CGRectGetMidX(package.bounds),
-                                                     CGRectGetMidY(package.bounds)) toView:window];
+    CGPoint center = [package convertPoint:CGPointMake(CGRectGetMidX(package.bounds), CGRectGetMidY(package.bounds)) toView:window];
     if (!isfinite(center.y)) { [snapshot restoreGeometry]; return; }
     int side = ICADSide(center.x, window.bounds.origin.x, window.bounds.size.width);
     if (!side) { [snapshot restoreGeometry]; return; }
     double scale = [config[side < 0 ? @"albumLeftScale" : @"albumRightScale"] doubleValue];
     double offset = side < 0 ? [config[@"albumLeftOffset"] doubleValue] : 0;
-    if (!isfinite(scale) || scale < .5 || scale > 1.5 || !isfinite(offset) || offset < -5 || offset > 5 ||
-        (scale == 1 && offset == 0)) { [snapshot restoreGeometry]; return; }
+    if (!isfinite(scale) || scale < .5 || scale > 1.5 || !isfinite(offset) || offset < -5 || offset > 5 || (scale == 1 && offset == 0)) { [snapshot restoreGeometry]; return; }
     CALayer *layer = package.layer;
-    if (!snapshot.hasTransform || !CATransform3DEqualToTransform(layer.transform, snapshot.appliedTransform))
-        snapshot.originalTransform = layer.transform;
+    if (!snapshot.hasTransform || !CATransform3DEqualToTransform(layer.transform, snapshot.appliedTransform)) snapshot.originalTransform = layer.transform;
     snapshot.hasTransform = YES;
-    snapshot.appliedTransform = CATransform3DConcat(snapshot.originalTransform,
-        CATransform3DTranslate(CATransform3DMakeScale(scale, scale, 1), offset / scale, 0, 0));
-    if (!CATransform3DEqualToTransform(layer.transform, snapshot.appliedTransform))
-        layer.transform = snapshot.appliedTransform;
-    if (!snapshot.hasClips || package.clipsToBounds != snapshot.appliedClips)
-        snapshot.originalClips = package.clipsToBounds;
+    snapshot.appliedTransform = CATransform3DConcat(snapshot.originalTransform, CATransform3DTranslate(CATransform3DMakeScale(scale, scale, 1), offset / scale, 0, 0));
+    if (!CATransform3DEqualToTransform(layer.transform, snapshot.appliedTransform)) layer.transform = snapshot.appliedTransform;
+    if (!snapshot.hasClips || package.clipsToBounds != snapshot.appliedClips) snapshot.originalClips = package.clipsToBounds;
     snapshot.clipView = package; snapshot.hasClips = YES; snapshot.appliedClips = NO;
-    // clipsToBounds aliases masksToBounds; geometry only writes the view API.
     if (package.clipsToBounds) package.clipsToBounds = NO;
 }
 static BOOL ICADUsableFrames(ICDecorationFrames *frames) {
@@ -420,7 +486,9 @@ static void ICADDecorateLayer(ICADState *state, CALayer *layer, int role) {
     ICADLayerSnapshot *snapshot = ICADOwn(state, layer);
     if (role == 1) {
         [snapshot restoreRotation]; [snapshot restoreContents]; [snapshot restoreOpacity];
-        if ([config[@"albumEnabled"] boolValue] && [config[@"albumCircle"] boolValue]) {
+        BOOL circle = [config[state.expanded ? @"albumExpandedCircle" : @"albumCircle"] boolValue];
+        BOOL shapeEnabled = state.expanded ? [config[@"albumExpandedEnabled"] boolValue] : [config[@"albumEnabled"] boolValue];
+        if (shapeEnabled && circle) {
             if (!snapshot.hasRadius || layer.cornerRadius != snapshot.appliedRadius)
                 snapshot.originalRadius = layer.cornerRadius;
             if (!snapshot.hasMasks || layer.masksToBounds != snapshot.appliedMasks)
@@ -434,9 +502,13 @@ static void ICADDecorateLayer(ICADState *state, CALayer *layer, int role) {
     }
     if (role != 2 && role != -2) return;
     [snapshot restoreShape];
-    double spin = ICADSpin([config[@"enabled"] boolValue], [config[@"albumEnabled"] boolValue],
-        [config[@"albumRotation"] boolValue], [config[@"albumRotationDirection"] intValue],
-        [config[@"albumSpeed"] doubleValue], role < 0);
+    ICDecorationFrames *frames = state.expanded ? ICADExpandedFrames : ICADFrames;
+    BOOL rotationEnabled = [ICADConfiguration[state.expanded ? @"albumExpandedRotation" : @"albumRotation"] boolValue];
+    NSInteger rotationDirection = [ICADConfiguration[state.expanded ? @"albumExpandedRotationDirection" : @"albumRotationDirection"] intValue];
+    double rotationSpeed = [ICADConfiguration[state.expanded ? @"albumExpandedSpeed" : @"albumSpeed"] doubleValue];
+    BOOL decorationEnabled = state.expanded ? [config[@"albumExpandedEnabled"] boolValue] : [config[@"albumEnabled"] boolValue];
+    double spin = ICADSpin([config[@"enabled"] boolValue], decorationEnabled, rotationEnabled,
+        rotationDirection, rotationSpeed, role < 0);
     CAAnimation *existing = [layer animationForKey:ICADRotationKey];
     BOOL owned = [[existing valueForKey:ICADAnimationOwnerKey] isEqual:snapshot.token];
     if (!spin) [snapshot restoreRotation];
@@ -454,33 +526,38 @@ static void ICADDecorateLayer(ICADState *state, CALayer *layer, int role) {
         [animation setValue:snapshot.token forKey:ICADAnimationOwnerKey];
         [layer addAnimation:animation forKey:ICADRotationKey];
     }
-    // Replacement has its own switch; a failed/empty material never blanks art.
     BOOL replace = state.expanded ? [config[@"albumExpandedEnabled"] boolValue] : [config[@"albumReplacementEnabled"] boolValue];
-    if (!replace || !ICADFrames) {
+    if (!replace || !frames) {
         [snapshot restoreContents]; [snapshot restoreOpacity]; return;
     }
     existing = [layer animationForKey:ICADContentsKey];
     owned = [[existing valueForKey:ICADAnimationOwnerKey] isEqual:snapshot.token];
     if (existing && !owned) return;
-    double playback = [config[@"albumPlaybackSpeed"] doubleValue];
-    [snapshot applyOpacity:[config[@"albumOpacity"] floatValue]];
-    BOOL sameFrames = snapshot.frames == ICADFrames && snapshot.playback == playback;
-    snapshot.playback = playback;
+    BOOL syncPlayback = !state.expanded && [config[@"albumSyncPlayback"] boolValue];
+    double playback = syncPlayback ? [config[@"albumSyncPlaybackSpeed"] doubleValue] :
+        [config[state.expanded ? @"albumExpandedPlaybackSpeed" : @"albumPlaybackSpeed"] doubleValue];
+    [snapshot applyOpacity:[config[state.expanded ? @"albumExpandedOpacity" : @"albumOpacity"] floatValue]];
+    [snapshot applyHeartbeat:(!state.expanded && [config[@"albumHeartbeatEnabled"] boolValue])
+        speed:[config[@"albumHeartbeatSpeed"] doubleValue]];
+    BOOL sameFrames = snapshot.frames == frames && snapshot.playback == playback && snapshot.synchronizedPlayback == syncPlayback;
+    snapshot.playback = playback; snapshot.synchronizedPlayback = syncPlayback;
     if (!snapshot.hasContents || layer.contents != snapshot.appliedContents)
         snapshot.originalContents = layer.contents;
-    snapshot.hasContents = YES; snapshot.frames = ICADFrames;
-    snapshot.appliedContents = (__bridge id)ICADFrames.images.firstObject.CGImage;
+    snapshot.hasContents = YES; snapshot.frames = frames;
+    snapshot.appliedContents = (__bridge id)frames.images.firstObject.CGImage;
     if (layer.contents != snapshot.appliedContents) layer.contents = snapshot.appliedContents;
-    if (sameFrames && (ICADFrames.images.count < 2 || owned)) return;
+    if (sameFrames && (frames.images.count < 2 || owned)) return;
     if (owned) [layer removeAnimationForKey:ICADContentsKey];
-    if (ICADFrames.images.count > 1) {
-        NSMutableArray *values = [NSMutableArray arrayWithCapacity:ICADFrames.images.count + 1];
-        for (UIImage *image in ICADFrames.images) [values addObject:(__bridge id)image.CGImage];
+    if (frames.images.count > 1) {
+        NSMutableArray *values = [NSMutableArray arrayWithCapacity:frames.images.count + 1];
+        for (UIImage *image in frames.images) [values addObject:(__bridge id)image.CGImage];
         [values addObject:values.lastObject];
         CAKeyframeAnimation *animation = [CAKeyframeAnimation animationWithKeyPath:@"contents"];
-        animation.values = values; animation.keyTimes = ICADFrames.keyTimes;
-        animation.duration = ICADFrames.duration / playback; animation.repeatCount = HUGE_VALF;
-        animation.beginTime = [layer convertTime:ICADAnimationEpoch fromLayer:nil];
+        animation.values = values; animation.keyTimes = frames.keyTimes;
+        animation.duration = frames.duration / playback; animation.repeatCount = HUGE_VALF;
+        CFTimeInterval epoch = syncPlayback ? ICDecorationSynchronizedPlaybackEpoch() :
+            (state.expanded ? ICADExpandedAnimationEpoch : ICADCompactAnimationEpoch);
+        animation.beginTime = [layer convertTime:epoch fromLayer:nil];
         animation.calculationMode = kCAAnimationDiscrete;
         animation.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
         [animation setValue:snapshot.token forKey:ICADAnimationOwnerKey];
@@ -498,16 +575,18 @@ static void ICADApply(ICADState *state) {
     @try { presentation = ICADPresentation(root,package,&left); }
     @catch (__unused NSException *exception) { [state restore]; return; }
     state.expanded = presentation == 1; state.left = left;
+    ICDecorationFrames *stateFrames = state.expanded ? ICADExpandedFrames : ICADFrames;
     if (presentation < 0 || (state.expanded &&
-        (![ICADConfiguration[@"albumExpandedEnabled"] boolValue] || !ICADFrames))) {
+        (![ICADConfiguration[@"albumExpandedEnabled"] boolValue] || !stateFrames))) {
         [state restore]; return;
     }
     for (ICADLayerSnapshot *snapshot in state.snapshots) snapshot.seen = NO;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
         ICADGeometry(state, root, package);
-        BOOL replace = [ICADConfiguration[state.expanded ? @"albumExpandedEnabled" : @"albumReplacementEnabled"] boolValue];
-        BOOL transparent = left && replace && ICADFrames && [ICADConfiguration[@"albumHideBackdrop"] boolValue];
+        BOOL replace = state.expanded ? [ICADConfiguration[@"albumExpandedEnabled"] boolValue] : [ICADConfiguration[@"albumReplacementEnabled"] boolValue];
+        BOOL hideBackdrop = [ICADConfiguration[state.expanded ? @"albumExpandedHideBackdrop" : @"albumHideBackdrop"] boolValue];
+        BOOL transparent = left && replace && stateFrames && hideBackdrop;
         ICADLayerSnapshot *base = ICADOwn(state,package.layer);
         if (transparent) {
             // Keep the original package intact. A private sibling replaces only
@@ -523,8 +602,9 @@ static void ICADApply(ICADState *state) {
             if (art.superlayer != root.layer) [root.layer insertSublayer:art above:package.layer];
             art.bounds = CGRectMake(0,0,d,d);
             art.position = CGPointMake(CGRectGetMidX(box),CGRectGetMidY(box));
-            art.cornerRadius = [ICADConfiguration[@"albumEnabled"] boolValue] &&
-                [ICADConfiguration[@"albumCircle"] boolValue] ? d/2 : 0;
+            NSString *circleKey = state.expanded ? @"albumExpandedCircle" : @"albumCircle";
+            BOOL shapeEnabled = state.expanded ? [ICADConfiguration[@"albumExpandedEnabled"] boolValue] : [ICADConfiguration[@"albumEnabled"] boolValue];
+            art.cornerRadius = shapeEnabled && [ICADConfiguration[circleKey] boolValue] ? d/2 : 0;
             art.masksToBounds = art.cornerRadius > 0;
             ICADDecorateLayer(state,art,2);
             if (!art.contents || art.superlayer != root.layer) { [state restore]; return; }
@@ -571,7 +651,7 @@ static void ICADRefresh(void) {
 static void ICADPrepareNativeLayout(ICADState *state) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     for (ICADLayerSnapshot *snapshot in state.snapshots) {
-        [snapshot restoreGeometry]; [snapshot restoreOpacity];
+        [snapshot restoreGeometry]; [snapshot prepareOpacityForNativeLayout];
         // Expose native MODEL contents/shape for layout's reads, without
         // removing owned presentation animations or their phase. Reapply in
         // the same transaction, so layout cannot turn old replacement pixels
@@ -617,7 +697,7 @@ static void ICADAfter(ICADState *state) {
     ICADApply(state);
     // A minimal/leading hand-off can finish after this layout. Re-evaluate
     // the current host, never a retained old material or lease.
-    if (state.transitionQueued || !state.root.window || !ICADFrames || !ICADFresh()) return;
+    if (state.transitionQueued || !state.root.window || !ICADAnyFrames() || !ICADFresh()) return;
     state.transitionQueued = YES;
     __weak ICADState *weakState = state;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -634,14 +714,14 @@ static void ICADLayout(id object, SEL command) {
     @finally { ICADAfter(state); if (main) [CATransaction commit]; }
 }
 static void ICADPackage(id object, SEL command) {
-    BOOL transaction = NSThread.isMainThread && ICADFrames && ICADFresh();
+    BOOL transaction = NSThread.isMainThread && ICADAnyFrames() && ICADFresh();
     if (transaction) { [CATransaction begin]; [CATransaction setDisableActions:YES]; }
     ICADState *state = ICADBefore(object, YES);
     @try { ((void (*)(id, SEL))ICADPackageOriginal)(object, command); }
     @finally { ICADAfter(state); if (transaction) [CATransaction commit]; }
 }
 static void ICADImage(id object, SEL command, id image, BOOL animated) {
-    BOOL transaction = NSThread.isMainThread && ICADFrames && ICADFresh();
+    BOOL transaction = NSThread.isMainThread && ICADAnyFrames() && ICADFresh();
     if (transaction) { [CATransaction begin]; [CATransaction setDisableActions:YES]; }
     ICADState *state = ICADBefore(object, YES);
     @try {
@@ -657,7 +737,7 @@ static void ICADImage(id object, SEL command, id image, BOOL animated) {
     @finally { ICADAfter(state); if (transaction) [CATransaction commit]; }
 }
 static void ICADMove(id object, SEL command) {
-    BOOL transaction = NSThread.isMainThread && ICADFrames && ICADFresh();
+    BOOL transaction = NSThread.isMainThread && ICADAnyFrames() && ICADFresh();
     if (transaction) { [CATransaction begin]; [CATransaction setDisableActions:YES]; }
     ICADState *state = ICADBefore(object, YES);
     @try { ((void (*)(id, SEL))ICADMoveOriginal)(object, command); }
@@ -712,7 +792,7 @@ static BOOL ICADInstall(void) {
 #pragma mark - Independent root / request / lease lifecycle
 // Queue-confined decode cache. Equal bytes (including bad/empty input) are not
 // decoded every lease refresh. Never used without a newly verified envelope.
-static ICDecorationAsset *ICADCachedAsset; // ICADQueue, exactly one entry
+static ICDecorationAsset *ICADCachedAsset, *ICADCachedExpandedAsset; // ICADQueue; one entry per scope
 static void ICADArmLease(void) {
     NSUInteger token = ++ICADLeaseToken;
     CFTimeInterval remaining = ICADHistory.deadline - CACurrentMediaTime();
@@ -727,20 +807,23 @@ static NSDictionary *ICADCheckedEnvelope(NSDictionary *envelope, NSString *reque
     // Defense in depth only. Fixed-root/owner/file/ack validation belongs to
     // the bridge; this is not cryptographic proof against a same-UID writer.
     // No default or direct-source fallback is permitted here.
-    if (![envelope isKindOfClass:NSDictionary.class] || envelope.count != 5 ||
+    NSData *material = envelope[@"material"], *expandedMaterial = envelope[@"expandedMaterial"];
+    if (![envelope isKindOfClass:NSDictionary.class] || envelope.count != 6 ||
         ![envelope[@"schema"] isEqual:@1] ||
         ![envelope[@"requestID"] isKindOfClass:NSString.class] ||
         ![envelope[@"requestID"] isEqualToString:requestID] ||
-        ![envelope[@"material"] isKindOfClass:NSData.class] ||
-        [envelope[@"material"] length] > 30u * 1024u * 1024u ||
+        ![material isKindOfClass:NSData.class] || ![expandedMaterial isKindOfClass:NSData.class] ||
+        material.length > 30u * 1024u * 1024u || expandedMaterial.length > 30u * 1024u * 1024u ||
+        material.length + expandedMaterial.length > 60u * 1024u * 1024u ||
         ![envelope[@"publishedAt"] isKindOfClass:NSNumber.class]) return nil;
     NSDictionary *normalized = ICNormalizeDecorations(envelope[@"configuration"]);
     if (!normalized || ![normalized isEqual:envelope[@"configuration"]]) return nil;
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
     NSTimeInterval published = [envelope[@"publishedAt"] doubleValue];
     if (!ICADLease(now, published, 0, 1)) return nil;
-    return @{@"configuration":normalized, @"material":[envelope[@"material"] copy],
-             @"publishedAt":@(published), @"requestID":[requestID copy]};
+    return @{@"configuration":normalized, @"material":[material copy],
+             @"expandedMaterial":[expandedMaterial copy], @"publishedAt":@(published),
+             @"requestID":[requestID copy]};
 }
 static void ICADRead(void) {
     if (!ICADReady || !ICADRequestID || ICADChangeQueued) return;
@@ -748,7 +831,6 @@ static void ICADRead(void) {
     ICADReading = YES; ICADReadAgain = NO;
     NSUInteger generation = ICADGeneration;
     NSString *requestID = [ICADRequestID copy];
-    ICDecorationAsset *installedAsset = ICADAsset;
     dispatch_async(ICADQueue, ^{
         @autoreleasepool {
             NSDictionary *envelope = nil;
@@ -759,33 +841,25 @@ static void ICADRead(void) {
             NSTimeInterval readWall = NSDate.date.timeIntervalSince1970;
             CFTimeInterval verifiedDeadline = envelope ? verifiedAt +
                 fmin(6, 6 - (readWall - [envelope[@"publishedAt"] doubleValue])) : 0;
-            ICDecorationAsset *asset = nil;
+            ICDecorationAsset *asset = nil, *expandedAsset = nil;
             if (envelope) {
                 NSDictionary *config = envelope[@"configuration"];
-                NSData *material = envelope[@"material"];
-                BOOL sameAsset = [config[@"albumSelectedID"] isEqual:installedAsset.identifier] &&
-                    [material isEqualToData:installedAsset.material];
+                NSData *material = envelope[@"material"], *expandedMaterial = envelope[@"expandedMaterial"];
                 BOOL enabled = [config[@"enabled"] boolValue];
-                // Strict ACK is required even for this preflight. Stop only
-                // old replacement contents before new bytes decode; style and
-                // rotation remain independent. Global disable revokes all.
-                if (!enabled || !sameAsset) dispatch_async(dispatch_get_main_queue(), ^{
-                    if (ICADTicket(generation, ICADGeneration, [requestID isEqualToString:ICADRequestID])) {
-                        if (!enabled || !ICADFresh()) ICADRevoke();
-                        else {
-                            [CATransaction begin]; [CATransaction setDisableActions:YES];
-                            for (CALayer *layer in ICADOwnedLayers.allObjects)
-                                [(ICADLayerSnapshot *)objc_getAssociatedObject(layer, &ICADLayerKey) restoreContents];
-                            for (ICADState *state in ICADStates.allObjects) [state detachArt];
-                            [CATransaction commit];
-                            ICADFrames = nil; ICADAsset = nil;
-                        }
-                    }
+                /* A confirmed global disable still revokes immediately. For a
+                 * new selection, retain both old leased outputs until both
+                 * bounded assets finish decoding and commit atomically. */
+                if (!enabled) dispatch_async(dispatch_get_main_queue(), ^{
+                    if (ICADTicket(generation, ICADGeneration, [requestID isEqualToString:ICADRequestID]))
+                        ICADRevoke();
                 });
                 asset = ICDecorationPrepareAsset(config[@"albumSelectedID"], material, ICADCachedAsset);
-                ICADCachedAsset = asset;
+                expandedAsset = ICDecorationPrepareAsset(config[@"albumExpandedSelectedID"], expandedMaterial,
+                                                          ICADCachedExpandedAsset);
+                ICADCachedAsset = asset; ICADCachedExpandedAsset = expandedAsset;
             }
             ICDecorationFrames *frames = ICADUsableFrames(asset.frames) ? asset.frames : nil;
+            ICDecorationFrames *expandedFrames = ICADUsableFrames(expandedAsset.frames) ? expandedAsset.frames : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 ICADReading = NO;
                 if (ICADTicket(generation, ICADGeneration, [requestID isEqualToString:ICADRequestID])) {
@@ -811,15 +885,25 @@ static void ICADRead(void) {
                         if (!ICADHistoryAdmit(&ICADHistory, wall, [envelope[@"publishedAt"] doubleValue],
                                                monotonic, verifiedDeadline)) ICADRevoke();
                         else {
-                            BOOL changed = ![ICADConfiguration isEqual:envelope[@"configuration"]] || ICADAsset != asset;
-                            if (ICADFrames != frames) ICADAnimationEpoch = monotonic;
+                            BOOL changed = ![ICADConfiguration isEqual:envelope[@"configuration"]] ||
+                                ICADAsset != asset || ICADExpandedAsset != expandedAsset;
+                            if (ICADFrames != frames) ICADCompactAnimationEpoch = monotonic;
                             else if (frames) {
                                 double old = [ICADConfiguration[@"albumPlaybackSpeed"] doubleValue];
                                 double rate = [envelope[@"configuration"][@"albumPlaybackSpeed"] doubleValue];
                                 if (rate > 0 && old != rate)
-                                    ICADAnimationEpoch = monotonic - fmod((monotonic - ICADAnimationEpoch) * old, frames.duration) / rate;
+                                    ICADCompactAnimationEpoch = monotonic - fmod((monotonic - ICADCompactAnimationEpoch) * old, frames.duration) / rate;
                             }
-                            ICADConfiguration = envelope[@"configuration"]; ICADAsset = asset; ICADFrames = frames;
+                            if (ICADExpandedFrames != expandedFrames) ICADExpandedAnimationEpoch = monotonic;
+                            else if (expandedFrames) {
+                                double old = [ICADConfiguration[@"albumExpandedPlaybackSpeed"] doubleValue];
+                                double rate = [envelope[@"configuration"][@"albumExpandedPlaybackSpeed"] doubleValue];
+                                if (rate > 0 && old != rate)
+                                    ICADExpandedAnimationEpoch = monotonic - fmod((monotonic - ICADExpandedAnimationEpoch) * old, expandedFrames.duration) / rate;
+                            }
+                            ICADConfiguration = envelope[@"configuration"];
+                            ICADAsset = asset; ICADFrames = frames;
+                            ICADExpandedAsset = expandedAsset; ICADExpandedFrames = expandedFrames;
                             ICADArmLease();
                             if (changed) ICADRefresh();
                         }

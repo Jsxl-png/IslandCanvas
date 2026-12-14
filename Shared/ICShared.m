@@ -19,6 +19,7 @@
  */
 
 #import "ICShared.h"
+#import "ICDecorationMedia.h"
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dispatch/dispatch.h>
@@ -701,30 +702,54 @@ static UIImage *ICDecodeThumbnail(CGImageSourceRef source, NSUInteger index) {
     CGImageRelease(cg);
     return image; /* No opaque bitmap context or JPEG conversion: alpha survives. */
 }
+static NSString *ICImageFilename(CGImageSourceRef source);
+static BOOL ICDimensions(NSDictionary *props, BOOL gif, NSError **error);
+static BOOL ICImageSignatureMatches(NSData *data, NSString *filename);
 UIImage *ICAssetThumbnail(NSDictionary *asset) {
     NSString *assetID = [asset isKindOfClass:NSDictionary.class] ? ICUUID(asset[@"id"]) : nil;
     if (!assetID) return nil;
-    __block NSData *data = nil;
-    __block BOOL exists = NO;
+    NSCache<NSString *, UIImage *> *cache = ICThumbnailCache();
+    UIImage *image = [cache objectForKey:assetID];
+    if (image) return image; // Repeated list renders do no store or ImageIO work.
+    __block NSDictionary *stored = nil;
+    __block NSData *data = nil, *original = nil;
     ICWithStore(^BOOL(int root, NSError **error) {
         (void)error;
-        if (!ICAssetLocked(root, assetID)) return YES;
-        exists = YES;
-        if ([ICThumbnailCache() objectForKey:assetID]) return YES;
+        stored = ICAssetLocked(root, assetID);
+        if (!stored || [cache objectForKey:assetID]) return YES;
         int library = ICOpenLibrary(root, NO, NULL);
         int dir = library >= 0 ? openat(library, assetID.fileSystemRepresentation,
             O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
-        if (dir >= 0) { data = ICDataAt(dir, @"thumbnail.png", ICMaxThumbnailBytes, NO, NULL); close(dir); }
+        if (dir >= 0) {
+            data = ICDataAt(dir, @"thumbnail.png", ICMaxThumbnailBytes, NO, NULL);
+            /* Older libraries may not have the generated thumbnail. Decode
+             * only frame zero from the already-bounded original as a fallback. */
+            if (!data) original = ICDataAt(dir, stored[@"filename"], ICMaxFileBytes, YES, NULL);
+            close(dir);
+        }
         if (library >= 0) close(library);
         return YES;
     }, NULL);
-    if (!exists) return nil;
-    UIImage *image = [ICThumbnailCache() objectForKey:assetID];
-    if (image || !data) return image;
-    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data,
+    if (!stored) return nil;
+    image = [cache objectForKey:assetID];
+    if (image) return image;
+    NSData *pixels = data ?: original;
+    if (!pixels) return nil;
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)pixels,
         (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO});
-    if (source) { image = ICDecodeThumbnail(source, 0); CFRelease(source); }
-    if (image) [ICThumbnailCache() setObject:image forKey:assetID cost:ICImageCost(image)];
+    if (source) {
+        size_t count = CGImageSourceGetCount(source);
+        BOOL originalValid = !original ||
+            ([ICImageFilename(source) isEqualToString:stored[@"filename"]] &&
+             ICImageSignatureMatches(original, stored[@"filename"]) && count > 0 && count <= ICMaxGIFFrames &&
+             CGImageSourceGetStatus(source) == kCGImageStatusComplete &&
+             CGImageSourceGetStatusAtIndex(source, 0) == kCGImageStatusComplete &&
+             ICDimensions(CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL)),
+                 [stored[@"kind"] isEqualToString:@"gif"], NULL));
+        if (originalValid && count) image = ICDecodeThumbnail(source, 0);
+        CFRelease(source);
+    }
+    if (image) [cache setObject:image forKey:assetID cost:ICImageCost(image)];
     return image;
 }
 
@@ -1088,6 +1113,18 @@ BOOL ICDeleteAssetWithCleanup(NSString *assetID, BOOL (^cleanup)(NSError **error
     _speed = isfinite(speed) ? fmin(4, fmax(.25, speed)) : 1;
     [self updatePlayback];
 }
+- (void)setSynchronizedPlayback:(BOOL)synchronizedPlayback {
+    if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ self.synchronizedPlayback = synchronizedPlayback; }); return; }
+    if (_synchronizedPlayback == synchronizedPlayback) return;
+    if (synchronizedPlayback) (void)ICDecorationSynchronizedPlaybackEpoch();
+    else if (_synchronizedPlayback && self.gif.duration > 0) {
+        double elapsed = fmax(0, CACurrentMediaTime() - ICDecorationSynchronizedPlaybackEpoch());
+        self.gifClock = fmod(elapsed * self.speed, self.gif.duration);
+    }
+    _synchronizedPlayback = synchronizedPlayback;
+    self.lastTimestamp = 0;
+    [self updatePlayback];
+}
 - (void)setRotatesImages:(BOOL)rotatesImages {
     if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ self.rotatesImages = rotatesImages; }); return; }
     _rotatesImages = rotatesImages; [self updatePlayback];
@@ -1192,12 +1229,20 @@ BOOL ICDeleteAssetWithCleanup(NSString *assetID, BOOL (^cleanup)(NSError **error
     self.ticket = [ICMediaTicket new];
     ICMediaTicket *ticket = self.ticket;
     NSUInteger generation = ++self.generation;
-    self.imageView.image = nil; self.imageView.hidden = NO;
+    /* Keep the last committed pixels visible while a non-nil replacement is
+     * fetched/decoded. A valid request swaps image+decoder together below;
+     * nil/invalid requests still clear promptly. */
+    self.imageView.hidden = NO;
     self.gif = nil; self.gifClock = 0; self.lastTimestamp = 0;
     self.framePending = NO; self.frameIndex = NSNotFound;
     [self updatePlayback];
     NSString *uuid = ICImageAssetManifest(asset) ? ICUUID(asset[@"id"]) : nil;
-    if (!uuid) return;
+    if (!uuid) {
+        self.imageView.image = nil;
+        [self updatePlayback];
+        [self notifyContentReadyChanged];
+        return;
+    }
     __weak typeof(self) weakSelf = self;
     [self.decodeQueue addOperationWithBlock:^{
         @autoreleasepool {
@@ -1214,7 +1259,7 @@ BOOL ICDeleteAssetWithCleanup(NSString *assetID, BOOL (^cleanup)(NSError **error
                 if (library >= 0) close(library);
                 return YES;
             }, NULL);
-            if (!stored || ticket.cancelled) return;
+            if (ticket.cancelled) return;
             UIImage *image = nil;
             ICGIFDecoder *gif = nil;
             if (data && ICMediaEncodedType(data.bytes, data.length)) {
@@ -1251,7 +1296,10 @@ BOOL ICDeleteAssetWithCleanup(NSString *assetID, BOOL (^cleanup)(NSError **error
     if (![self shouldPlay]) { [self updatePlayback]; return; }
     ICGIFDecoder *gif = self.gif;
     if (!gif || gif.duration <= 0) return;
-    if (self.lastTimestamp > 0) {
+    if (self.synchronizedPlayback) {
+        double elapsed = fmax(0, CACurrentMediaTime() - ICDecorationSynchronizedPlaybackEpoch());
+        self.gifClock = fmod(elapsed * self.speed, gif.duration);
+    } else if (self.lastTimestamp > 0) {
         double elapsed = link.timestamp - self.lastTimestamp;
         if (isfinite(elapsed) && elapsed > 0) self.gifClock = fmod(self.gifClock + fmin(elapsed, .25) * self.speed, gif.duration);
     }

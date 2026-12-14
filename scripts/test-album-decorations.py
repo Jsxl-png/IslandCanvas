@@ -104,19 +104,20 @@ class AlbumContracts(unittest.TestCase):
         self.assertIn('if (ICADReading) { ICADReadAgain = YES; return; }', read)
         self.assertIn('DISPATCH_QUEUE_SERIAL', SOURCE)
 
-    def test_strict_envelope_and_byte_change_decode_cache(self):
+    def test_strict_dual_envelope_and_byte_change_decode_caches(self):
         checked = region('static NSDictionary *ICADCheckedEnvelope(', 'static void ICADRead(void) {')
-        for item in ('envelope.count != 5', '[envelope[@"schema"] isEqual:@1]', '30u * 1024u * 1024u',
+        for item in ('envelope.count != 6', '[envelope[@"schema"] isEqual:@1]', '30u * 1024u * 1024u',
+                     'expandedMaterial', 'material.length + expandedMaterial.length > 60u * 1024u * 1024u',
                      'ICNormalizeDecorations(envelope[@"configuration"])',
                      '[normalized isEqual:envelope[@"configuration"]]',
                      'isEqualToString:requestID', 'ICADLease(now, published, 0, 1)'):
             self.assertIn(item, checked)
         read = region('static void ICADRead(void) {', 'static void ICADChanged(void)')
         self.assertIn('ICDecorationPrepareAsset(config[@"albumSelectedID"], material, ICADCachedAsset)', read)
-        self.assertIn('ICADCachedAsset = asset;', read)
+        self.assertIn('ICDecorationPrepareAsset(config[@"albumExpandedSelectedID"], expandedMaterial,', read)
+        self.assertIn('ICADCachedAsset = asset; ICADCachedExpandedAsset = expandedAsset;', read)
         self.assertIn('ICADUsableFrames(asset.frames) ? asset.frames : nil', read)
-        self.assertIn('[config[@"albumSelectedID"] isEqual:installedAsset.identifier] &&', read)
-        self.assertIn('[material isEqualToData:installedAsset.material]', read)
+        self.assertIn('ICADUsableFrames(expandedAsset.frames) ? expandedAsset.frames : nil', read)
         prepare = MEDIA.split('ICDecorationAsset *ICDecorationPrepareAsset(', 1)[1].split('@interface ICDecorationFrames', 1)[0]
         for item in ('NSThread.isMainThread', 'material.length > IC_DM_BYTES',
                      '[canonical isEqualToString:previous.identifier]',
@@ -124,7 +125,7 @@ class AlbumContracts(unittest.TestCase):
                      'initWithIdentifier:canonical material:snapshot'):
             self.assertIn(item, prepare)
         self.assertEqual(MEDIA.count('ICDecorationDecode(_material)'), 1)
-        self.assertEqual(SOURCE.count('static ICDecorationAsset *ICADCachedAsset;'), 1)
+        self.assertIn('static ICDecorationAsset *ICADCachedAsset, *ICADCachedExpandedAsset;', SOURCE)
 
     def test_expiry_uses_own_main_timer_and_no_identical_publication_renewal(self):
         lease = region('static void ICADArmLease(void) {', 'static NSDictionary *ICADCheckedEnvelope')
@@ -138,8 +139,8 @@ class AlbumContracts(unittest.TestCase):
 
     def test_presentation_revocation_preserves_epoch_history_and_fresh_requires_config(self):
         revoke = region('static void ICADRevoke(void) {', 'static BOOL ICADFresh(void)')
-        for item in ('ICADRestoreAll()', 'ICADConfiguration = nil', 'ICADFrames = nil',
-                     'ICADHistoryRevoke(&ICADHistory', '++ICADLeaseToken'):
+        for item in ('ICADRestoreAll()', 'ICADConfiguration = nil', 'ICADFrames = ICADExpandedFrames = nil',
+                     'ICADAsset = ICADExpandedAsset = nil', 'ICADHistoryRevoke(&ICADHistory', '++ICADLeaseToken'):
             self.assertIn(item, revoke)
         self.assertNotIn('ICADHistoryReset(', revoke)
         self.assertNotIn('ICADHistory =', revoke)
@@ -159,21 +160,28 @@ class AlbumContracts(unittest.TestCase):
         for name in ('MRUActivityArtworkView', 'CCUICAPackageView', 'SBUISystemApertureSecureWindow'):
             self.assertIn('@"' + name + '"', SOURCE)
 
-    def test_compact_only_geometry_sides_and_gate_independence(self):
+    def test_compact_and_expanded_geometry_and_gate_independence(self):
         geometry = region('static void ICADGeometry(', 'static BOOL ICADUsableFrames(')
         for item in ('config[@"albumEnabled"]', 'ICADCompact(root.bounds.size.width',
                      '[package convertPoint:', 'toView:window', 'ICADSide(center.x',
                      '@"albumLeftScale"', '@"albumRightScale"', '@"albumLeftOffset"',
-                     'side < 0 ?', 'CATransform3DConcat', 'originalClips = package.clipsToBounds'):
+                     'state.expanded', 'state.left', '@"albumExpandedScale"',
+                     '@"albumExpandedOffsetX"', '@"albumExpandedOffsetY"',
+                     'CGRect zone = CGRectMake', 'maxFit', 'CATransform3DConcat',
+                     'originalClips = package.clipsToBounds'):
             self.assertIn(item, geometry)
         effects = region('static void ICADDecorateLayer(', 'static void ICADApply(')
-        replacement = effects.split('// Replacement has its own switch;', 1)[1]
-        self.assertIn('albumReplacementEnabled', replacement)
-        self.assertNotIn('albumEnabled', replacement)
+        self.assertIn('albumReplacementEnabled', effects)
+        self.assertIn('albumExpandedPlaybackSpeed', effects)
+        self.assertIn('albumExpandedOpacity', effects)
+        self.assertIn('albumExpandedRotation', effects)
+        self.assertIn('albumExpandedCircle', effects)
         self.assertIn('albumCircle', effects)
         self.assertIn('ICADSpin(', effects)
         self.assertIn('if (role != 2 && role != -2) return', effects)
         self.assertIn('ICADFresh() || ![ICADConfiguration[@"enabled"] boolValue]', SOURCE)
+        self.assertIn('state.expanded ? ICADExpandedFrames : ICADFrames', effects)
+        self.assertIn('ICADExpandedFrames', SOURCE)
 
     def test_precise_layer_roles_square_depth_and_independent_restore_registry(self):
         self.assertIn('ICADSquare(layer.bounds.size.width, layer.bounds.size.height)', SOURCE)
@@ -261,15 +269,17 @@ class AlbumContracts(unittest.TestCase):
         self.assertIn('frames.keyTimes.count != frames.images.count + 1', SOURCE)
         self.assertIn('i == frames.images.count && time != 1', SOURCE)
         self.assertIn('[values addObject:values.lastObject]', SOURCE)
-        self.assertIn('animation.keyTimes = ICADFrames.keyTimes', SOURCE)
+        self.assertIn('animation.keyTimes = frames.keyTimes', SOURCE)
         self.assertIn('animation.calculationMode = kCAAnimationDiscrete', SOURCE)
-        self.assertEqual(SOURCE.count('animation.beginTime = [layer convertTime:ICADAnimationEpoch fromLayer:nil]'), 1)
+        self.assertIn('state.expanded ? ICADExpandedAnimationEpoch : ICADCompactAnimationEpoch', SOURCE)
+        self.assertIn('ICADCompactAnimationEpoch = monotonic', SOURCE)
+        self.assertIn('ICADExpandedAnimationEpoch = monotonic', SOURCE)
         effects = region('static void ICADDecorateLayer(', 'static void ICADApply(')
         self.assertIn('snapshot.phase = ICDecorationAdvancePhase(snapshot.phase, snapshot.spin, now - snapshot.phaseTime)', effects)
         self.assertIn('animation.fromValue = @(snapshot.phase * 2 * M_PI)', effects)
         self.assertIn('animation.beginTime = now', effects)
         self.assertIn('snapshot.spin != spin || !existing', effects)
-        self.assertIn('sameFrames && (ICADFrames.images.count < 2 || owned)', effects)
+        self.assertIn('sameFrames && (frames.images.count < 2 || owned)', effects)
         self.assertIn('animation.additive = YES', SOURCE)
         self.assertIn('animation.duration = 1 / fabs(spin)', SOURCE)
         for name in ('com.jsxl.islandcanvas.album.rotation', 'com.jsxl.islandcanvas.album.contents'):
@@ -289,11 +299,13 @@ class AlbumContracts(unittest.TestCase):
                         adoption.index('ICADHistoryReset(&ICADHistory)'))
         self.assertLess(adoption.index('ICADHistoryReset(&ICADHistory)'),
                         adoption.index('ICADHistoryAdmit(&ICADHistory'))
-        preflight = read.split('if (!enabled || !sameAsset)', 1)[1].split('asset = ICDecorationPrepareAsset', 1)[0]
+        preflight = read.split('if (!enabled)', 1)[1].split('asset = ICDecorationPrepareAsset', 1)[0]
         self.assertIn('ICADTicket(generation, ICADGeneration', preflight)
-        self.assertIn('restoreContents]', preflight)
-        self.assertIn('if (!enabled || !ICADFresh()) ICADRevoke()', preflight)
+        self.assertIn('ICADRevoke();', preflight)
+        self.assertNotIn('restoreContents]', preflight)
         self.assertNotIn('ICADHistoryReset(', preflight)
+        self.assertLess(read.index('ICDecorationPrepareAsset(config[@"albumExpandedSelectedID"]'),
+                        read.index('ICADConfiguration = envelope[@"configuration"]'))
 
     def test_owned_registry_restores_outside_discovery_budget(self):
         apply = region('static void ICADApply(', 'static void ICADRefresh(void) {')

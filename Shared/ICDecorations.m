@@ -209,7 +209,7 @@ BOOL ICClearDecorationSelectionsMatchingAsset(NSString *assetID, NSError **error
 
     NSMutableDictionary *changes = [NSMutableDictionary dictionary];
     NSMutableDictionary *restore = [NSMutableDictionary dictionary];
-    for (NSString *key in @[@"recordingSelectedID", @"albumSelectedID"]) {
+    for (NSString *key in @[@"recordingSelectedID", @"albumSelectedID", @"albumExpandedSelectedID"]) {
         NSString *selected = current[key];
         if (selected.length && [selected caseInsensitiveCompare:canonical] == NSOrderedSame) {
             changes[key] = @"";

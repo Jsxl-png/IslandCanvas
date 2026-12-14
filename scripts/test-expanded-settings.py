@@ -115,6 +115,10 @@ def source_units(source):
         found[name] = body
 
     for match in re.finditer(r'(?m)^(?:static )?[A-Za-z_][\w<>, *]*\b(IC\w+)\s*\(', source):
+        opening = source.find('{', match.end())
+        semicolon = source.find(';', match.end())
+        if semicolon >= 0 and (opening < 0 or semicolon < opening):
+            continue  # A forward declaration is not a production definition.
         add(match.group(1), definition(source, match.start()))
     for match in re.finditer(r'(?ms)^@(interface|implementation) (IC\w+)[^\n]*\n.*?^@end', source):
         kind, name = match.group(1, 2)
@@ -171,7 +175,6 @@ UNCHANGED_HASHES = {
     'ICSelectedExpandedAsset': '6c3017eafd3e459f0762aa3e408177b3ebd591e812628bb3c6e1f36348153da7',
     'ICAssetPath': 'cf7175ec9ea00fa7954e339e6586947e4febe0f8330211b1a9fd2bf4fe5f3970',
     'ICDecodeThumbnail': 'd06f46665e1fd987a64e8ca4d78df69c595c62c1955cf9f69f98626d46f9db70',
-    'ICAssetThumbnail': '34f5c79387501cba35c3559f387b9be39a96b61d57fe9ace9f866b930f9c0efa',
     'ICImageFilename': '7c407d0e5a169f3e7b05ac72100619b1414847c6306e3ed42d4fcb5583e29506',
     'ICDimensions': '1fc94ac83f50689a5a60b33ed07e0ba44ea1980e9ee09a45c63259ed1e455b3f',
     'ICFrameDurations': '332ea9a4a23852739ad9a912494b2735f80e21ce08e8e625de8f020be04c0f2f',
@@ -199,7 +202,6 @@ UNCHANGED_HASHES = {
     'ICMediaView.didMoveToWindow': '762b4caa6b37466f0228d715d8cf1d9e745aa059a8767b59ac3af526a998f5e1',
     'ICMediaView.didMoveToSuperview': '0ed0106621d3c411005b0500d4b114e7fc12dc474c2d07c74b046e585a6f65c5',
     'ICMediaView.shouldPlay': '22edd11b9ba4dbffebd986da06cda9d9f8785756553e8cf649abbc68ce525181',
-    'ICMediaView.tick:': '17cdb30b4cb6a9d0f2c00631adbb07faa724ca1d6f739dddbfb768771fad15ae',
 }
 # Exact delta, not a free-form exemption for initializer/media regions.
 BETA12_CHANGED_UNITS = {
@@ -209,8 +211,9 @@ BETA12_CHANGED_UNITS = {
     'ICMediaBytesAllowed', 'ICMediaEncodedType', 'ICMediaView.dealloc',
     'ICMediaView.layoutSubviews', 'ICMediaView.loadAsset:', 'ICMediaView.readyToPresent',
     'ICMediaView.setContentVisible:', 'ICMediaView.setFitMode:',
+    'ICMediaView.setSynchronizedPlayback:', 'ICMediaView.tick:',
     'ICMediaView.updateImageRotation:', 'ICMediaView.updatePlayback',
-    'ICMetadataAt', 'ICOwnHomeApplicationShape', 'ICUseExpandedRemoteStore',
+    'ICAssetThumbnail', 'ICMetadataAt', 'ICOwnHomeApplicationShape', 'ICUseExpandedRemoteStore',
 }
 
 
@@ -385,11 +388,15 @@ class ExpandedSourceContracts(unittest.TestCase):
         load = source_units(SOURCE)['ICMediaView.loadAsset:']
         steps = ['self.ticket.cancelled = YES;', '[self.decodeQueue cancelAllOperations]',
                  'self.ticket = [ICMediaTicket new]', 'NSUInteger generation = ++self.generation;',
-                 'self.imageView.image = nil;', 'self.gif = nil;',
+                 'self.gif = nil;',
                  'ICImageAssetManifest(asset) ? ICUUID(asset[@"id"]) : nil',
-                 'if (!uuid) return;', '[self.decodeQueue addOperationWithBlock:']
+                 'if (!uuid) {', '[self.decodeQueue addOperationWithBlock:']
         positions = [load.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
+        self.assertLess(load.index('if (!uuid)'), load.index('self.imageView.image = nil;'))
+        invalid = definition(load, load.index('if (!uuid)'))
+        self.assertIn('self.imageView.image = nil;', invalid)
+        self.assertIn('Keep the last committed pixels visible while a non-nil replacement', SOURCE)
         for token in ('stored = ICAssetLocked(root, uuid)',
                       'ICDataAt(dir, stored[@"filename"], ICMaxFileBytes, YES, NULL)',
                       'ICMediaEncodedType(data.bytes, data.length)',
@@ -459,6 +466,7 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         media = code[code.index('@interface ICMediaView'):code.index('@end') + len('@end')]
         expected_media = '''@interface ICMediaView : UIView
 @property(nonatomic) double speed;
+@property(nonatomic) BOOL synchronizedPlayback;
 @property(nonatomic) BOOL rotatesImages;
 @property(nonatomic) double rotationDuration;
 @property(nonatomic, getter=isActive) BOOL active;
@@ -642,7 +650,7 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
     def test_beta15_decoration_clear_mutates_only_current_matching_ids_not_switches(self):
         body = block(DECORATIONS_SOURCE, 'BOOL ICClearDecorationSelectionsMatchingAsset(')
         loop = definition(body, body.index('for (NSString *key in'))
-        expected = '''for (NSString *key in @[@"recordingSelectedID", @"albumSelectedID"]) {
+        expected = '''for (NSString *key in @[@"recordingSelectedID", @"albumSelectedID", @"albumExpandedSelectedID"]) {
         NSString *selected = current[key];
         if (selected.length && [selected caseInsensitiveCompare:canonical] == NSOrderedSame) {
             changes[key] = @"";

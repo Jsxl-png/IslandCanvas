@@ -73,6 +73,26 @@ class StaticContracts(unittest.TestCase):
         phase = section(MEDIA, 'double ICDecorationAdvancePhase(', '\n@interface ICDecorationAsset')
         self.assertIn('return ICDMPhase(phase, rate, elapsed)', phase)
 
+    def test_synchronized_epoch_is_process_independent_and_nonzero(self):
+        epoch = section(MEDIA, 'CFTimeInterval ICDecorationSynchronizedPlaybackEpoch(void) {', '\n}')
+        self.assertIn('return 1.0;', epoch)
+        self.assertNotIn('dispatch_once', epoch)
+        self.assertNotIn('static CFTimeInterval epoch', epoch)
+
+    def test_album_preview_does_not_use_recording_opacity_floor(self):
+        album = section((ROOT / 'src/ICAlbumDecorations.m').read_text(),
+                        '- (void)applyHeartbeat:(BOOL)enabled speed:(double)speed {',
+                        '- (void)restoreOpacity')
+        self.assertIn('base * .18', album)
+        self.assertIn('base * .35', album)
+        self.assertNotIn('fmax(.25, base *', album)
+        self.assertIn('heartbeatUsesVisibilityFloor', MEDIA_H)
+        self.assertIn('self.preview.heartbeatUsesVisibilityFloor = !album;', PREFS)
+        self.assertIn('double low = self.heartbeatUsesVisibilityFloor ?', MEDIA)
+        self.assertIn('double lower = self.heartbeatUsesVisibilityFloor ?', MEDIA)
+        self.assertIn('!state.expanded && [config[@"albumHeartbeatEnabled"] boolValue]',
+                      (ROOT / 'src/ICAlbumDecorations.m').read_text())
+
     def test_source_lookup_manifest_and_fullpath_fail_closed(self):
         read = section(MEDIA, 'NSData *ICDecorationReadMaterial(', '\nstatic BOOL ICDMPropertyDimensions')
         for token in ('ICDecorationsCanAccessSource()', 'ICReadLibrary()', 'ICAssetPath(found)',
@@ -120,7 +140,8 @@ class StaticContracts(unittest.TestCase):
         for token in ('kCAGravityResizeAspect', '(__bridge id)image.CGImage', 'kCAAnimationDiscrete',
                       '[values addObject:values.lastObject]', 'animation.keyTimes = self.frames.keyTimes',
                       'animation.duration = self.frames.duration', 'animation.duration = 1.0 / fabs(rate)',
-                      'fmax(.25,opacity*.18)', 'fmax(.25,opacity*.35)', '@[@0, @0.18, @0.36, @0.68, @1]',
+                      'double low = self.heartbeatUsesVisibilityFloor ?',
+                      'double lower = self.heartbeatUsesVisibilityFloor ?', '@[@0, @0.18, @0.36, @0.68, @1]',
                       '1.0 / self.heartbeatSpeed', 'didMoveToWindow', 'self.active && self.window',
                       'NSCAssert(NSThread.isMainThread'):
             self.assertIn(token, MEDIA)
@@ -320,9 +341,14 @@ class StaticContracts(unittest.TestCase):
 
     def test_preview_values_come_from_independent_snapshot(self):
         method = section(PREFS, '- (void)applyPreviewSettings', '\n- (void)refreshMaterials')
-        for key in ('albumSpeed', 'rotationSpeed', 'albumRotation', 'albumRotationDirection',
-                    'rotationDirection', 'heartbeatSpeed', 'heartbeatEnabled', 'albumCircle'):
-            self.assertIn('@"' + key + '"', method)
+        for token in ('compactAlbum = [self.selectionKey isEqualToString:@"albumSelectedID"]',
+                      'expandedAlbum = [self.selectionKey isEqualToString:@"albumExpandedSelectedID"]',
+                      'NSString *albumPrefix = expandedAlbum ? @"albumExpanded" : @"album";',
+                      'stringByAppendingString:@"Speed"', 'stringByAppendingString:@"PlaybackSpeed"',
+                      'stringByAppendingString:@"RotationDirection"', 'rotationSpeed',
+                      'heartbeatSpeed', 'heartbeatEnabled', 'albumHeartbeatSpeed', 'albumHeartbeatEnabled',
+                      'compactAlbum ? [self.snapshot[@"albumHeartbeatEnabled"] boolValue]'):
+            self.assertIn(token, method)
         self.assertIn('ICDecorationImageView', PREFS)
         self.assertIn('self.preview.active = NO', PREFS)
         self.assertIn('const size_t side = 40', PREFS)

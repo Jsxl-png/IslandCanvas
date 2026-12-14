@@ -2,6 +2,7 @@
 #import "ICRootListController.h"
 #import "ICLibraryController.h"
 #import "../Shared/ICShared.h"
+#import "../Shared/ICDecorations.h"
 #import "../Shared/ICBuildVersion.h"
 #import <Preferences/PSSpecifier.h>
 #import <Preferences/PSTableCell.h>
@@ -69,7 +70,7 @@
 - (void)updateValue {
     NSString *key = [self.specifier propertyForKey:@"key"];
     float v = self.slider.value;
-    if ([key isEqualToString:@"speed"] || [key isEqualToString:@"expandedSpeed"]) self.valueLabel.text = [NSString stringWithFormat:@"%.2f×", v];
+    if ([key isEqualToString:@"speed"] || [key isEqualToString:@"expandedSpeed"] || [key isEqualToString:@"albumHeartbeatSpeed"]) self.valueLabel.text = [NSString stringWithFormat:@"%.2f×", v];
     else if ([key isEqualToString:@"opacity"] || [key isEqualToString:@"expandedOpacity"]) self.valueLabel.text = [NSString stringWithFormat:@"%.0f%%", v * 100];
     else if ([key isEqualToString:@"expandedRotationDuration"]) self.valueLabel.text = [NSString stringWithFormat:@"%.0f 秒", v];
     else self.valueLabel.text = [NSString stringWithFormat:@"%.0f 点", v];
@@ -77,7 +78,7 @@
 }
 - (void)changed:(UISlider *)slider {
     NSString *key = [self.specifier propertyForKey:@"key"];
-    BOOL speed = [key isEqualToString:@"speed"] || [key isEqualToString:@"expandedSpeed"];
+    BOOL speed = [key isEqualToString:@"speed"] || [key isEqualToString:@"expandedSpeed"] || [key isEqualToString:@"albumHeartbeatSpeed"];
     BOOL opacity = [key isEqualToString:@"opacity"] || [key isEqualToString:@"expandedOpacity"];
     double step = speed ? 0.05 : (opacity ? 0.01 : 1.0);
     slider.value = round(slider.value / step) * step;
@@ -148,11 +149,27 @@
 }
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
+    if ([key isEqualToString:@"albumSyncPlayback"] || [key isEqualToString:@"albumHeartbeatEnabled"] ||
+        [key isEqualToString:@"albumHeartbeatSpeed"])
+        return ICReadDecorations()[key] ?: [specifier propertyForKey:@"default"];
     return key.length ? (ICReadSettings()[key] ?: [specifier propertyForKey:@"default"]) : nil;
 }
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
     if (!key.length || !value) return;
+    if ([key isEqualToString:@"albumSyncPlayback"] || [key isEqualToString:@"albumHeartbeatEnabled"] ||
+        [key isEqualToString:@"albumHeartbeatSpeed"]) {
+        NSError *decorationError = nil;
+        if (!ICWriteDecorations(@{key:value}, &decorationError)) {
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"无法保存设置"
+                message:decorationError.localizedDescription ?: @"请检查独立装饰设置权限。"
+                preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            if (!self.presentedViewController) [self presentViewController:alert animated:YES completion:nil];
+            [self reloadSpecifiers];
+        }
+        return;
+    }
     NSDictionary *ranges = @{@"speed": @[@0.25, @4], @"size": @[@16, @64], @"offsetX": @[@(-120), @120],
                              @"offsetY": @[@(-60), @160], @"opacity": @[@0, @1], @"mode": @[@1, @1], @"fitMode": @[@0, @1],
                              @"rotationDuration": @[@2, @30]};
@@ -199,7 +216,7 @@
         @"music-identity-unverified":@"宿主缺少足够的音乐身份或结构证据",
         @"no-native-match":@"原生几何匹配未通过", @"exception":@"运行时遇到异常，已保留系统界面"
     };
-    NSString *message = @"没有运行状态文件。此页面来自 beta 16，但设置版本不能确认 SpringBoard 或 MediaRemoteUI 已加载 beta 16。请使用越狱工具/包管理器的正常重载方式，再分别检查紧凑快照和展开态请求端/读取端实时心跳。";
+    NSString *message = @"没有运行状态文件。此页面来自 beta 17，但设置版本不能确认 SpringBoard 或 MediaRemoteUI 已加载 beta 17。请使用越狱工具/包管理器的正常重载方式，再分别检查紧凑快照和展开态请求端/读取端实时心跳。";
     if (status) {
         id stamp = status[@"timestamp"];
         NSDate *date = [stamp isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[stamp doubleValue]] : nil;
@@ -243,7 +260,7 @@
         if (details.length > 2200) break;
     }
     if (details.length) message = [message stringByAppendingString:details];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"鹏的灵动岛跳舞 beta 16 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"鹏的灵动岛跳舞 beta 17 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
     if (status) [alert addAction:[UIAlertAction actionWithTitle:@"复制完整诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         NSData *json = [NSJSONSerialization dataWithJSONObject:status options:NSJSONWritingPrettyPrinted error:NULL];
         NSString *text = json.length <= 32768 ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;

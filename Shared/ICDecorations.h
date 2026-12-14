@@ -12,7 +12,10 @@ FOUNDATION_EXPORT NSString * const ICDecorationsChangedNotification;
     X(enabled, NO) X(recordingEnabled, NO) X(heartbeatEnabled, NO) \
     X(albumEnabled, NO) X(albumReplacementEnabled, NO) \
     X(albumExpandedEnabled, NO) X(albumHideBackdrop, NO) \
-    X(albumCircle, YES) X(albumRotation, YES)
+    X(albumSyncPlayback, NO) X(albumHeartbeatEnabled, NO) \
+    X(albumCircle, YES) X(albumRotation, YES) \
+    X(albumExpandedCircle, NO) X(albumExpandedRotation, NO) \
+    X(albumExpandedHideBackdrop, NO)
 #define IC_DECORATION_NUMBER_FIELDS(X) \
     X(recordingPlaybackSpeed, 1.0, 0.25, 4.0) \
     X(recordingOpacity, 1.0, 0.25, 1.0) \
@@ -26,13 +29,21 @@ FOUNDATION_EXPORT NSString * const ICDecorationsChangedNotification;
     X(ccRightScale, 1.0, 0.5, 5.0) \
     X(ccOffset, -1.0, -5.0, 5.0) \
     X(albumSpeed, 0.25, 0.1, 3.0) \
+    X(albumSyncPlaybackSpeed, 1.0, 0.25, 4.0) \
+    X(albumHeartbeatSpeed, 1.0, 0.1, 3.0) \
     X(albumLeftScale, 1.0, 0.5, 1.5) \
     X(albumRightScale, 1.0, 0.5, 1.5) \
-    X(albumLeftOffset, 0.0, -5.0, 5.0)
+    X(albumLeftOffset, 0.0, -5.0, 5.0) \
+    X(albumExpandedSpeed, 0.25, 0.1, 3.0) \
+    X(albumExpandedPlaybackSpeed, 1.0, 0.25, 4.0) \
+    X(albumExpandedOpacity, 1.0, 0.0, 1.0) \
+    X(albumExpandedScale, 1.0, 0.5, 1.5) \
+    X(albumExpandedOffsetX, 0.0, -5.0, 5.0) \
+    X(albumExpandedOffsetY, 0.0, -5.0, 5.0)
 #define IC_DECORATION_DIRECTION_FIELDS(X) \
-    X(rotationDirection, 1) X(albumRotationDirection, 1)
+    X(rotationDirection, 1) X(albumRotationDirection, 1) X(albumExpandedRotationDirection, 1)
 #define IC_DECORATION_SELECTION_FIELDS(X) \
-    X(recordingSelectedID) X(albumSelectedID)
+    X(recordingSelectedID) X(albumSelectedID) X(albumExpandedSelectedID)
 
 // Pure, immutable, independent of filesystem, process identity and preferences.
 // Normalize accepts a partial dictionary, fills defaults and clamps finite real

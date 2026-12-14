@@ -57,8 +57,8 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         stopKeys = [NSSet setWithArray:@[@"enabled", @"recordingEnabled", @"heartbeatEnabled",
-            @"albumEnabled", @"albumReplacementEnabled", @"albumExpandedEnabled", @"albumHideBackdrop", @"albumRotation",
-            @"rotationDirection", @"albumRotationDirection"]];
+            @"albumEnabled", @"albumReplacementEnabled", @"albumExpandedEnabled", @"albumHideBackdrop", @"albumRotation", @"albumExpandedRotation", @"albumExpandedHideBackdrop", @"albumExpandedRotationDirection", @"albumExpandedOpacity",
+            @"albumSyncPlayback", @"albumHeartbeatEnabled", @"rotationDirection", @"albumRotationDirection"]];
     });
     return [stopKeys containsObject:key] && [value doubleValue] == 0;
 }
@@ -89,7 +89,7 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
 @synthesize pageName = _pageName;
 - (NSString *)pageName { return _pageName ?: @"Decorations"; }
 - (void)setPageName:(NSString *)pageName {
-    if (![@[@"Decorations", @"RecordingStyle", @"AlbumStyle"] containsObject:pageName]) return;
+    if (![@[@"Decorations", @"RecordingStyle", @"AlbumStyle", @"ExpandedAlbumStyle"] containsObject:pageName]) return;
     if ([_pageName isEqualToString:pageName]) return;
     _pageName = [pageName copy];
     _specifiers = nil;
@@ -111,7 +111,8 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
     [super viewDidLoad];
     if (!self.decorationSnapshot) self.decorationSnapshot = ICDecorationDefaults();
     self.title = [self.pageName isEqualToString:@"RecordingStyle"] ? @"录屏点样式" :
-        ([self.pageName isEqualToString:@"AlbumStyle"] ? @"专辑样式" : @"独立装饰设置");
+        ([self.pageName isEqualToString:@"AlbumStyle"] ? @"专辑样式" :
+         ([self.pageName isEqualToString:@"ExpandedAlbumStyle"] ? @"展开态专辑样式" : @"独立装饰设置"));
     __weak typeof(self) weakSelf = self;
     int token = -1;
     if (notify_register_dispatch(ICDecorationsChangedNotification.UTF8String, &token,
@@ -354,6 +355,16 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
 - (void)openAlbumLibrary {
     ICDecorationMaterialController *library = [[ICDecorationMaterialController alloc]
         initWithSelectionKey:@"albumSelectedID"];
+    [self.navigationController pushViewController:library animated:YES];
+}
+- (void)openExpandedAlbumStyle {
+    ICDecorationsListController *page = [ICDecorationsListController new];
+    page.pageName = @"ExpandedAlbumStyle";
+    [self.navigationController pushViewController:page animated:YES];
+}
+- (void)openExpandedAlbumLibrary {
+    ICDecorationMaterialController *library = [[ICDecorationMaterialController alloc]
+        initWithSelectionKey:@"albumExpandedSelectedID"];
     [self.navigationController pushViewController:library animated:YES];
 }
 - (void)promptForDecorationNumber:(PSSpecifier *)specifier {

@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>缩小态独立设置</string>
 			<key>footerText</key>
-			<string>缩小态即原紧凑音乐岛，拥有独立开关、素材及外观参数；与展开态、录屏点和专辑互不联动。沿用原有设置键及已选素材，覆盖升级不重置；选择素材不会自动启用。仅替换明确匹配的原生右侧附件，不缩放系统黑色背景，不提供无岛浮窗。</string>
+			<string>选材不启用；仅替换匹配的原生附件，不改黑底或生成无岛浮窗。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -58,7 +58,7 @@
 			<key>label</key>
 			<string>素材库</string>
 			<key>footerText</key>
-			<string>此入口仅选择紧凑态素材，不影响展开态、录屏点或专辑。仅接受静态图片 / GIF，单文件最多 30 MiB（31,457,280 字节）；不接受视频，历史视频素材不会加载。可导入、预览、重命名、选择或删除设备本地素材，选材不会自动启用。</string>
+			<string>仅为缩小态选材；支持图片/GIF，单文件≤30 MiB；选材不启用。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -72,9 +72,33 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>左右同步播放</string>
+			<key>footerText</key>
+			<string>开启后左右共用动画时基和缩小态GIF速度；关闭后各自播放。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>同步左专辑与右侧素材</string>
+			<key>key</key>
+			<string>albumSyncPlayback</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>外观与速度</string>
 			<key>footerText</key>
-			<string>仅静态图片与 GIF；GIF 使用这里的播放速度。单文件最多 30 MiB（31,457,280 字节；31457280 bytes），仍受解码预算限制。偏移量以屏幕点为单位。</string>
+			<string>图片/GIF≤30 MiB，仍限解码；GIF调速，偏移单位为屏幕点。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -188,7 +212,7 @@
 			<key>label</key>
 			<string>旋转动画</string>
 			<key>footerText</key>
-			<string>可让所选静态图片或 GIF 持续旋转；只旋转紧凑态自选素材，不改变原始封面或系统隐私指示。不支持视频。默认关闭，秒数越大旋转越慢。</string>
+			<string>仅旋转缩小态自选图片/GIF；默认关闭，秒数越大越慢。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -230,9 +254,57 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>专辑心跳</string>
+			<key>footerText</key>
+			<string>仅作用于缩小态左侧专辑素材，速度控制呼吸频率。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>启用专辑心跳</string>
+			<key>key</key>
+			<string>albumHeartbeatEnabled</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>cellClass</key>
+			<string>ICSliderCell</string>
+			<key>height</key>
+			<integer>100</integer>
+			<key>label</key>
+			<string>心跳速度</string>
+			<key>key</key>
+			<string>albumHeartbeatSpeed</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>min</key>
+			<real>0.1</real>
+			<key>max</key>
+			<real>3.0</real>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>位置调整</string>
 			<key>footerText</key>
-			<string>偏移量以屏幕点为单位；0 为默认位置。水平正值向右、垂直正值向下；这里只校准原生紧凑音乐岛，不提供无岛兼容模式。</string>
+			<string>0为默认；水平正值向右、垂直正值向下，单位为屏幕点。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -284,7 +356,7 @@
 			<key>label</key>
 			<string>缩小态运行诊断</string>
 			<key>footerText</key>
-			<string>仅为 SpringBoard 文件快照；设置版本及旧文件不证明当前宿主或实际显示。</string>
+			<string>文件快照与设置版本不证明当前宿主或实际显示。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

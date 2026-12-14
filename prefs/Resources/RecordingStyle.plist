@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>录屏点独立样式</string>
 			<key>footerText</key>
-			<string>仅面向录屏装饰，限 iOS 16.0–17.3.1 原生灵动岛 iPhone；无岛与 iPad 不支持。只在明确录屏宿主中修饰，不控制录屏启停，不隐藏麦克风、摄像头等非录屏点。独立装饰总开关与本页开关均默认关闭；不改变紧凑态、展开态或专辑参数，实际效果未设备验收。</string>
+			<string>指定机型，支持iOS 16.0–17.3.1；效果未实机验证。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -36,7 +36,7 @@
 			<key>label</key>
 			<string>录屏点素材</string>
 			<key>footerText</key>
-			<string>相册和文件均可导入。系统支持的静态图片转存为 PNG，GIF 保留动画。单文件最多 30 MiB（31,457,280 字节；31457280 bytes），仍有解码限制，不接受视频。选用不会自动启用。 播放速度仅影响 GIF，1.00 为原速。透明度 1.00 为完全显示。录屏提示最低保留 25%。</string>
+			<string>图片/GIF≤30 MiB；选材不启用，录屏提示最低保留25%。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -100,7 +100,7 @@
 			<key>label</key>
 			<string>旋转</string>
 			<key>footerText</key>
-			<string>使用单一方向选项，关闭、顺时针、逆时针三者互斥；不复制两个方向开关同时开启的歧义。</string>
+			<string>方向互斥：关闭、顺时针或逆时针。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -162,7 +162,7 @@
 			<key>label</key>
 			<string>心跳</string>
 			<key>footerText</key>
-			<string>心跳与旋转分别保存；这些参数仅属于本模块。</string>
+			<string>心跳与旋转独立保存。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -210,7 +210,7 @@
 			<key>label</key>
 			<string>快捷入口样式</string>
 			<key>footerText</key>
-			<string>缩放范围 0.50～5.00，偏移范围 -5.00～5.00。</string>
+			<string>缩放0.50–5.00；偏移−5.00–5.00。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -266,7 +266,7 @@
 			<key>label</key>
 			<string>控制中心样式</string>
 			<key>footerText</key>
-			<string>左右缩放分别保存，偏移默认为 -1.00。</string>
+			<string>左右缩放独立保存；偏移默认−1.00。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -346,7 +346,7 @@
 			<key>label</key>
 			<string>精确数值</string>
 			<key>footerText</key>
-			<string>滑块以 0.01 步长调整；也可直接输入范围内的小数。输入超范围或非有限数值将拒绝保存。</string>
+			<string>步长0.01；仅保存范围内有限小数。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

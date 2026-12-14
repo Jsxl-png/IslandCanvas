@@ -37,7 +37,7 @@ static const size_t ICDBMaxRequestBytes = 4u * 1024u;
  * 30 MiB (31457280 byte) cap. Binary-plist framing has a separate allowance;
  * that allowance must never increase the material acceptance limit. */
 static const size_t ICDBMaxMediaBytes = 30u * 1024u * 1024u;
-static const size_t ICDBMaxEnvelopeBytes = ICDBMaxMediaBytes + 16384u;
+static const size_t ICDBMaxEnvelopeBytes = 2u * ICDBMaxMediaBytes + 32768u;
 static const NSUInteger ICDBMaxContainers = 2048;
 static const NSTimeInterval ICDBLockTimeout = .25;
 static const NSTimeInterval ICDBContainerCooldown = 10.0;
@@ -445,12 +445,14 @@ NSDictionary *ICDecorationReadEnvelopeStatus(NSString *requestID, BOOL *awaiting
     int root = ICDBOwnRoot(NO), lock = root >= 0 ? ICDBLock(root, NO) : -1;
     NSDictionary *raw = lock >= 0 ? ICDBPrivatePlist(root, "envelope.plist", ICDBMaxEnvelopeBytes) : nil;
     NSDictionary *config = ICNormalizeDecorations(raw[@"configuration"]);
-    NSData *material = raw[@"material"];
-    BOOL valid = raw.count == 5 && [raw[@"schema"] isEqual:@1] && config &&
+    NSData *material = raw[@"material"], *expandedMaterial = raw[@"expandedMaterial"];
+    BOOL valid = raw.count == 6 && [raw[@"schema"] isEqual:@1] && config &&
         [config isEqual:raw[@"configuration"]] && ICDBUUID(raw[@"requestID"]) &&
         [raw[@"publishedAt"] isKindOfClass:NSNumber.class] &&
         ICDBFresh([raw[@"publishedAt"] doubleValue], NSDate.date.timeIntervalSince1970, 6) &&
-        [material isKindOfClass:NSData.class] && material.length <= ICDBMaxMediaBytes;
+        [material isKindOfClass:NSData.class] && [expandedMaterial isKindOfClass:NSData.class] &&
+        material.length <= ICDBMaxMediaBytes && expandedMaterial.length <= ICDBMaxMediaBytes &&
+        material.length + expandedMaterial.length <= 2u * ICDBMaxMediaBytes;
     NSDictionary *request = lock >= 0 ? ICDBPrivatePlist(root, "request.plist", ICDBMaxRequestBytes) : nil;
     valid = valid && [request[@"requestID"] isEqual:requestID] && [request[@"schema"] isEqual:@1];
     int current = valid ? ICDBOwnRoot(NO) : -1;
@@ -477,20 +479,34 @@ static uint64_t ICDBGenerationSnapshot(void) {
 }
 static void ICDBPublish(BOOL forced) {
     uint64_t generation = ICDBGenerationSnapshot();
-    NSDictionary *config = ICReadDecorations();
+    NSDictionary *sourceConfig = ICReadDecorations();
+    if (!sourceConfig) return;
+    NSDictionary *compactSettings = [sourceConfig[@"albumSyncPlayback"] boolValue] ? ICReadSettings() : nil;
+    NSMutableDictionary *effectiveConfig = [sourceConfig mutableCopy];
+    effectiveConfig[@"albumSyncPlaybackSpeed"] = [sourceConfig[@"albumSyncPlayback"] boolValue] ?
+        (compactSettings[@"speed"] ?: @1.0) : @1.0;
+    NSDictionary *config = ICNormalizeDecorations(effectiveConfig);
     if (!config) return;
-    BOOL wantsArt = [config[@"albumReplacementEnabled"] boolValue] || [config[@"albumExpandedEnabled"] boolValue];
-    BOOL active = [config[@"enabled"] boolValue] && ([config[@"albumEnabled"] boolValue] || wantsArt);
+    BOOL active = [config[@"enabled"] boolValue] &&
+        ([config[@"albumEnabled"] boolValue] || [config[@"albumReplacementEnabled"] boolValue] ||
+         [config[@"albumExpandedEnabled"] boolValue]);
     if (!active && !forced) return;
-    BOOL replace = active && wantsArt &&
+    BOOL replaceCompact = active && [config[@"albumReplacementEnabled"] boolValue] &&
         [config[@"albumSelectedID"] length];
-    // Source acquisition precedes all target locks. A missing/deleted/invalid
-    // replacement never blanks the original; styles can remain independent.
-    NSData *material = replace ? ICDecorationReadMaterial(config[@"albumSelectedID"]) : nil;
-    if (material.length > ICDBMaxMediaBytes) return;
-    material = material ?: NSData.data;
+    BOOL replaceExpanded = active && [config[@"albumExpandedEnabled"] boolValue] &&
+        [config[@"albumExpandedSelectedID"] length];
+    // Acquire both independent selections before target locks; each is bounded
+    // by the shared 30 MiB reader and the envelope has a 60 MiB total cap.
+    NSData *material = replaceCompact ? ICDecorationReadMaterial(config[@"albumSelectedID"]) : nil;
+    NSData *expandedMaterial = replaceExpanded ? ICDecorationReadMaterial(config[@"albumExpandedSelectedID"]) : nil;
+    if (material.length > ICDBMaxMediaBytes || expandedMaterial.length > ICDBMaxMediaBytes ||
+        material.length + expandedMaterial.length > 2u * ICDBMaxMediaBytes) return;
+    material = material ?: NSData.data; expandedMaterial = expandedMaterial ?: NSData.data;
     NSDictionary *finalConfig = ICReadDecorations();
-    if (![finalConfig isEqual:config] || generation != ICDBGenerationSnapshot()) return;
+    NSDictionary *finalCompactSettings = [sourceConfig[@"albumSyncPlayback"] boolValue] ? ICReadSettings() : nil;
+    BOOL speedStable = ![sourceConfig[@"albumSyncPlayback"] boolValue] ||
+        [finalCompactSettings[@"speed"] isEqual:compactSettings[@"speed"]];
+    if (![finalConfig isEqual:sourceConfig] || !speedStable || generation != ICDBGenerationSnapshot()) return;
     int root = ICDBOpenDestination(forced);
     if (!ICDBPrivateDirectory(root)) { if (root >= 0) close(root); return; }
     int lock = ICDBLock(root, YES);
@@ -500,7 +516,10 @@ static void ICDBPublish(BOOL forced) {
         // notification. Refresh while holding the target lock so a new config
         // cannot be paired with an older request in this snapshot.
         NSDictionary *lockedConfig = ICReadDecorations();
-        if (![lockedConfig isEqual:config] || generation != ICDBGenerationSnapshot()) {
+        NSDictionary *lockedCompactSettings = [sourceConfig[@"albumSyncPlayback"] boolValue] ? ICReadSettings() : nil;
+        BOOL lockedSpeedStable = ![sourceConfig[@"albumSyncPlayback"] boolValue] ||
+            [lockedCompactSettings[@"speed"] isEqual:compactSettings[@"speed"]];
+        if (![lockedConfig isEqual:sourceConfig] || !lockedSpeedStable || generation != ICDBGenerationSnapshot()) {
             ICDBUnlock(lock); close(root); return;
         }
         NSDictionary *previous = ICDBPrivatePlist(root, "envelope.plist", ICDBMaxEnvelopeBytes);
@@ -509,7 +528,7 @@ static void ICDBPublish(BOOL forced) {
         // A rapid duplicate wakeup needs no 30 MiB reserialization/fsync.
         // This does not renew the publication: reader retains the old deadline.
         BOOL samePayload = [previous[@"configuration"] isEqual:config] &&
-            [previous[@"material"] isEqual:material];
+            [previous[@"material"] isEqual:material] && [previous[@"expandedMaterial"] isEqual:expandedMaterial];
         if (samePayload && [previous[@"requestID"] isEqual:requestID] &&
             [previous[@"publishedAt"] isKindOfClass:NSNumber.class] &&
             ICDBFresh([previous[@"publishedAt"] doubleValue], now, .25)) {
@@ -521,13 +540,15 @@ static void ICDBPublish(BOOL forced) {
                                         [previous[@"requestID"] isEqual:requestID]);
         needsRequest = requestID && !payloadAck;
         if (requestID && payloadAck && isfinite(now) && now > 0) {
-            NSDictionary *envelope = @{@"schema":@1, @"requestID":requestID,
-                @"publishedAt":@(now), @"configuration":config, @"material":material};
+            NSDictionary *envelope = @{ @"schema":@1, @"requestID":requestID,
+                @"publishedAt":@(now), @"configuration":config, @"material":material,
+                @"expandedMaterial":expandedMaterial };
             pthread_mutex_lock(&ICDBGenerationMutex);
             if (generation == ICDBGeneration) {
                 changed = ![previous[@"requestID"] isEqual:requestID] ||
                     ![previous[@"configuration"] isEqual:config] ||
-                    ![previous[@"material"] isEqual:material];
+                    ![previous[@"material"] isEqual:material] ||
+                    ![previous[@"expandedMaterial"] isEqual:expandedMaterial];
                 if (!ICDBAtomicPlist(root, "envelope.plist", envelope, ICDBMaxEnvelopeBytes)) changed = NO;
             }
             pthread_mutex_unlock(&ICDBGenerationMutex);

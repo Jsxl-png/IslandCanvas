@@ -12,6 +12,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 HEADER = (ROOT / 'Shared/ICShared.h').read_text(encoding='utf-8')
 SOURCE = (ROOT / 'Shared/ICShared.m').read_text(encoding='utf-8')
 MEDIA = SOURCE.split('@implementation ICMediaView\n', 1)[1]
+DECORATION_MEDIA = (ROOT / 'Shared/ICDecorationMedia.m').read_text(encoding='utf-8')
 KEY = 'ICImageRotationAnimationKey'
 
 
@@ -136,6 +137,17 @@ class AnimationContracts(unittest.TestCase):
         self.assertIn('[self updateImageRotation:playing]', playback)
         self.assertEqual(MEDIA.count('[self updateImageRotation:'), 1)
 
+    def test_shared_monotonic_gif_phase_is_optional_and_rate_compatible(self):
+        tick = method('- (void)tick:(CADisplayLink *)link')
+        sync = method('- (void)setSynchronizedPlayback:(BOOL)synchronizedPlayback')
+        self.assertIn('ICDecorationSynchronizedPlaybackEpoch()', tick)
+        self.assertIn('fmod(elapsed * self.speed, gif.duration)', tick)
+        self.assertIn('else if (self.lastTimestamp > 0)', tick)
+        self.assertIn('self.gifClock = fmod(elapsed * self.speed, self.gif.duration)', sync)
+        self.assertIn('self.lastTimestamp = 0', sync)
+        self.assertIn('return 1.0;', DECORATION_MEDIA)
+        self.assertNotIn('static CFTimeInterval epoch;', DECORATION_MEDIA)
+
     def test_stop_and_visibility_transitions_reuse_existing_playback_gate(self):
         for signature in ('- (void)setActive:(BOOL)active', '- (void)setHidden:(BOOL)hidden',
                           '- (void)setAlpha:(CGFloat)alpha', '- (void)didMoveToWindow',
@@ -151,8 +163,12 @@ class AnimationContracts(unittest.TestCase):
         remove = '[self.imageView.layer removeAnimationForKey:' + KEY + '];'
         self.assertIn(remove, LOAD)
         self.assertLess(LOAD.index(remove), LOAD.index('self.imageView.image = nil'))
-        self.assertLess(LOAD.index(remove), LOAD.index('if (!uuid) return'))
+        self.assertLess(LOAD.index(remove), LOAD.index('if (!uuid)'))
         self.assertLess(LOAD.index(remove), LOAD.index('[self.decodeQueue addOperationWithBlock:'))
+        pending = LOAD.split('NSString *uuid =', 1)[1].split('if (!uuid)', 1)[0]
+        self.assertNotIn('self.imageView.image = nil', pending)
+        explicit = LOAD.split('if (!uuid)', 1)[1].split('__weak typeof(self) weakSelf', 1)[0]
+        self.assertIn('self.imageView.image = nil', explicit)
         self.assertIn('[_imageView.layer removeAnimationForKey:' + KEY + '];', method('- (void)dealloc'))
         self.assertNotIn('removeAllAnimations', MEDIA)
         for argument in re.findall(r'removeAnimationForKey:([^\]]+)', MEDIA):

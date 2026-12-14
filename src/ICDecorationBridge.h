@@ -9,8 +9,10 @@ FOUNDATION_EXPORT void ICDecorationBridgeStart(void);
 // MRUI background only, after the main-thread own-cache capability gate.
 FOUNDATION_EXPORT BOOL ICDecorationRequest(NSString *requestID);
 // Atomic bounded envelope: schema 1, canonical requestID, <=6s publishedAt,
-// normalized configuration, and PNG/GIF source bytes (possibly empty). nil on
-// any owner/mode/pin/request/freshness/format failure. No arbitrary path input.
+// normalized configuration, and two independent PNG/GIF byte fields (`material`,
+// `expandedMaterial`): each <=30 MiB, combined <=60 MiB; framing allowance is
+// separate and cannot relax either raw-media cap. nil on any owner/mode/pin/
+// request/freshness/format failure. No arbitrary path input.
 FOUNDATION_EXPORT NSDictionary * _Nullable ICDecorationReadEnvelope(NSString *requestID);
 // Same validation, with a narrowly typed pending-ack result. YES only when a
 // fully validated fresh envelope acknowledges a DIFFERENT canonical request,

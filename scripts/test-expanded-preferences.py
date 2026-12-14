@@ -80,9 +80,10 @@ RANGES = {
     'expandedOpacity': (0, 1), 'expandedFitMode': (0, 1),
     'expandedRotationDuration': (2, 30),
 }
-COMPACT_ORDER = ['enabled', 'mode', 'speed', 'size', 'opacity', 'fitMode',
-                 'showWhenPaused', 'rotateArtwork', 'rotationDuration', 'offsetX', 'offsetY']
-COMPACT_DEFAULTS = [False, 1, 1, 28, 1, 0, False, False, 8, 0, 0]
+COMPACT_ORDER = ['enabled', 'mode', 'albumSyncPlayback', 'speed', 'size', 'opacity', 'fitMode',
+                 'showWhenPaused', 'rotateArtwork', 'rotationDuration',
+                 'albumHeartbeatEnabled', 'albumHeartbeatSpeed', 'offsetX', 'offsetY']
+COMPACT_DEFAULTS = [False, 1, False, 1, 28, 1, 0, False, False, 8, False, 1, 0, 0]
 ROOT_STAGES = frozenset('''not-attempted path container-shape container-open container-identity
     library-open caches-open mirror-open mirror-create mirror-stat mirror-mode mirror-owner ready'''.split())
 ROOT_ERRORS = frozenset('''none denied missing symlink not-directory invalid changed io resource
@@ -345,10 +346,11 @@ class ExpandedPreferencesContracts(unittest.TestCase):
         self.assertNotIn('ICReadSettings()[@"selectedID"]', body)
 
     def test_detail_scope_is_immutable_and_passed_from_list(self):
-        self.assertIn('@property(nonatomic, readonly) BOOL expandedSelection;', LIB)
         selection = method(LIST, '- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath')
-        self.assertIn('BOOL expandedSelection = self.expandedSelection;', selection)
-        self.assertIn('initWithAsset:self.assets[indexPath.row] expandedSelection:expandedSelection', selection)
+        self.assertIn('[self showActionsForAsset:self.assets[(NSUInteger)indexPath.row]]', selection)
+        detail = method(LIST, '- (void)openAssetManager:(NSDictionary *)asset rename:(BOOL)rename deleting:(BOOL)deleting')
+        self.assertIn('initWithAsset:asset expandedSelection:self.expandedSelection', detail)
+        self.assertIn('@property(nonatomic, readonly) BOOL expandedSelection;', LIST)
         self.assertIn('_expandedSelection = expandedSelection;', DETAIL)
         self.assertNotIn('setExpandedSelection:', DETAIL)
 
@@ -397,8 +399,8 @@ class ExpandedPreferencesContracts(unittest.TestCase):
     def test_scope_specific_titles_footers_and_selection_labels_exist(self):
         for title in ('展开态素材库', '当前小岛素材库', '展开态素材预览', '当前小岛素材预览'):
             self.assertIn(title, LIB)
-        self.assertIn('此处只选用展开态素材，不改变当前小岛选用项或任何开关', LIST)
-        self.assertIn('此处只选用当前小岛素材，不改变展开态选用项或任何开关', LIST)
+        self.assertIn('ICScopeName(self.expandedSelection)', LIST)
+        self.assertIn('只修改本页选用项，不改变其他范围或开关', LIST)
         self.assertIn('选用只改变展开态素材，不影响当前小岛', DETAIL)
         self.assertIn('选用只改变当前小岛素材，不影响展开态', DETAIL)
         self.assertIn('ICScopeName(self.expandedSelection)', DETAIL)
@@ -409,7 +411,8 @@ class ExpandedPreferencesContracts(unittest.TestCase):
         finish = method(LIST, '- (void)finishImport')
         self.assertIn('self.importExpandedSelection = self.expandedSelection;', start)
         self.assertIn('ICScopeName(self.importExpandedSelection)', finish)
-        self.assertNotIn('ICWriteSettings(', LIST)
+        self.assertNotIn('ICWriteSettings(', start + finish)
+        self.assertEqual(LIB.count('ICWriteSettings('), 2)
         self.assertIn('ICImportAsset(file, displayName, &error)', LIST)
         self.assertIn('ICStageProvider(item, staged)', LIST)
         self.assertIn('ICStageProviderURL(readingURL, UTTypeData.identifier, &copyError)', LIST)
@@ -421,9 +424,9 @@ class ExpandedPreferencesContracts(unittest.TestCase):
         self.assertNotIn('ICWriteSettings', deletion)
         self.assertIn('ICRenameAsset(assetID, name, error)', rename)
         self.assertIn('删除会清空引用此素材的选用项，不改变开关或其他参数', deletion)
-        self.assertIn('删除会清空引用此素材的选用项，不改变开关或其他参数', str(PAGE))
+        self.assertIn('仅展开态选用；不影响当前小岛。删除会清空素材引用，开关与参数不变。', str(PAGE))
         self.assertNotIn('不改任一处选用项或开关', LIB + str(PAGE))
-        self.assertEqual(LIB.count('ICWriteSettings('), 1)
+        self.assertEqual(LIB.count('ICWriteSettings('), 2)
         for source in (LIB, EXPANDED):
             self.assertNotIn('NSUserDefaults', source)
             self.assertNotIn('CFPreferencesSet', source)

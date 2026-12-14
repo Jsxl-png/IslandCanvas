@@ -15,6 +15,15 @@
 #import <stdlib.h>
 #import <stdint.h>
 #import <math.h>
+#import "ICLibraryLoadingLogic.h"
+#import <CommonCrypto/CommonDigest.h>
+
+static NSData *ICDMMaterialDigest(NSData *data) {
+    if (!data.length || data.length > 30u * 1024u * 1024u) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    return [NSData dataWithBytes:digest length:sizeof(digest)];
+}
 
 static dispatch_queue_t ICDMMaterialQueue(void) {
     static dispatch_queue_t queue;
@@ -187,6 +196,49 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
     if (raster) CGImageRelease(raster);
     return thumb;
 }
+@interface ICDMMaterialCell : UITableViewCell
+@property(nonatomic, copy) NSString *representedID;
+@property(nonatomic, strong) UIImageView *cover;
+@property(nonatomic, strong) UILabel *nameLabel;
+@property(nonatomic, strong) UILabel *typeLabel;
+@end
+@implementation ICDMMaterialCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)identifier {
+    self = [super initWithStyle:style reuseIdentifier:identifier];
+    if (!self) return nil;
+    _cover = [UIImageView new]; _cover.translatesAutoresizingMaskIntoConstraints = NO;
+    _cover.contentMode = UIViewContentModeScaleAspectFill; _cover.clipsToBounds = YES;
+    _cover.layer.cornerRadius = 10; _cover.backgroundColor = UIColor.tertiarySystemFillColor;
+    _cover.tintColor = UIColor.secondaryLabelColor;
+    _nameLabel = [UILabel new]; _nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _nameLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    _nameLabel.adjustsFontForContentSizeCategory = YES; _nameLabel.numberOfLines = 1;
+    _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _typeLabel = [UILabel new]; _typeLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _typeLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    _typeLabel.adjustsFontForContentSizeCategory = YES; _typeLabel.textColor = UIColor.secondaryLabelColor;
+    _typeLabel.numberOfLines = 1; _typeLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    UIStackView *labels = [[UIStackView alloc] initWithArrangedSubviews:@[_nameLabel, _typeLabel]];
+    labels.axis = UILayoutConstraintAxisVertical; labels.spacing = 4; labels.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.contentView addSubview:_cover]; [self.contentView addSubview:labels];
+    UILayoutGuide *m = self.contentView.layoutMarginsGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [_cover.leadingAnchor constraintEqualToAnchor:m.leadingAnchor],
+        [_cover.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
+        [_cover.widthAnchor constraintEqualToConstant:56], [_cover.heightAnchor constraintEqualToConstant:56],
+        [labels.leadingAnchor constraintEqualToAnchor:_cover.trailingAnchor constant:12],
+        [labels.trailingAnchor constraintEqualToAnchor:m.trailingAnchor],
+        [labels.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
+        [self.contentView.heightAnchor constraintGreaterThanOrEqualToConstant:80]
+    ]];
+    return self;
+}
+- (void)prepareForReuse {
+    [super prepareForReuse]; self.representedID = nil; self.cover.image = nil;
+    self.accessoryType = UITableViewCellAccessoryNone;
+}
+@end
+
 @interface ICDMMaterialTicket : NSObject
 @property(atomic) BOOL cancelled;
 @end
@@ -209,10 +261,14 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
 @property(nonatomic, strong) NSCache<NSString *, UIImage *> *thumbnails;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, ICDMMaterialTicket *> *thumbnailTickets;
 @property(nonatomic, strong) NSMutableSet<NSString *> *thumbnailFailures;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *thumbnailRetryAfter;
+@property(nonatomic) NSUInteger thumbnailGeneration;
 @property(nonatomic, strong) NSProgress *providerProgress;
 @property(nonatomic, strong) NSItemProvider *importProvider;
 @property(nonatomic, strong) ICDMMaterialTicket *importTicket;
 @property(nonatomic, copy) NSString *previewID;
+@property(nonatomic, copy) NSString *validatedPreviewID;
+@property(nonatomic, copy) NSData *validatedPreviewDigest;
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic) NSUInteger previewGeneration;
 @property(nonatomic) BOOL refreshing;
@@ -228,8 +284,9 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
 
 @implementation ICDecorationMaterialController
 - (instancetype)initWithSelectionKey:(NSString *)selectionKey {
-    if (![selectionKey isKindOfClass:NSString.class] ||
-        ![@[@"recordingSelectedID", @"albumSelectedID"] containsObject:selectionKey]) return nil;
+    if (![selectionKey isKindOfClass:NSString.class]) return nil;
+    BOOL compactKey = [@[@"recordingSelectedID", @"albumSelectedID"] containsObject:selectionKey];
+    if (!compactKey && ![selectionKey isEqualToString:@"albumExpandedSelectedID"]) return nil;
     if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
         _selectionKey = [selectionKey copy]; _materials = @[];
         _snapshot = ICDecorationDefaults(); _selectedID = @"";
@@ -243,16 +300,21 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
     self.thumbnails.totalCostLimit = 512u * 1024u; // 80 x 40 x 40 x 4, no frame cache.
     self.thumbnailTickets = [NSMutableDictionary dictionary];
     self.thumbnailFailures = [NSMutableSet set];
+    self.thumbnailRetryAfter = [NSMutableDictionary dictionary];
+    self.thumbnailGeneration = 1;
     self.thumbnailQueue = [NSOperationQueue new];
     self.thumbnailQueue.maxConcurrentOperationCount = 2;
-    self.thumbnailQueue.qualityOfService = NSQualityOfServiceUtility;
+    self.thumbnailQueue.qualityOfService = NSQualityOfServiceUserInitiated;
+    self.tableView.rowHeight = 80;
+    self.tableView.estimatedRowHeight = 80;
     self.previewQueue = [NSOperationQueue new];
     self.previewQueue.maxConcurrentOperationCount = 1;
     self.previewQueue.qualityOfService = NSQualityOfServiceUserInitiated;
-    self.title = [self.selectionKey isEqualToString:@"albumSelectedID"] ? @"专辑独立素材" : @"录屏点独立素材";
+    self.title = [self.selectionKey isEqualToString:@"albumExpandedSelectedID"] ? @"展开态专辑素材" :
+        ([self.selectionKey isEqualToString:@"albumSelectedID"] ? @"专辑独立素材" : @"录屏点独立素材");
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
         target:self action:@selector(chooseImport)];
-    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 172)];
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 156)];
     self.preview = [[ICDecorationImageView alloc] initWithFrame:CGRectMake(0, 0, 96, 96)];
     self.preview.translatesAutoresizingMaskIntoConstraints = NO;
     self.preview.accessibilityLabel = @"独立素材动画预览";
@@ -262,7 +324,8 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
     self.previewLabel.textAlignment = NSTextAlignmentCenter;
     self.previewLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     self.previewLabel.textColor = UIColor.secondaryLabelColor;
-    self.previewLabel.numberOfLines = 3;
+    self.previewLabel.numberOfLines = 1;
+    self.previewLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [header addSubview:self.preview]; [header addSubview:self.previewLabel];
     [NSLayoutConstraint activateConstraints:@[
         [self.preview.topAnchor constraintEqualToAnchor:header.topAnchor constant:8],
@@ -308,7 +371,9 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
 - (void)cancelDisplayWork {
     self.settingsTicket.cancelled = YES; ++self.settingsGeneration;
     self.previewTicket.cancelled = YES; ++self.previewGeneration;
+    self.validatedPreviewID = nil; self.validatedPreviewDigest = nil;
     [self.previewQueue cancelAllOperations]; self.previewID = nil; self.preview.frames = nil;
+    self.thumbnailGeneration++;
     for (ICDMMaterialTicket *ticket in self.thumbnailTickets.allValues) ticket.cancelled = YES;
     [self.thumbnailTickets removeAllObjects]; [self.thumbnailQueue cancelAllOperations];
 }
@@ -317,7 +382,9 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
     self.ticket.cancelled = YES; ++self.generation;
     self.refreshing = NO; self.refreshAgain = NO;
     [self cancelDisplayWork]; [self.thumbnails removeAllObjects];
+    [self.thumbnailFailures removeAllObjects]; [self.thumbnailRetryAfter removeAllObjects];
     self.previewLabel.text = @"已释放预览内存；重新点击素材可加载";
+    if (self.visible) [self requestVisibleThumbnails];
 }
 - (void)becameActive { if (self.visible) [self refreshMaterials]; }
 - (void)showPendingError {
@@ -328,28 +395,42 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
-- (void)setWorking:(BOOL)working {
+- (void)setWorking:(BOOL)working { [self setWorking:working preservingDisplay:NO]; }
+- (void)setWorking:(BOOL)working preservingDisplay:(BOOL)preservingDisplay {
     self.busy = working;
     if (working) {
         self.ticket.cancelled = YES; ++self.generation;
         self.refreshing = NO; self.refreshAgain = NO;
-        [self cancelDisplayWork];
+        if (preservingDisplay) {
+            self.settingsTicket.cancelled = YES; ++self.settingsGeneration;
+        } else [self cancelDisplayWork];
     }
     self.navigationItem.rightBarButtonItem.enabled = !working;
     self.tableView.userInteractionEnabled = !working;
     self.navigationItem.prompt = working ? @"正在后台验证 PNG/GIF…" : nil;
 }
 - (void)applyPreviewSettings {
-    BOOL album = [self.selectionKey isEqualToString:@"albumSelectedID"];
-    self.preview.rotationsPerSecond = [self.snapshot[album ? @"albumSpeed" : @"rotationSpeed"] doubleValue];
-    self.preview.direction = album && ![self.snapshot[@"albumRotation"] boolValue] ? 0 :
-        [self.snapshot[album ? @"albumRotationDirection" : @"rotationDirection"] integerValue];
-    self.preview.playbackSpeed = [self.snapshot[album ? @"albumPlaybackSpeed" : @"recordingPlaybackSpeed"] doubleValue];
-    self.preview.alpha = [self.snapshot[album ? @"albumOpacity" : @"recordingOpacity"] doubleValue];
-    self.preview.heartbeatSpeed = [self.snapshot[@"heartbeatSpeed"] doubleValue];
-    self.preview.heartbeat = !album && [self.snapshot[@"heartbeatEnabled"] boolValue];
-    self.preview.layer.cornerRadius = album && [self.snapshot[@"albumCircle"] boolValue] ? 48 : 0;
-    self.preview.clipsToBounds = album && [self.snapshot[@"albumCircle"] boolValue];
+    BOOL expandedAlbum = [self.selectionKey isEqualToString:@"albumExpandedSelectedID"];
+    BOOL compactAlbum = [self.selectionKey isEqualToString:@"albumSelectedID"];
+    BOOL album = expandedAlbum || compactAlbum;
+    NSString *albumPrefix = expandedAlbum ? @"albumExpanded" : @"album";
+    NSString *speedKey = album ? [albumPrefix stringByAppendingString:@"Speed"] : @"rotationSpeed";
+    NSString *rotationKey = album ? [albumPrefix stringByAppendingString:@"Rotation"] : nil;
+    NSString *directionKey = album ? [albumPrefix stringByAppendingString:@"RotationDirection"] : @"rotationDirection";
+    NSString *playbackKey = album ? [albumPrefix stringByAppendingString:@"PlaybackSpeed"] : @"recordingPlaybackSpeed";
+    NSString *opacityKey = album ? [albumPrefix stringByAppendingString:@"Opacity"] : @"recordingOpacity";
+    NSString *circleKey = album ? [albumPrefix stringByAppendingString:@"Circle"] : nil;
+    self.preview.rotationsPerSecond = [self.snapshot[speedKey] doubleValue];
+    self.preview.direction = album && ![self.snapshot[rotationKey] boolValue] ? 0 : [self.snapshot[directionKey] integerValue];
+    self.preview.playbackSpeed = [self.snapshot[playbackKey] doubleValue];
+    self.preview.alpha = [self.snapshot[opacityKey] doubleValue];
+    self.preview.heartbeatSpeed = [self.snapshot[compactAlbum ? @"albumHeartbeatSpeed" : @"heartbeatSpeed"] doubleValue];
+    self.preview.heartbeatUsesVisibilityFloor = !album;
+    self.preview.heartbeat = compactAlbum ? [self.snapshot[@"albumHeartbeatEnabled"] boolValue] :
+        (!album && [self.snapshot[@"heartbeatEnabled"] boolValue]);
+    BOOL round = circleKey && [self.snapshot[circleKey] boolValue];
+    self.preview.layer.cornerRadius = round ? 48 : 0;
+    self.preview.clipsToBounds = round;
     self.preview.active = self.visible;
 }
 - (void)refreshMaterials {
@@ -357,8 +438,6 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
     // Coalesce notification bursts: at most one running + one pending scan.
     if (self.refreshing) { self.refreshAgain = YES; return; }
     self.refreshing = YES; self.refreshAgain = NO;
-    for (ICDMMaterialTicket *pending in self.thumbnailTickets.allValues) pending.cancelled = YES;
-    [self.thumbnailTickets removeAllObjects]; [self.thumbnailQueue cancelAllOperations];
     self.ticket.cancelled = YES;
     ICDMMaterialTicket *ticket = [ICDMMaterialTicket new]; self.ticket = ticket;
     NSUInteger generation = ++self.generation;
@@ -380,16 +459,21 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
             typeof(self) owner = weakSelf;
             if (!owner || ticket.cancelled || generation != owner.generation || !owner.visible) return;
             owner.refreshing = NO;
-            owner.materials = result;
+            BOOL materialsChanged = ICLLAssetsNeedReload(owner.materials.count, result.count,
+                [owner.materials isEqualToArray:result]);
+            if (materialsChanged) owner.materials = result;
             BOOL previewExists = NO;
             for (NSDictionary *asset in result)
                 if ([asset[@"id"] isEqualToString:owner.previewID]) { previewExists = YES; break; }
             if (owner.previewID.length && !previewExists) {
                 owner.previewTicket.cancelled = YES; ++owner.previewGeneration;
-                owner.previewID = nil; owner.preview.frames = nil;
+                owner.previewID = nil; owner.validatedPreviewID = nil; owner.validatedPreviewDigest = nil; owner.preview.frames = nil;
             }
             owner.navigationItem.prompt = nil;
-            [owner.tableView reloadData]; [owner refreshSelection]; [owner showPendingError];
+            if (materialsChanged) [owner.tableView reloadData];
+            else [owner updateVisibleSelection];
+            [owner requestVisibleThumbnails];
+            [owner refreshSelection]; [owner showPendingError];
             if (owner.refreshAgain) [owner refreshMaterials];
         });
     });
@@ -410,14 +494,15 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
             if (!owner || ticket.cancelled || generation != owner.settingsGeneration || !owner.visible) return;
             if (!snapshot) {
                 owner.previewTicket.cancelled = YES; ++owner.previewGeneration;
-                owner.preview.frames = nil; owner.previewID = nil;
+                if (ICLLPreviewUpdateDecision(1, 0, 0) == ICLLPreviewClear) owner.preview.frames = nil;
+                owner.previewID = nil; owner.validatedPreviewID = nil;
                 owner.previewLabel.text = @"独立配置不可读；未更改原选择";
                 return;
             }
             NSString *uuid = snapshot[key] ?: @"";
             owner.snapshot = snapshot; owner.selectedID = uuid;
-            [owner applyPreviewSettings]; [owner.tableView reloadData];
-            // Animation sliders/rename/library notifications reuse the same frames.
+            [owner applyPreviewSettings]; [owner updateVisibleSelection];
+            // Animation sliders and directory notifications retain the same animated frames.
             if (owner.previewID && [owner.previewID caseInsensitiveCompare:uuid] == NSOrderedSame) return;
             [owner loadPreview:uuid asset:nil];
         });
@@ -428,11 +513,15 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
     self.previewTicket.cancelled = YES; [self.previewQueue cancelAllOperations];
     ICDMMaterialTicket *ticket = [ICDMMaterialTicket new]; self.previewTicket = ticket;
     NSUInteger generation = ++self.previewGeneration;
-    self.previewID = uuid; self.preview.frames = nil;
+    self.previewID = [uuid copy];
     if (!uuid.length) {
+        if (ICLLPreviewUpdateDecision(1, 0, 0) == ICLLPreviewClear) self.preview.frames = nil;
+        self.validatedPreviewID = nil; self.validatedPreviewDigest = nil;
         self.previewLabel.text = @"未选择独立素材 · 点击下方素材预览和管理";
         return;
     }
+    // Keep the currently displayed frame/animation alive while the requested asset decodes.
+    (void)ICLLPreviewUpdateDecision(0, 0, 0);
     self.previewLabel.text = @"正在后台加载此素材预览…";
     __weak typeof(self) weakSelf = self;
     [self.previewQueue addOperationWithBlock:^{
@@ -440,12 +529,25 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
             if (ticket.cancelled) return;
             NSData *data = ICDecorationReadMaterial(uuid);
             if (ticket.cancelled) return;
+            NSData *digest = ICDMMaterialDigest(data);
             ICDecorationFrames *frames = data ? ICDecorationDecode(data) : nil;
             if (ticket.cancelled) return;
             dispatch_async(dispatch_get_main_queue(), ^{
                 typeof(self) owner = weakSelf;
-                if (!owner || ticket.cancelled || generation != owner.previewGeneration || !owner.visible) return;
-                owner.preview.frames = frames; [owner applyPreviewSettings];
+                if (!owner || ticket.cancelled || generation != owner.previewGeneration ||
+                    !ICLLThumbnailTicketIsCurrent(generation, owner.previewGeneration,
+                    (__bridge const void *)ticket, (__bridge const void *)owner.previewTicket, owner.visible)) return;
+                ICLLPreviewDecision decision = ICLLPreviewUpdateDecision(0, 1, frames != nil);
+                if (decision == ICLLPreviewReplace) {
+                    owner.preview.frames = frames;
+                    owner.validatedPreviewID = [uuid copy];
+                    owner.validatedPreviewDigest = digest;
+                } else if (decision == ICLLPreviewClear) {
+                    owner.preview.frames = nil;
+                    owner.validatedPreviewID = nil;
+                    owner.validatedPreviewDigest = nil;
+                }
+                [owner applyPreviewSettings];
                 owner.previewLabel.text = frames ? (asset ?
                     [NSString stringWithFormat:@"预览：%@ · 尚未更改选择", asset[@"name"]] :
                     @"当前独立选择 · 预览不会开启功能") : @"素材不可用或超出独立解码限制；可重命名、删除或取消选择";
@@ -455,12 +557,18 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
 }
 - (void)requestThumbnail:(NSDictionary *)asset {
     NSString *uuid = asset[@"id"];
-    if (!self.visible || self.busy || self.refreshing || self.thumbnailTickets[uuid] || [self.thumbnailFailures containsObject:uuid] ||
-        [self.thumbnails objectForKey:uuid]) return;
-    // Bound outstanding work even while the user rapidly scrolls 1000 rows.
-    if (self.thumbnailTickets.count >= 16) return;
+    if (![uuid isKindOfClass:NSString.class] || !self.visible || self.busy || self.refreshing ||
+        self.thumbnailTickets[uuid] || [self.thumbnails objectForKey:uuid]) return;
+    NSNumber *retry = self.thumbnailRetryAfter[uuid];
+    NSTimeInterval now = NSDate.date.timeIntervalSinceReferenceDate;
+    if (retry && !ICLLThumbnailRetryDue(now, retry.doubleValue)) return;
+    if (retry) { [self.thumbnailRetryAfter removeObjectForKey:uuid]; [self.thumbnailFailures removeObject:uuid]; }
+    // At most 16 outstanding requests; only on-screen rows are submitted.
+    if (self.thumbnailTickets.count >= 16 || !ICLLCanScheduleThumbnail(self.visible, self.thumbnailTickets.count, 16)) return;
     ICDMMaterialTicket *ticket = [ICDMMaterialTicket new]; self.thumbnailTickets[uuid] = ticket;
-    NSUInteger generation = self.generation;
+    NSUInteger generation = self.thumbnailGeneration;
+    // Do not bind this to the metadata-scan generation (generation != owner.generation):
+    // selection/library notifications must not invalidate an otherwise current decode.
     __weak typeof(self) weakSelf = self;
     [self.thumbnailQueue addOperationWithBlock:^{
         @autoreleasepool {
@@ -470,29 +578,62 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
             if (ticket.cancelled) return;
             dispatch_async(dispatch_get_main_queue(), ^{
                 typeof(self) owner = weakSelf;
-                if (!owner || ticket.cancelled || generation != owner.generation ||
-                    owner.thumbnailTickets[uuid] != ticket || !owner.visible) return;
-                [owner.thumbnailTickets removeObjectForKey:uuid];
-                if (thumbnail) [owner.thumbnails setObject:thumbnail forKey:uuid cost:40u * 40u * 4u];
-                else if (owner.thumbnailFailures.count < 1000) [owner.thumbnailFailures addObject:uuid];
-                for (NSIndexPath *path in owner.tableView.indexPathsForVisibleRows) {
-                    if (path.section != 1 || (NSUInteger)path.row >= owner.materials.count ||
-                        ![owner.materials[(NSUInteger)path.row][@"id"] isEqualToString:uuid]) continue;
-                    UITableViewCell *cell = [owner.tableView cellForRowAtIndexPath:path];
-                    cell.imageView.image = thumbnail ?: [UIImage systemImageNamed:@"photo"];
-                    [cell setNeedsLayout];
+                if (!owner) return;
+                ICDMMaterialTicket *currentTicket = owner.thumbnailTickets[uuid];
+                if (owner.thumbnailTickets[uuid] != ticket) return;
+                BOOL current = ICLLThumbnailTicketIsCurrent(generation, owner.thumbnailGeneration,
+                    (__bridge const void *)ticket, (__bridge const void *)currentTicket, owner.visible) && !ticket.cancelled;
+                if (currentTicket == ticket) [owner.thumbnailTickets removeObjectForKey:uuid];
+                BOOL assetExists = NO;
+                if (current) for (NSDictionary *candidate in owner.materials)
+                    if ([candidate[@"id"] isEqualToString:uuid]) { assetExists = YES; break; }
+                if (current && assetExists && thumbnail) {
+                    [owner.thumbnailRetryAfter removeObjectForKey:uuid]; [owner.thumbnailFailures removeObject:uuid];
+                    [owner.thumbnails setObject:thumbnail forKey:uuid cost:40u * 40u * 4u];
+                    for (NSIndexPath *path in owner.tableView.indexPathsForVisibleRows) {
+                        if (path.section != 1 || (NSUInteger)path.row >= owner.materials.count) continue;
+                        NSDictionary *rowAsset = owner.materials[(NSUInteger)path.row];
+                        ICDMMaterialCell *cell = (ICDMMaterialCell *)[owner.tableView cellForRowAtIndexPath:path];
+                        BOOL matches = [cell isKindOfClass:ICDMMaterialCell.class] &&
+                            ICLLVisibleCellIdentityMatches([rowAsset[@"id"] isEqualToString:uuid],
+                                [cell.representedID isEqualToString:uuid],
+                                [owner.tableView cellForRowAtIndexPath:path] == cell);
+                        if (matches) { cell.cover.image = thumbnail; [cell setNeedsLayout]; }
+                    }
+                } else if (current && assetExists) {
+                    if (owner.thumbnailFailures.count < 1000) [owner.thumbnailFailures addObject:uuid];
+                    NSTimeInterval retryAt = NSDate.date.timeIntervalSinceReferenceDate + 15.0;
+                    owner.thumbnailRetryAfter[uuid] = @(retryAt);
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        typeof(self) target = weakSelf;
+                        if (target && [target.thumbnailRetryAfter[uuid] doubleValue] == retryAt) {
+                            [target.thumbnailRetryAfter removeObjectForKey:uuid]; [target.thumbnailFailures removeObject:uuid];
+                            [target requestVisibleThumbnails];
+                        }
+                    });
                 }
-                [owner requestVisibleThumbnails];
+                if (owner.visible) [owner requestVisibleThumbnails];
             });
         }
     }];
 }
 - (void)requestVisibleThumbnails {
+    if (!self.visible || self.busy || self.refreshing) return;
     for (NSIndexPath *path in self.tableView.indexPathsForVisibleRows) {
         if (path.section == 1 && (NSUInteger)path.row < self.materials.count) {
             NSDictionary *asset = self.materials[(NSUInteger)path.row];
             if (![self.thumbnails objectForKey:asset[@"id"]]) [self requestThumbnail:asset];
         }
+    }
+}
+- (void)updateVisibleSelection {
+    for (NSIndexPath *path in self.tableView.indexPathsForVisibleRows) {
+        if (path.section != 1 || (NSUInteger)path.row >= self.materials.count) continue;
+        NSDictionary *asset = self.materials[(NSUInteger)path.row];
+        ICDMMaterialCell *cell = (ICDMMaterialCell *)[self.tableView cellForRowAtIndexPath:path];
+        if (![cell isKindOfClass:ICDMMaterialCell.class] || ![cell.representedID isEqualToString:asset[@"id"]]) continue;
+        cell.accessoryType = [asset[@"id"] caseInsensitiveCompare:self.selectedID] == NSOrderedSame ?
+            UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryDisclosureIndicator;
     }
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { (void)tableView; return 2; }
@@ -504,31 +645,36 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
-    return section == 0 ? @"只更改本页独立选择；不影响小岛/展开态，也不自动开启任何开关。" :
-        @"支持系统可解码的静态图片和 GIF。大图自动缩小，部分动图转为 GIF，超过 160 帧会抽帧。单文件最多 30 MB，30MB以内不保证均可解码，不支持视频。重命名、删除影响共用素材库。";
+    return section == 0 ? @"只改本页选择；不自动启用。" :
+        @"图片/GIF≤30 MiB；受解码限制，不支持视频。";
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"DecorationMaterial"];
-    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"DecorationMaterial"];
-    cell.imageView.image = nil; cell.detailTextLabel.text = nil;
-    cell.accessoryType = UITableViewCellAccessoryNone;
+    ICDMMaterialCell *cell = [tableView dequeueReusableCellWithIdentifier:@"DecorationMaterial"];
+    if (!cell) cell = [[ICDMMaterialCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"DecorationMaterial"];
+    cell.representedID = nil; cell.cover.image = nil; cell.accessoryType = UITableViewCellAccessoryNone;
     if (!indexPath.section) {
-        cell.textLabel.text = @"清除本页独立选择";
-        cell.textLabel.textColor = UIColor.systemRedColor;
+        cell.nameLabel.text = @"清除本页独立选择"; cell.nameLabel.textColor = UIColor.systemRedColor;
+        cell.typeLabel.text = @"仅清除此页面的选择";
+        cell.cover.image = [UIImage systemImageNamed:@"xmark.circle"];
         return cell;
     }
+    if ((NSUInteger)indexPath.row >= self.materials.count) return cell;
     NSDictionary *asset = self.materials[(NSUInteger)indexPath.row];
-    cell.textLabel.text = asset[@"name"]; cell.textLabel.textColor = UIColor.labelColor;
-    cell.detailTextLabel.text = [asset[@"filename"] isEqualToString:@"media.gif"] ? @"GIF · 点击预览与管理" : @"PNG · 点击预览与管理";
-    cell.imageView.image = [self.thumbnails objectForKey:asset[@"id"]] ?: [UIImage systemImageNamed:@"photo"];
+    NSString *uuid = asset[@"id"];
+    cell.representedID = uuid; cell.nameLabel.text = asset[@"name"];
+    cell.nameLabel.textColor = UIColor.labelColor;
+    cell.typeLabel.text = [asset[@"filename"] isEqualToString:@"media.gif"] ? @"GIF 动图 · 预览与管理" : @"PNG 图片 · 预览与管理";
+    cell.cover.image = [self.thumbnails objectForKey:uuid] ?: [UIImage systemImageNamed:@"photo"];
     [self requestThumbnail:asset];
-    if ([asset[@"id"] caseInsensitiveCompare:self.selectedID] == NSOrderedSame)
-        cell.accessoryType = UITableViewCellAccessoryCheckmark;
+    cell.accessoryType = [uuid caseInsensitiveCompare:self.selectedID] == NSOrderedSame ?
+        UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryDisclosureIndicator;
     return cell;
 }
 - (void)writeSelection:(NSString *)uuid {
     if (self.busy) return;
-    [self setWorking:YES]; self.ticket.cancelled = YES; ++self.generation;
+    BOOL previouslyValidated = uuid.length && [self.validatedPreviewID caseInsensitiveCompare:uuid] == NSOrderedSame;
+    NSData *expectedPreviewDigest = [self.validatedPreviewDigest copy];
+    [self setWorking:YES preservingDisplay:YES]; self.ticket.cancelled = YES; ++self.generation;
     NSString *key = self.selectionKey;
     __weak typeof(self) weakSelf = self;
     dispatch_async(ICDMMaterialQueue(), ^{
@@ -537,7 +683,12 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
         if (!valid) {
             @autoreleasepool {
                 NSData *data = ICDecorationReadMaterial(uuid);
-                valid = data && ICDecorationDecode(data) != nil;
+                NSData *digest = ICDMMaterialDigest(data);
+                BOOL sameValidatedBytes = previouslyValidated && expectedPreviewDigest &&
+                    [expectedPreviewDigest isEqualToData:digest];
+                // A committed preview already passed the full decoder. Require identical bytes
+                // from the secure manifest/no-follow reader before reusing that validation.
+                valid = data && digest && (sameValidatedBytes || ICDecorationDecode(data) != nil);
             }
         }
         BOOL saved = valid && ICWriteDecorations(@{key:uuid}, &error);
@@ -545,8 +696,8 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
             typeof(self) owner = weakSelf;
             if (!owner) return;
             [owner setWorking:NO];
-            if (!saved) owner.pendingError = error.localizedDescription ?: @"素材已失效或超出限制；独立选择没有保存。";
-            [owner refreshMaterials]; [owner showPendingError];
+            if (!saved) owner.pendingError = error.localizedDescription ?: @"素材已失效或超出独立限制；独立选择没有保存。";
+            [owner refreshSelection]; [owner showPendingError];
         });
     });
 }

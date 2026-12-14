@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>专辑独立样式</string>
 			<key>footerText</key>
-			<string>缩小与展开共用已选专辑素材，可分别开启。关闭展开替换时保留原生封面。隐藏遮罩仅作用于左侧自选素材，不去除图片本身的背景。需开启独立装饰总开关。</string>
+			<string>缩小/展开素材分别选择；关闭展开替换即恢复原生封面。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -64,6 +64,14 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>展开态专辑独立设置…</string>
+			<key>action</key>
+			<string>openExpandedAlbumStyle</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>label</key>
 			<string>隐藏专辑背后遮罩</string>
@@ -82,9 +90,73 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>缩小态动画</string>
+			<key>footerText</key>
+			<string>同步播放时左侧跟随右侧GIF速度；心跳仅作用于缩小态专辑。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>同步左专辑与右侧素材</string>
+			<key>key</key>
+			<string>albumSyncPlayback</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>启用专辑心跳</string>
+			<key>key</key>
+			<string>albumHeartbeatEnabled</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>cellClass</key>
+			<string>ICDecorationSliderCell</string>
+			<key>height</key>
+			<integer>100</integer>
+			<key>label</key>
+			<string>心跳速度</string>
+			<key>key</key>
+			<string>albumHeartbeatSpeed</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+			<key>min</key>
+			<real>0.1</real>
+			<key>max</key>
+			<real>3.0</real>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>专辑素材</string>
 			<key>footerText</key>
-			<string>相册和文件均可导入。系统支持的静态图片转存为 PNG，GIF 保留动画。单文件最多 30 MiB（31,457,280 字节；31457280 bytes），仍有解码限制，不接受视频。选用不会自动启用。 播放速度仅影响 GIF，1.00 为原速。透明度 1.00 为完全显示。</string>
+			<string>图片/GIF≤30 MiB，仍限解码；GIF调速，选材不启用。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -148,7 +220,7 @@
 			<key>label</key>
 			<string>形状与动画</string>
 			<key>footerText</key>
-			<string>专辑动画设置独立。关闭旋转开关保留已选方向；方向选“关闭”同样不旋转。</string>
+			<string>旋转开关关闭会停转；方向选择“关闭”同样不旋转。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -242,7 +314,7 @@
 			<key>label</key>
 			<string>专辑布局</string>
 			<key>footerText</key>
-			<string>左右缩放范围 0.50～1.50，左侧偏移范围 -5.00～5.00。</string>
+			<string>左右缩放0.50–1.50；左侧偏移−5.00–5.00。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -322,7 +394,7 @@
 			<key>label</key>
 			<string>精确数值</string>
 			<key>footerText</key>
-			<string>滑块以 0.01 步长调整；可直接输入小数。数值调整不会自动开启任何开关。</string>
+			<string>滑块步长0.01；数值调整不自动启用。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

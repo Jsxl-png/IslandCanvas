@@ -94,6 +94,7 @@ FOUNDATION_EXPORT BOOL ICClearDecorationSelectionsMatchingAsset(NSString *assetI
  * Playback also pauses for hidden/detached views and inactive applications. */
 @interface ICMediaView : UIView
 @property(nonatomic) double speed; /* Clamped to .25 ... 4; default 1. */
+@property(nonatomic) BOOL synchronizedPlayback; /* Uses shared monotonic GIF phase when enabled. */
 @property(nonatomic) BOOL rotatesImages; /* Ready images/GIFs only; default NO. */
 @property(nonatomic) double rotationDuration; /* Seconds/turn at speed 1; clamped 2 ... 30; default 8. */
 @property(nonatomic, getter=isActive) BOOL active;

@@ -64,23 +64,27 @@ class ImageOnlyContracts(unittest.TestCase):
                           'ICVideoAsset', 'ICVideoReadyContext', 'videoLayer', 'source.mov'):
             self.assertNotIn(forbidden, SHARED)
 
-    def test_four_selections_and_two_bridge_namespaces_do_not_alias(self):
+    def test_main_and_shared_decoration_selections_do_not_alias(self):
         expanded = (ROOT/'src/ICExpandedBridge.m').read_text()
         decorations = (ROOT/'src/ICDecorationBridge.m').read_text()
         selection = section(PREFS, 'static NSString *ICSelectionKey(', 'static NSString *ICScopeName(')
         self.assertIn('expandedSelection ? @"expandedSelectedID" : @"selectedID"', selection)
         self.assertIn('ICWriteSettings(@{selectionKey:assetID}', PREFS)
-        self.assertIn('@[@"recordingSelectedID", @"albumSelectedID"]', DMP)
+        self.assertIn('BOOL compactKey = [@[@"recordingSelectedID", @"albumSelectedID"] containsObject:selectionKey];', DMP)
+        self.assertIn('albumExpandedSelectedID', DMP)
+        self.assertIn('BOOL expandedAlbum = [self.selectionKey isEqualToString:@"albumExpandedSelectedID"]', DMP)
         write = section(DMP, '- (void)writeSelection:', '- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:')
         self.assertIn('ICWriteDecorations(@{key:uuid}', write)
         self.assertNotIn('ICWriteSettings(', DMP)
         self.assertNotIn('ICWriteDecorations(', PREFS)
         self.assertIn('config[@"albumSelectedID"]', decorations)
+        self.assertIn('config[@"albumExpandedSelectedID"]', decorations)
+        self.assertIn('expandedMaterial', decorations)
         self.assertNotIn('@"recordingSelectedID"', decorations)
         self.assertNotIn('ICSelectedAsset(', decorations)
         self.assertNotIn('ICSelectedExpandedAsset(', decorations)
         projection = section(expanded, 'static NSDictionary *ICBSettings(', 'static NSDictionary *ICBKinds(')
-        for unrelated in ('@"selectedID"', '@"recordingSelectedID"', '@"albumSelectedID"'):
+        for unrelated in ('@"selectedID"', '@"recordingSelectedID"', '@"albumSelectedID"', '@"albumExpandedSelectedID"'):
             self.assertNotIn(unrelated, projection)
         self.assertIn('@"com.jsxl.islandcanvas.expanded"', expanded)
         self.assertIn('@"com.jsxl.islandcanvas.decorations"', decorations)
@@ -105,7 +109,8 @@ class ImageOnlyContracts(unittest.TestCase):
         for token in ('IC_DM_PIXELS (32ull', 'IC_DM_RGBA (32ull', 'IC_DM_FRAMES 160u',
                       'IC_DM_SIDE 4096u', 'ICDMAccumulate(pixels, canvas, &totalPixels)'):
             self.assertIn(token, DM)
-        self.assertIn('30MB以内不保证均可解码', DMP)
+        self.assertIn('30 MiB', DMP)
+        self.assertIn('不支持视频', DMP)
 
 
 class ProductionSignatureGate(unittest.TestCase):

@@ -102,7 +102,7 @@ def check(scheme, deb):
         subprocess.run(['dpkg-deb', '-x', str(deb), str(root)], check=True)
         arch = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Architecture'], text=True).strip()
         version = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip()
-        require(version == '0.1.0~beta16', ('Wrong Debian version', version))
+        require(version == '0.1.0~beta17', ('Wrong Debian version', version))
         require(arch == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), arch)
         source_root = pathlib.Path(__file__).resolve().parents[1]
         control_root = root / '_control'
@@ -131,14 +131,20 @@ def check(scheme, deb):
         require('expandedEnabled' in keys and 'expandedMode' not in keys and all(k.startswith('expanded') for k in keys), 'Expanded keys not isolated')
         entry_filter = plistlib.loads((library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist').read_bytes())
         require(set(entry_filter['Filter']['Bundles']) == {'com.apple.springboard', 'com.apple.MediaRemoteUI'}, 'Incorrect process filter')
-        require(info['CFBundleShortVersionString'] == '0.1.0-beta.16', 'Wrong Preferences display version')
-        require(info['CFBundleVersion'] == '16', 'Wrong Preferences build')
+        require(info['CFBundleShortVersionString'] == '0.1.0-beta.17', 'Wrong Preferences display version')
+        require(info['CFBundleVersion'] == '17', 'Wrong Preferences build')
         for marker in (b'ICExpandedState', b'ICExpandedMediaView', b'MRUActivityNowPlayingView', b'bridge-request.plist'):
             for binary in macho_slices(dylib.read_bytes()):
                 require(marker in binary, ('Expanded integration missing in slice', marker))
         require(b'ICExpandedListController' in prefs.read_bytes(), 'Expanded preferences class missing')
-        # Independent decorations must survive staging in both package schemes.
-        for name in ('Decorations.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'Compact.plist'):
+        expanded_album = plistlib.loads((bundle / 'ExpandedAlbumStyle.plist').read_bytes())
+        expanded_album_keys = {item['key'] for item in expanded_album['items'] if 'key' in item}
+        require('albumExpandedScale' in expanded_album_keys and 'albumExpandedOpacity' in expanded_album_keys and
+                all(key.startswith('albumExpanded') for key in expanded_album_keys), 'Expanded album keys not isolated')
+        album = plistlib.loads((bundle / 'AlbumStyle.plist').read_bytes())
+        require(any(item.get('action') == 'openExpandedAlbumStyle' for item in album['items']),
+                'Expanded album settings navigation missing')
+        for name in ('Decorations.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist'):
             check_plist_resource(bundle / name, source_root / 'prefs/Resources' / name)
         for binary in macho_slices(dylib.read_bytes()):
             for marker in (b'ICRState', b'ICADState', b'ICDecorationImageView',

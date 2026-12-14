@@ -23,7 +23,7 @@ def plist(path):
 class BrandingContracts(unittest.TestCase):
     def test_upgrade_identity_and_dependencies_stay_stable(self):
         self.assertEqual(CONTROL['Package'], 'com.jsxl.islandcanvas')
-        self.assertEqual(CONTROL['Version'], '0.1.0~beta16')
+        self.assertEqual(CONTROL['Version'], '0.1.0~beta17')
         for dependency in ('firmware (>= 16.0)', 'firmware (<= 17.3.1)', 'mobilesubstrate', 'preferenceloader'):
             self.assertIn(dependency, CONTROL['Depends'])
 
@@ -76,34 +76,35 @@ class BrandingContracts(unittest.TestCase):
         self.assertEqual(info['CFBundleIconFile'], entry['icon'])
         self.assertEqual(info['CFBundleIdentifier'], 'com.jsxl.islandcanvas.preferences')
         self.assertEqual(info['CFBundleExecutable'], 'IslandCanvasPrefs')
-        self.assertEqual(info['CFBundleShortVersionString'], '0.1.0-beta.16')
+        self.assertEqual(info['CFBundleShortVersionString'], '0.1.0-beta.17')
         info = plist('prefs/Resources/Info.plist')
         self.assertEqual(info['MinimumOSVersion'], '16.0')
-        self.assertEqual(info['CFBundleShortVersionString'], '0.1.0-beta.16')
-        self.assertEqual(info['CFBundleVersion'], '16')
+        self.assertEqual(info['CFBundleShortVersionString'], '0.1.0-beta.17')
+        self.assertEqual(info['CFBundleVersion'], '17')
 
     def test_store_icon_is_same_tagged_source_not_other_asset(self):
         self.assertEqual(CONTROL['Icon'],
-                         'https://raw.githubusercontent.com/Jsxl-png/IslandCanvas/v0.1.0-beta.16/branding/icon.png')
+                         'https://raw.githubusercontent.com/Jsxl-png/IslandCanvas/v0.1.0-beta.17/branding/icon.png')
 
-    def test_beta16_display_labels_and_ci_branch(self):
+    def test_beta17_display_labels_and_ci_branch(self):
         root = plist('prefs/Resources/Root.plist')
         labels = {item.get('label') for item in root['items']}
         self.assertNotIn('查看运行状态', labels)
         self.assertNotIn('showRuntimeStatus', str(root))
-        self.assertTrue(any('0.1.0-beta.16' in item.get('footerText', '') for item in root['items']))
+        self.assertTrue(any('0.1.0-beta.17' in item.get('footerText', '') for item in root['items']))
         controller = (ROOT / 'prefs/ICRootListController.m').read_text()
-        self.assertIn('此页面来自 beta 16', controller)
-        self.assertIn(NAME + ' beta 16 运行状态', controller)
+        self.assertIn('此页面来自 beta 17', controller)
+        self.assertIn(NAME + ' beta 17 运行状态', controller)
         readme = (ROOT / 'README.md').read_text()
-        self.assertIn('0.1.0-beta.16', readme)
-        self.assertIn('branch%3Abeta16-album-artwork', readme)
+        self.assertIn('0.1.0-beta.17', readme)
+        self.assertIn('当前分支 `fix/media-continuity`', readme)
+        self.assertIn('docs/BETA17-CHANGES.md', readme)
         self.assertIn('docs/BETA11-LIVE-DIAGNOSTICS.md', readme)
         self.assertTrue((ROOT / 'docs/BETA11-LIVE-DIAGNOSTICS.md').is_file())
         checker = (ROOT / 'scripts/check-package.py').read_text()
-        self.assertIn("version == '0.1.0~beta16'", checker)
-        self.assertIn("info['CFBundleShortVersionString'] == '0.1.0-beta.16'", checker)
-        self.assertIn("info['CFBundleVersion'] == '16'", checker)
+        self.assertIn("version == '0.1.0~beta17'", checker)
+        self.assertIn("info['CFBundleShortVersionString'] == '0.1.0-beta.17'", checker)
+        self.assertIn("info['CFBundleVersion'] == '17'", checker)
 
     def test_publish_keeps_exact_build_assets_and_refuses_every_existing_tag(self):
         publish = (ROOT / '.github/workflows/publish.yml').read_text()
@@ -111,16 +112,21 @@ class BrandingContracts(unittest.TestCase):
         self.assertIn('  workflow_dispatch:', triggers)
         self.assertNotIn('  push:', triggers)
         self.assertNotIn('  pull_request', triggers)
-        self.assertIn('gh release create v0.1.0-beta.16', publish)
-        self.assertIn('IslandCanvas-0.1.0-beta.16-$scheme.deb', publish)
-        self.assertIn('IslandCanvas-0.1.0-beta.16-source.zip', publish)
+        self.assertIn('gh release create v0.1.0-beta.17', publish)
+        self.assertIn('IslandCanvas-0.1.0-beta.17-$scheme.deb', publish)
+        self.assertIn('IslandCanvas-0.1.0-beta.17-source.zip', publish)
+        archive = 'python3 scripts/source-archive.py "$RUNNER_TEMP/IslandCanvas-0.1.0-beta.17-source.zip"'
+        self.assertEqual(publish.count('python3 scripts/source-archive.py'), 1)
+        self.assertLess(publish.index('test -z "$(git status --porcelain)"'), publish.index(archive))
+        self.assertLess(publish.index(archive), publish.index('uses: actions/download-artifact@'))
+        self.assertIn('cp "$RUNNER_TEMP/IslandCanvas-0.1.0-beta.17-source.zip" release/', publish)
         self.assertIn('push|workflow_dispatch) ;;', publish)
         self.assertIn('*) printf', publish)
-        self.assertIn('git ls-remote --tags origin refs/tags/v0.1.0-beta.16', publish)
-        self.assertIn("'refs/tags/v0.1.0-beta.16^{}'", publish)
-        self.assertIn('test ! -s /tmp/beta16-existing-tag.txt', publish)
-        self.assertLess(publish.index('test ! -s /tmp/beta16-existing-tag.txt'),
-                        publish.index('gh release create v0.1.0-beta.16'))
+        self.assertIn('git ls-remote --tags origin refs/tags/v0.1.0-beta.17', publish)
+        self.assertIn("'refs/tags/v0.1.0-beta.17^{}'", publish)
+        self.assertIn('test ! -s /tmp/beta17-existing-tag.txt', publish)
+        self.assertLess(publish.index('test ! -s /tmp/beta17-existing-tag.txt'),
+                        publish.index('gh release create v0.1.0-beta.17'))
         self.assertNotIn('gh release upload', publish)
         self.assertNotIn('--clobber', publish)
         self.assertNotIn('git tag -f', publish)
@@ -130,19 +136,19 @@ class BrandingContracts(unittest.TestCase):
                       'test "$(jq -r .path /tmp/build.json)" = .github/workflows/build.yml',
                       'test "$(jq -r .head_repository.full_name /tmp/build.json)" = "$REPOSITORY"',
                       'test "$(jq -r .head_sha /tmp/build.json)" = "$GITHUB_SHA"',
-                      'test "$GITHUB_REF" = refs/heads/beta16-album-artwork',
-                      'test "$(jq -r .head_branch /tmp/build.json)" = beta16-album-artwork',
+                      'test "$GITHUB_REF" = refs/heads/fix/media-continuity',
+                      'test "$(jq -r .head_branch /tmp/build.json)" = fix/media-continuity',
                       'test "$(git rev-parse HEAD)" = "$BUILD_SHA"',
                       'test -z "$(git status --porcelain)"',
                       'run-id: ${{ inputs.run_id }}',
                       'ref: ${{ github.sha }}',
                       'python3 scripts/check-package.py "$scheme" "${packages[0]}"',
                       'BUILD-SOURCE.txt', 'SOURCE-MANIFEST.json',
-                      'sha256sum -- IslandCanvas-0.1.0-beta.16-rootless.deb IslandCanvas-0.1.0-beta.16-roothide.deb IslandCanvas-0.1.0-beta.16-source.zip BUILD-SOURCE.txt',
+                      'sha256sum -- IslandCanvas-0.1.0-beta.17-rootless.deb IslandCanvas-0.1.0-beta.17-roothide.deb IslandCanvas-0.1.0-beta.17-source.zip BUILD-SOURCE.txt',
                       '--target "$BUILD_SHA" --prerelease'):
             self.assertIn(token, publish)
 
-    def test_beta16_notes_are_an_unverified_candidate_with_bounded_evidence(self):
+    def test_beta17_notes_are_an_unverified_candidate_with_bounded_evidence(self):
         readme = (ROOT / 'README.md').read_text()
         doc = (ROOT / 'docs/BETA11-LIVE-DIAGNOSTICS.md').read_text()
         publish = (ROOT / '.github/workflows/publish.yml').read_text()
@@ -163,12 +169,15 @@ class BrandingContracts(unittest.TestCase):
         self.assertIn('sha256sum --check SHA256SUMS.txt', publish)
         self.assertTrue((ROOT / 'docs/BETA12-SUPPORT.md').is_file())
         self.assertIn('docs/BETA12-SUPPORT.md', publish)
+        self.assertIn('docs/BETA17-CHANGES.md', publish)
+        self.assertIn('Beta 17 continues', publish)
+        self.assertIn('beta 17 configure attempts', publish)
         for token in ('iOS 16.0–17.3.1', 'iPhone15,2', '30 MiB', '31457280 bytes',
                       'old videos are rejected', 'stored legacy mode is not rewritten'):
             self.assertIn(token, publish)
         self.assertNotIn('Full candidate scope and evidence: https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA11-LIVE-DIAGNOSTICS.md', publish)
 
-    def test_beta16_subtree_scope_is_diagnostic_not_a_visual_success_claim(self):
+    def test_beta17_subtree_scope_is_diagnostic_not_a_visual_success_claim(self):
         readme = (ROOT / 'README.md').read_text()
         doc = (ROOT / 'docs/BETA15-EMPTY-CONTAINERS.md').read_text()
         publish = (ROOT / '.github/workflows/publish.yml').read_text()
@@ -192,7 +201,7 @@ class BrandingContracts(unittest.TestCase):
         self.assertIn('ICHomeStatusCell', str(root))
         self.assertNotIn('已实测通过', str(root))
 
-    def test_beta16_empty_container_scope_never_skips_descendants_or_claims_visual_success(self):
+    def test_beta17_empty_container_scope_never_skips_descendants_or_claims_visual_success(self):
         readme = (ROOT / 'README.md').read_text()
         doc = (ROOT / 'docs/BETA15-EMPTY-CONTAINERS.md').read_text()
         device = (ROOT / 'docs/DEVICE-TESTS.md').read_text()
@@ -226,14 +235,14 @@ class BrandingContracts(unittest.TestCase):
         self.assertIn('空叶', doc)
         self.assertIn('非 plain 子类', doc)
         self.assertIn('no merged test-count claim', publish)
-        # Keep the historical diagnostic scope available, not rewritten as beta16.
+        # Keep the historical diagnostic scope available, not rewritten as beta17.
         historical = (ROOT / 'docs/BETA14-SUBTREE-DIAGNOSTICS.md').read_text()
         self.assertIn('0.1.0-beta.14', historical)
-        self.assertNotIn('0.1.0-beta.16', historical)
+        self.assertNotIn('0.1.0-beta.17', historical)
         self.assertIn('docs/BETA14-SUBTREE-DIAGNOSTICS.md', readme)
         self.assertIn('docs/BETA14-SUBTREE-DIAGNOSTICS.md', publish)
 
-    def test_beta16_material_library_scope_and_claim_boundaries(self):
+    def test_beta17_material_library_scope_and_claim_boundaries(self):
         readme = (ROOT / 'README.md').read_text()
         doc = (ROOT / 'docs/BETA15-MATERIAL-LIBRARY.md').read_text()
         publish = (ROOT / '.github/workflows/publish.yml').read_text()
@@ -248,22 +257,31 @@ class BrandingContracts(unittest.TestCase):
             self.assertIn(token, doc)
         self.assertIn('不代表设备上已证明零卡顿或零闪现', readme)
 
-    def test_beta16_assets_remain_exactly_five_and_postinst_has_fixed_hosts(self):
+    def test_beta17_assets_remain_exactly_five_and_postinst_has_fixed_hosts(self):
         build = (ROOT / '.github/workflows/build.yml').read_text()
         self.assertIn('runs-on: macos-15', build)
         self.assertIn("packages=()", build)
         self.assertIn('while IFS= read -r file; do packages+=("$file"); done < <(find packages -mindepth 1 -maxdepth 1 -type f -name \'*.deb\' -print)', build)
         self.assertIn('test "${#packages[@]}" -eq 1', build)
+        build_triggers = build.split('permissions:', 1)[0]
+        self.assertIn("branches: ['**']", build_triggers)
+        self.assertNotIn('tags:', build_triggers)
+        self.assertNotIn('  release:', build)
+        self.assertNotIn('softprops/action-gh-release', build)
+        self.assertNotIn('contents: write', build)
+        self.assertIn('workflow_dispatch:', build_triggers)
         publish = (ROOT / '.github/workflows/publish.yml').read_text()
-        expected = ('expected=(IslandCanvas-0.1.0-beta.16-rootless.deb '
-                    'IslandCanvas-0.1.0-beta.16-roothide.deb '
-                    'IslandCanvas-0.1.0-beta.16-source.zip BUILD-SOURCE.txt SHA256SUMS.txt)')
+        self.assertIn('当前分支门禁为 `fix/media-continuity`', (ROOT / 'README.md').read_text())
+        self.assertIn('test "$GITHUB_REF" = refs/heads/fix/media-continuity', publish)
+        expected = ('expected=(IslandCanvas-0.1.0-beta.17-rootless.deb '
+                    'IslandCanvas-0.1.0-beta.17-roothide.deb '
+                    'IslandCanvas-0.1.0-beta.17-source.zip BUILD-SOURCE.txt SHA256SUMS.txt)')
         self.assertIn(expected, publish)
         postinst = (ROOT / 'layout/DEBIAN/postinst').read_text()
         self.assertEqual([line for line in postinst.splitlines() if line.startswith('refresh_host ')],
                          ['refresh_host Preferences', 'refresh_host MediaRemoteUI', 'refresh_host SpringBoard'])
         self.assertEqual(postinst.count('"$killall_path" -TERM "$1"'), 1)
-        self.assertEqual(postinst.count('IslandCanvas beta 16:'), 3)
+        self.assertEqual(postinst.count('IslandCanvas beta 17:'), 3)
         self.assertNotIn('IslandCanvas beta 13:', postinst)
 
     def test_editable_original_vector_and_reproducer_exist(self):

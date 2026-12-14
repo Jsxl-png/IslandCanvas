@@ -14,13 +14,20 @@ class CompactPane(unittest.TestCase):
  def test_page_uses_old_keys_without_migration_or_auto_enable(self):
   p=page('Compact');self.assertEqual(p['title'],'缩小态独立设置')
   items=[x for x in p['items'] if 'key' in x]
-  self.assertEqual([x['key'] for x in items],['enabled','mode','speed','size','opacity','fitMode','showWhenPaused','rotateArtwork','rotationDuration','offsetX','offsetY'])
-  self.assertEqual([x['default'] for x in items],[False,1,1,28,1,0,False,False,8,0,0])
+  original=['enabled','mode','speed','size','opacity','fitMode','showWhenPaused','rotateArtwork','rotationDuration','offsetX','offsetY']
+  keys=[x['key'] for x in items]
+  self.assertEqual([k for k in keys if k in original],original)
+  self.assertEqual({k for k in keys if k not in original},{'albumSyncPlayback','albumHeartbeatEnabled','albumHeartbeatSpeed'})
+  original_items={x['key']:x for x in items if x['key'] in original}
+  self.assertEqual([original_items[k]['default'] for k in original],[False,1,1,28,1,0,False,False,8,0,0])
   self.assertEqual(items[0]['label'],'启用缩小态替换')
   self.assertIs(items[0]['default'],False)
-  self.assertFalse(any(x['key'].startswith(('expanded','album','recording')) for x in items))
+  self.assertFalse(any(x['key'].startswith(('expanded','recording')) for x in items))
   for x in items:
-   self.assertNotIn('defaults',x)
+   if x['key'] in original:
+    self.assertNotIn('defaults',x)
+   else:
+    self.assertEqual(x['defaults'],'com.jsxl.islandcanvas.decorations')
    self.assertNotIn('dependsOn',x)
    self.assertEqual(x['get'],'readPreferenceValue:')
    self.assertEqual(x['set'],'setPreferenceValue:specifier:')
@@ -41,7 +48,7 @@ class CompactPane(unittest.TestCase):
   self.assertEqual(items['mode']['validValues'],[1]);self.assertEqual(items['mode']['validTitles'],['仅原生'])
   self.assertEqual(items['fitMode']['validValues'],[0,1])
   self.assertFalse((R/'prefs/Resources/BackgroundStyle.plist').exists())
-  self.assertIn('不缩放系统黑色背景',str(p))
+  self.assertIn('不改黑底',str(p))
  def test_resource_and_class_required_in_both_packages(self):
   s=(R/'scripts/check-package.py').read_text()
   self.assertIn("'Compact.plist'",s)

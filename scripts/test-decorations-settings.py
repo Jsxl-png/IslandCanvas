@@ -21,18 +21,23 @@ HEADER = (ROOT / 'Shared/ICDecorations.h').read_text()
 SOURCE = (ROOT / 'Shared/ICDecorations.m').read_text()
 PREFS = (ROOT / 'prefs/ICDecorationsListController.m').read_text()
 PAGES = {name: plistlib.loads((ROOT / ('prefs/Resources/' + name + '.plist')).read_bytes())
-         for name in ('Decorations', 'RecordingStyle', 'AlbumStyle')}
+         for name in ('Decorations', 'RecordingStyle', 'AlbumStyle', 'ExpandedAlbumStyle')}
 BOOLS = dict(enabled=False, recordingEnabled=False, heartbeatEnabled=False,
-             albumEnabled=False, albumReplacementEnabled=False, albumExpandedEnabled=False, albumHideBackdrop=False, albumCircle=True,
-             albumRotation=True)
+             albumEnabled=False, albumReplacementEnabled=False, albumExpandedEnabled=False, albumHideBackdrop=False,
+             albumSyncPlayback=False, albumHeartbeatEnabled=False, albumCircle=True,
+             albumExpandedRotation=False, albumRotation=True, albumExpandedCircle=False, albumExpandedHideBackdrop=False)
 NUMBERS = dict(recordingPlaybackSpeed=(1,.25,4), recordingOpacity=(1,.25,1),
                albumPlaybackSpeed=(1,.25,4), albumOpacity=(1,0,1), rotationSpeed=(1, .25, 3), heartbeatSpeed=(1, .1, 3),
                shortcutScale=(1, .5, 5), shortcutOffset=(0, -5, 5),
                ccLeftScale=(1, .5, 5), ccRightScale=(1, .5, 5), ccOffset=(-1, -5, 5),
                albumSpeed=(.25, .1, 3), albumLeftScale=(1, .5, 1.5),
-               albumRightScale=(1, .5, 1.5), albumLeftOffset=(0, -5, 5))
-DIRECTIONS = dict(rotationDirection=1, albumRotationDirection=1)
-SELECTIONS = {'recordingSelectedID', 'albumSelectedID'}
+               albumRightScale=(1, .5, 1.5), albumLeftOffset=(0, -5, 5),
+               albumExpandedSpeed=(.25, .1, 3), albumExpandedPlaybackSpeed=(1, .25, 4),
+               albumExpandedOpacity=(1, 0, 1), albumExpandedScale=(1, .5, 1.5),
+               albumSyncPlaybackSpeed=(1, .25, 4), albumHeartbeatSpeed=(1, .1, 3),
+               albumExpandedOffsetX=(0, -5, 5), albumExpandedOffsetY=(0, -5, 5))
+DIRECTIONS = dict(rotationDirection=1, albumRotationDirection=1, albumExpandedRotationDirection=1)
+SELECTIONS = {'recordingSelectedID', 'albumSelectedID', 'albumExpandedSelectedID'}
 
 
 def fields(kind):
@@ -94,8 +99,9 @@ class DecorationsContracts(unittest.TestCase):
 
     def test_all_settings_exposed_and_ranges_match(self):
         items = {item['key']: item for page in PAGES.values() for item in page['items'] if 'key' in item}
-        self.assertEqual(set(items), set(BOOLS) | set(NUMBERS) | set(DIRECTIONS))
-        defaults = dict(BOOLS, **{key: val[0] for key, val in NUMBERS.items()}, **DIRECTIONS)
+        public_numbers = set(NUMBERS) - {'albumSyncPlaybackSpeed'}
+        self.assertEqual(set(items), set(BOOLS) | public_numbers | set(DIRECTIONS))
+        defaults = dict(BOOLS, **{key: val[0] for key, val in NUMBERS.items() if key in public_numbers}, **DIRECTIONS)
         for key, default in defaults.items():
             with self.subTest(key=key):
                 item = items[key]
@@ -103,9 +109,11 @@ class DecorationsContracts(unittest.TestCase):
                 self.assertEqual(item['get'], 'readPreferenceValue:')
                 self.assertEqual(item['set'], 'setPreferenceValue:specifier:')
                 self.assertEqual(item['defaults'], 'com.jsxl.islandcanvas.decorations')
+        self.assertNotIn('albumSyncPlaybackSpeed', items) # Derived bridge clock rate is internal, not a user control.
         for key, (_, low, high) in NUMBERS.items():
-            self.assertEqual((items[key]['min'], items[key]['max']), (low, high))
-            self.assertEqual(items[key]['cellClass'], 'ICDecorationSliderCell')
+            if key in public_numbers:
+                self.assertEqual((items[key]['min'], items[key]['max']), (low, high))
+                self.assertEqual(items[key]['cellClass'], 'ICDecorationSliderCell')
         for key in DIRECTIONS:
             self.assertEqual(items[key]['validValues'], [0, 1, -1])
             self.assertEqual(items[key]['validTitles'], ['关闭', '顺时针', '逆时针'])
@@ -144,13 +152,13 @@ class DecorationsContracts(unittest.TestCase):
             if name != 'Decorations':
                 self.assertTrue(any(i.get('action') == 'editNumericValue' for i in page['items']))
         copy = ''.join(i.get('footerText', '') for p in PAGES.values() for i in p['items'])
-        self.assertIn('不隐藏麦克风、摄像头等非录屏点', copy)
+        self.assertIn('不改录屏或麦克风/摄像头指示', copy)
         self.assertIn('麦克风', copy)
         self.assertIn('摄像头', copy)
         self.assertIn('不代表', copy)
         self.assertIn('30 MiB', copy)
         self.assertIn('31,457,280 字节', copy)
-        self.assertIn('不接受视频', copy)
+        self.assertIn('不支持视频', copy)
         self.assertNotIn('8 MiB', copy)
 
 

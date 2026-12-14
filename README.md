@@ -4,7 +4,7 @@
 
 使用独立编写的 Objective-C 运行时和设置面板，在带原生灵动岛的设备上对右侧小型媒体附件进行保守适配；素材大小上限 30 MiB（31,457,280 字节），可导入格式见下文的系统解码及转码边界。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
 
-**本地 beta.16 候选：`0.1.0-beta.16` / `beta16-album-artwork`。** 延续 beta15 的展开波形保守门槛，新增展开左侧专辑素材开关、专辑底层遮罩开关、录屏点／专辑独立 GIF 速度与透明度、四库按内容识别并有界转码图片，以及首页状态卡。全部未做真机验收，也未发布；完整范围和边界见 [beta16 本地候选说明](docs/BETA16-CHANGES.md)。
+**本地 beta.17 候选（当前分支 `fix/media-continuity`）：`0.1.0-beta.17` / Debian `0.1.0~beta17` / build `17`。** 基于 beta16 候选继续，加入缩小态专辑心跳设置共享、跨进程 GIF 同步时钟、录屏授权快速撤销与无快照恢复校验，以及严格源码归档门禁；beta16 的专辑素材、图片导入和首页改动仍继承。均为本地源码候选，未发布、未安装、未做真机验收；版本改动及验证边界见 [beta17 候选说明](docs/BETA17-CHANGES.md)，继承范围见 [beta16 候选说明](docs/BETA16-CHANGES.md)。
 
 用户新 JSON 将此前的 `expanded-waveform-subtree-unverified` 定位为 `layer-nonpositive`，记录 `flags=29`、`depth=1`；own-cache `ready / pin=1`、桥 `acknowledged`、enabled／asset／playback 和几何／能力提示通过，不等于显示成功。新截图确已展开，仍是原生波形；诊断弹窗可能来自旧采样，不能归因为用户未展开或未安装。此样本无法证明当前设备上的失败图层满足空容器条件。经确认允许开发保守修复：仅对可证无自身绘制、无变换/动画/副作用的 plain 空 CALayer 中间容器，继续完整遍历子层；不是将整个容器子树 skip。精确 predicate 由冻结生产源码及对应回归约束，本文不猜测新的 mask 位数或 schema 常量。
 
@@ -36,15 +36,15 @@
 - [Beta 4 样本分析、实现范围与测试边界](docs/BETA4-ANALYSIS.md)
 - [已发布的 beta 5](https://github.com/Jsxl-png/IslandCanvas/releases/tag/v0.1.0-beta.5)
 - [当前 beta 15 检查范围与历史构建记录](docs/BUILD-REPORT.md)
-- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta16-album-artwork)
+- [构建工作流](https://github.com/Jsxl-png/IslandCanvas/actions/workflows/build.yml)
 
 构建成功不等于全机型兼容，仍需按设备测试清单验收。
 
-## Beta 16 本地修复候选
+## Beta 17 本地修复候选
 
-本轮新改动详见 [完整修复与限制](docs/BETA16-CHANGES.md)。展开左侧专辑开关、左侧背景遮罩开关、录屏及专辑 GIF 播放速度与透明度均有独立参数；缩小素材库入口上移；首页改为配置状态卡。四库统一按图片真实内容识别，静态格式转 PNG，动态 PNG / WebP 在系统提供多帧时转 GIF，大图或超预算动画会缩小／抽帧并保留时间轴。不是所有系统、损坏文件或任意大小的全格式承诺。历史限制记录继续保留，不当作 beta16 当前格式表。状态卡是本地开关状态，不是实时宿主状态或真机验收。
+本候选继承 [beta16 专辑、导入与首页改动](docs/BETA16-CHANGES.md)，并新增缩小态专辑心跳开关／速度共享、跨进程 GIF 同步时钟、录屏关闭／撤销与周期验证恢复路径，以及拒绝脏工作树的源码归档门禁。详细行为、限制和未验证项见 [beta17 变更说明](docs/BETA17-CHANGES.md)。格式与导入边界仍以 beta16 文档及当前系统 ImageIO 能力为准；测试通过、静态检查或源码审阅均不等于设备上的私有宿主行为、无闪烁或视觉成功。当前未构建 DEB、未安装、未发布、未做真机验收。
 
-未安装、未发布、未设备验收，不宣称转场零闪现。本地验证结果见工程外的最终报告。
+beta15/beta16 文档和历史版本号保留为历史记录，不改写为 beta17 验收证据。
 
 ## 支持范围与显示模式
 
@@ -82,7 +82,7 @@ python3 scripts/check-package.py rootless packages/*iphoneos-arm64.deb
 
 GitHub Actions 为两种环境独立安装工具链、编译链接并打包，静态核对每份包的安装路径、PreferenceLoader 入口、资源、两种 CPU slice、iOS 16.0 最低目标及 LC_CODE_SIGNATURE。签名存在性检查不等于在设备上完成签名加载验证。
 
-源码归档含逐文件大小和 SHA-256 清单：
+源码归档绑定 Git 已跟踪文件并含逐文件大小和 SHA-256 清单；须先将候选提交，并保持暂存区、工作树干净且没有未跟踪源文件，否则脚本拒绝归档：
 
 ```sh
 python3 scripts/source-archive.py ../IslandCanvas-source.zip
@@ -90,19 +90,19 @@ python3 scripts/source-archive.py ../IslandCanvas-source.zip
 
 ## 候选发布门槛（不预填执行结果）
 
-仅手动触发 `.github/workflows/publish.yml`：必须引用同仓库 `.github/workflows/build.yml` 在**同一精确 SHA** 上已 `completed / success` 的 push 或手动构建，检出后树干净，两种包均经静态检查。候选 tag 为 `v0.1.0-beta.16`；任何同名 tag 已存在即拒绝，不覆盖、补传或强推。release 精确五资产：
+仅手动触发 `.github/workflows/publish.yml`（当前分支门禁为 `fix/media-continuity`）：必须引用同仓库 `.github/workflows/build.yml` 在**同一精确 SHA** 上已 `completed / success` 的 push 或手动构建，检出后树干净，两种包均经静态检查。候选 tag 为 `v0.1.0-beta.17`；任何同名 tag 已存在即拒绝，不覆盖、补传或强推。`build.yml` 不监听 tag push，也不自动创建 Release；发布只由上述手动门禁完成。release 精确五资产：
 
-1. `IslandCanvas-0.1.0-beta.16-rootless.deb`
-2. `IslandCanvas-0.1.0-beta.16-roothide.deb`
-3. `IslandCanvas-0.1.0-beta.16-source.zip`
+1. `IslandCanvas-0.1.0-beta.17-rootless.deb`
+2. `IslandCanvas-0.1.0-beta.17-roothide.deb`
+3. `IslandCanvas-0.1.0-beta.17-source.zip`
 4. `BUILD-SOURCE.txt`
 5. `SHA256SUMS.txt`
 
-源码 ZIP 的 `SOURCE-MANIFEST.json` 记录逐文件哈希；provenance 绑定构建 SHA／run，SHA256SUMS 覆盖两包、源码与 provenance。发布说明指向同一 SHA 的 [beta15 范围文档](docs/BETA15-EMPTY-CONTAINERS.md)。这些是工作流门槛，不是已运行构建或已发布的声明。候选只在独立分支冻结；不改 main，不覆盖既有 tag，不删测试或放宽版本／安全契约。最终测试、对象编译、双方案包、提交、同 SHA CI／发布与下载复验结果统一记录外部最终交付报告，不在本文预填总数或成功。设备视觉与六播放器认证不能由静态门槛代替。
+源码 ZIP 的 `SOURCE-MANIFEST.json` 记录逐文件哈希；provenance 绑定构建 SHA／run，SHA256SUMS 覆盖两包、源码与 provenance。发布说明指向同一 SHA 的 [beta17 范围文档](docs/BETA17-CHANGES.md) 和 [beta15 历史记录](docs/BETA15-EMPTY-CONTAINERS.md)。这些是工作流门槛，不是已运行构建或已发布的声明。候选只在独立分支冻结；不改 main，不覆盖既有 tag，不删测试或放宽版本／安全契约。最终测试、对象编译、双方案包、提交、同 SHA CI／发布与下载复验结果统一记录外部最终交付报告，不在本文预填总数或成功。设备视觉与六播放器认证不能由静态门槛代替。
 
 ## 安装与验证
 
-安装匹配环境的 `.deb`；`configure` 会对上述三固定宿主各尝试一次 TERM。若日志提示无法刷新，使用越狱工具／包管理器提供的正常重载，再检查两个宿主各自的实时版本／时间；不要把 Settings 版本、旧文件或通知提示当作加载成功证明。然后打开 **设置 → 鹏的灵动岛跳舞 → 素材库**。先导入并选用小型 PNG，再开启总开关。首次测试使用仅原生显示；匹配失败应保留系统界面，不承诺兼容浮窗回退。展开效果需进入 **展开态独立设置 → 素材库** 单独选用并开启展开开关；播放音乐后长按系统音乐岛检查，不会因为启用小岛而自动启用展开。完整排查和安全模式卸载步骤见 [设备测试清单](docs/DEVICE-TESTS.md)。
+安装匹配环境的 `.deb`；`configure` 会对上述三固定宿主各尝试一次 TERM。若日志提示无法刷新，使用越狱工具／包管理器提供的正常重载，再检查两个宿主各自的实时版本／时间；不要把 Settings 版本、旧文件或通知提示当作加载成功证明。然后打开 **设置 → 鹏的灵动岛跳舞 → 缩小态独立设置 → 打开素材库**。先导入并选用小型 PNG，再打开「启用缩小态替换」。首次测试使用仅原生显示；匹配失败应保留系统界面，不承诺兼容浮窗回退。展开效果需进入 **展开态独立设置 → 素材库** 单独选用并开启展开开关；播放音乐后长按系统音乐岛检查，不会因为启用小岛而自动启用展开。完整排查和安全模式卸载步骤见 [设备测试清单](docs/DEVICE-TESTS.md)。
 
 [界面预览](preview.html) 是设计示意，**不是真机截图**。
 
