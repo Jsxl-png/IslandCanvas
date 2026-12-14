@@ -250,6 +250,7 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
 @property(nonatomic, copy) NSString *selectedID;
 @property(nonatomic, copy) NSArray<NSDictionary *> *materials;
 @property(nonatomic, copy) NSDictionary *snapshot;
+@property(nonatomic, strong) NSNumber *syncedPreviewSpeed;
 @property(nonatomic, strong) ICDecorationImageView *preview;
 @property(nonatomic, strong) UILabel *previewLabel;
 @property(nonatomic, strong) ICDMMaterialTicket *ticket; // metadata refresh only
@@ -417,17 +418,21 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
     NSString *speedKey = album ? [albumPrefix stringByAppendingString:@"Speed"] : @"rotationSpeed";
     NSString *rotationKey = album ? [albumPrefix stringByAppendingString:@"Rotation"] : nil;
     NSString *directionKey = album ? [albumPrefix stringByAppendingString:@"RotationDirection"] : @"rotationDirection";
-    NSString *playbackKey = album ? [albumPrefix stringByAppendingString:@"PlaybackSpeed"] : @"recordingPlaybackSpeed";
+    NSString *playbackKey = expandedAlbum ? @"albumExpandedPlaybackSpeed" :
+        (compactAlbum ? @"albumPlaybackSpeed" : @"recordingPlaybackSpeed");
+    NSString *heartbeatKey = expandedAlbum ? @"albumExpandedHeartbeatEnabled" :
+        (compactAlbum ? @"albumHeartbeatEnabled" : @"heartbeatEnabled");
+    NSString *heartbeatSpeedKey = expandedAlbum ? @"albumExpandedHeartbeatSpeed" :
+        (compactAlbum ? @"albumHeartbeatSpeed" : @"heartbeatSpeed");
     NSString *opacityKey = album ? [albumPrefix stringByAppendingString:@"Opacity"] : @"recordingOpacity";
     NSString *circleKey = album ? [albumPrefix stringByAppendingString:@"Circle"] : nil;
     self.preview.rotationsPerSecond = [self.snapshot[speedKey] doubleValue];
     self.preview.direction = album && ![self.snapshot[rotationKey] boolValue] ? 0 : [self.snapshot[directionKey] integerValue];
-    self.preview.playbackSpeed = [self.snapshot[playbackKey] doubleValue];
+    self.preview.playbackSpeed = [(self.syncedPreviewSpeed ?: self.snapshot[playbackKey]) doubleValue];
     self.preview.alpha = [self.snapshot[opacityKey] doubleValue];
-    self.preview.heartbeatSpeed = [self.snapshot[compactAlbum ? @"albumHeartbeatSpeed" : @"heartbeatSpeed"] doubleValue];
+    self.preview.heartbeatSpeed = [self.snapshot[heartbeatSpeedKey] doubleValue];
     self.preview.heartbeatUsesVisibilityFloor = !album;
-    self.preview.heartbeat = compactAlbum ? [self.snapshot[@"albumHeartbeatEnabled"] boolValue] :
-        (!album && [self.snapshot[@"heartbeatEnabled"] boolValue]);
+    self.preview.heartbeat = [self.snapshot[heartbeatKey] boolValue];
     BOOL round = circleKey && [self.snapshot[circleKey] boolValue];
     self.preview.layer.cornerRadius = round ? 48 : 0;
     self.preview.clipsToBounds = round;
@@ -489,6 +494,17 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
     dispatch_async(ICDMMaterialQueue(), ^{
         if (ticket.cancelled) return;
         NSDictionary *snapshot = ICReadDecorations();
+        // Resolve the matching right-side GIF rate off-main, without changing the saved local speed.
+        NSNumber *syncedSpeed = nil;
+        if ([key isEqualToString:@"albumExpandedSelectedID"] && [snapshot[@"albumExpandedSyncPlayback"] boolValue]) {
+            NSDictionary *settings = ICReadSettings();
+            // As in the expanded player, keep the album's own rate without an active right asset.
+            if ([settings[@"expandedEnabled"] boolValue] &&
+                [ICSelectedExpandedAsset()[@"id"] isEqualToString:settings[@"expandedSelectedID"]])
+                syncedSpeed = settings[@"expandedSpeed"];
+        } else if ([key isEqualToString:@"albumSelectedID"] && [snapshot[@"albumSyncPlayback"] boolValue]) {
+            syncedSpeed = ICReadSettings()[@"speed"] ?: @1.0;
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) owner = weakSelf;
             if (!owner || ticket.cancelled || generation != owner.settingsGeneration || !owner.visible) return;
@@ -501,6 +517,7 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
             }
             NSString *uuid = snapshot[key] ?: @"";
             owner.snapshot = snapshot; owner.selectedID = uuid;
+            owner.syncedPreviewSpeed = syncedSpeed;
             [owner applyPreviewSettings]; [owner updateVisibleSelection];
             // Animation sliders and directory notifications retain the same animated frames.
             if (owner.previewID && [owner.previewID caseInsensitiveCompare:uuid] == NSOrderedSame) return;
@@ -617,13 +634,26 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
         }
     }];
 }
+- (void)bindThumbnailToCell:(ICDMMaterialCell *)cell asset:(NSDictionary *)asset {
+    // UIKit may prepare a cell before it is visible. Rebind the cache at display
+    // time even if the decode completed while that prepared cell was offscreen.
+    NSString *uuid = asset[@"id"];
+    if (![cell isKindOfClass:ICDMMaterialCell.class] || ![uuid isKindOfClass:NSString.class] ||
+        ![cell.representedID isEqualToString:uuid]) return;
+    UIImage *image = [self.thumbnails objectForKey:uuid];
+    if (image) { cell.cover.image = image; [cell setNeedsLayout]; }
+    else [self requestThumbnail:asset];
+}
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
+    if (tableView != self.tableView || path.section != 1 || (NSUInteger)path.row >= self.materials.count) return;
+    [self bindThumbnailToCell:(ICDMMaterialCell *)cell asset:self.materials[(NSUInteger)path.row]];
+}
 - (void)requestVisibleThumbnails {
     if (!self.visible || self.busy || self.refreshing) return;
     for (NSIndexPath *path in self.tableView.indexPathsForVisibleRows) {
-        if (path.section == 1 && (NSUInteger)path.row < self.materials.count) {
-            NSDictionary *asset = self.materials[(NSUInteger)path.row];
-            if (![self.thumbnails objectForKey:asset[@"id"]]) [self requestThumbnail:asset];
-        }
+        if (path.section != 1 || (NSUInteger)path.row >= self.materials.count) continue;
+        ICDMMaterialCell *cell = (ICDMMaterialCell *)[self.tableView cellForRowAtIndexPath:path];
+        [self bindThumbnailToCell:cell asset:self.materials[(NSUInteger)path.row]];
     }
 }
 - (void)updateVisibleSelection {

@@ -5,9 +5,9 @@ THEOS_PACKAGE_SCHEME ?= rootless
 include $(THEOS)/makefiles/common.mk
 
 BUNDLE_NAME = IslandCanvasPrefs
-IslandCanvasPrefs_FILES = ICRootListController.m ICExpandedListController.m ICLibraryController.m ICDecorationsListController.m ICDecorationMaterialController.m ../Shared/ICShared.m ../Shared/ICDecorations.m ../Shared/ICDecorationMedia.m
+IslandCanvasPrefs_FILES = ICRootListController.m ICExpandedListController.m ICLibraryController.m ICDecorationsListController.m ICDecorationMaterialController.m ICVideoBackgroundController.m ../Shared/ICShared.m ../Shared/ICDecorations.m ../Shared/ICDecorationMedia.m ../Shared/ICVideoBackground.m
 IslandCanvasPrefs_INSTALL_PATH = /Library/PreferenceBundles
-IslandCanvasPrefs_FRAMEWORKS = UIKit Foundation PhotosUI UniformTypeIdentifiers AVFoundation CoreMedia CoreGraphics ImageIO QuartzCore
+IslandCanvasPrefs_FRAMEWORKS = UIKit Foundation PhotosUI UniformTypeIdentifiers AVFoundation AVKit CoreMedia CoreGraphics ImageIO QuartzCore
 IslandCanvasPrefs_PRIVATE_FRAMEWORKS = Preferences
 IslandCanvasPrefs_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-nullability-completeness -I$(THEOS)/vendor/include
 IslandCanvasPrefs_LDFLAGS = -F$(THEOS_SDK_PATH)/System/Library/PrivateFrameworks

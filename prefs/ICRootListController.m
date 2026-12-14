@@ -91,6 +91,115 @@
 }
 @end
 
+// Draw the six home tiles at Settings' native point size and current display scale.
+static UIColor *ICHomeRGB(unsigned rgb) {
+    return [UIColor colorWithRed:((rgb >> 16) & 255) / 255.0 green:((rgb >> 8) & 255) / 255.0
+                           blue:(rgb & 255) / 255.0 alpha:1];
+}
+static void ICHomeRoundRect(CGRect rect, CGFloat radius, unsigned rgb) {
+    [ICHomeRGB(rgb) setFill];
+    [[UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:radius] fill];
+}
+static void ICHomeDisc(CGContextRef c, CGFloat x, CGFloat y, CGFloat radius, unsigned rgb) {
+    CGContextSetFillColorWithColor(c, ICHomeRGB(rgb).CGColor);
+    CGContextFillEllipseInRect(c, CGRectMake(x - radius, y - radius, 2 * radius, 2 * radius));
+}
+static UIImage *ICHomeTile(unsigned top, unsigned bottom, void (^drawGlyph)(CGContextRef)) {
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(29, 29)];
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGContextRef c = context.CGContext;
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 29, 29) cornerRadius:6.5] addClip];
+        NSArray *colors = @[(__bridge id)ICHomeRGB(top).CGColor, (__bridge id)ICHomeRGB(bottom).CGColor];
+        CGGradientRef gradient = CGGradientCreateWithColors(NULL, (__bridge CFArrayRef)colors, NULL);
+        CGContextDrawLinearGradient(c, gradient, CGPointMake(6, 0), CGPointMake(23, 29),
+            kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
+        CGGradientRelease(gradient);
+        drawGlyph(c);
+    }];
+    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+static UIImage *ICHomeIcon(NSString *name) {
+    if (![name isKindOfClass:NSString.class]) return nil;
+    if ([name isEqualToString:@"Compact"]) {
+        // Midnight island with a miniature cover and a five-bar waveform.
+        return ICHomeTile(0x54E9FF, 0x2163F6, ^(CGContextRef c) {
+            ICHomeRoundRect(CGRectMake(2.5, 9, 24, 11), 5.5, 0x081D42);
+            ICHomeDisc(c, 8.5, 14.5, 3.25, 0x77FDE4);
+            ICHomeDisc(c, 8.5, 14.5, 1.25, 0x1677BA);
+            const CGFloat heights[] = {3, 6, 4, 7, 3};
+            for (int i = 0; i < 5; i++) {
+                CGFloat h = heights[i];
+                ICHomeRoundRect(CGRectMake(14 + 2 * i, 14.5 - h / 2, 1.25, h), .625, 0xEBFEFF);
+            }
+        });
+    }
+    if ([name isEqualToString:@"Expanded"]) {
+        // Full player card with a play glyph, track lines and a scrubber.
+        return ICHomeTile(0xB78BFF, 0x5834DB, ^(CGContextRef c) {
+            ICHomeRoundRect(CGRectMake(4, 6, 21, 17), 4, 0xFFFFFF);
+            CGPoint play[] = {{7.5, 9}, {7.5, 16}, {13, 12.5}};
+            CGContextSetFillColorWithColor(c, ICHomeRGB(0x673BE0).CGColor);
+            CGContextAddLines(c, play, 3);
+            CGContextFillPath(c);
+            ICHomeRoundRect(CGRectMake(15, 10, 7, 2), 1, 0x8554DB);
+            ICHomeRoundRect(CGRectMake(15, 13.5, 5, 1.5), .75, 0xC1A3FE);
+            ICHomeRoundRect(CGRectMake(7, 18.5, 15, 1.5), .75, 0xDFD5FF);
+            ICHomeRoundRect(CGRectMake(7, 18.5, 9, 1.5), .75, 0x7744EC);
+            ICHomeDisc(c, 16, 19.25, 1.5, 0x7744EC);
+        });
+    }
+    if ([name isEqualToString:@"ExpandedAlbumStyle"]) {
+        // A sunset sleeve with a vinyl record peeking out of the right edge.
+        return ICHomeTile(0xFFCA58, 0xFF603B, ^(CGContextRef c) {
+            ICHomeDisc(c, 17.5, 14.5, 9, 0x332047);
+            ICHomeDisc(c, 17.5, 14.5, 6.5, 0x62508A);
+            ICHomeDisc(c, 17.5, 14.5, 5.5, 0x332047);
+            ICHomeDisc(c, 17.5, 14.5, 3, 0xFFBD50);
+            ICHomeRoundRect(CGRectMake(3, 6, 15, 17), 2.5, 0xFFF5D9);
+            ICHomeDisc(c, 13, 11, 2.5, 0xFF8D35);
+            CGPoint peaks[] = {{5, 18}, {9, 12}, {13, 17}, {16, 14}, {16, 21}, {5, 21}};
+            CGContextSetFillColorWithColor(c, ICHomeRGB(0xE7555A).CGColor);
+            CGContextAddLines(c, peaks, 6);
+            CGContextFillPath(c);
+        });
+    }
+    if ([name isEqualToString:@"RecordingStyle"]) {
+        return ICHomeTile(0xFF7165, 0xE00050, ^(CGContextRef c) {
+            CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
+            CGContextSetLineWidth(c, 2);
+            CGContextStrokeEllipseInRect(c, CGRectMake(5, 5, 19, 19));
+            ICHomeDisc(c, 14.5, 14.5, 5.75, 0xFFFFFF);
+        });
+    }
+    if ([name isEqualToString:@"VideoBackground"]) {
+        return ICHomeTile(0x8F86FF, 0x134FC3, ^(CGContextRef c) {
+            ICHomeRoundRect(CGRectMake(3, 7, 23, 15), 6.5, 0x0A2349);
+            ICHomeRoundRect(CGRectMake(5, 9, 19, 11), 5, 0x47D4E1);
+            CGPoint play[] = {{12, 10.5}, {12, 18.5}, {18, 14.5}};
+            CGContextSetFillColorWithColor(c, UIColor.whiteColor.CGColor);
+            CGContextAddLines(c, play, 3); CGContextFillPath(c);
+        });
+    }
+    if ([name isEqualToString:@"AlbumStyle"]) {
+        // Iridescent grooves and two opposing highlights around a yellow label.
+        return ICHomeTile(0x4AE6B7, 0x009DAD, ^(CGContextRef c) {
+            ICHomeDisc(c, 14.5, 14.5, 10.5, 0x123654);
+            ICHomeDisc(c, 14.5, 14.5, 8, 0x29617A);
+            ICHomeDisc(c, 14.5, 14.5, 7, 0x123654);
+            CGContextSetLineCap(c, kCGLineCapRound);
+            CGContextSetLineWidth(c, 1.5);
+            CGContextSetStrokeColorWithColor(c, ICHomeRGB(0x8CFFEC).CGColor);
+            for (int i = 0; i < 2; i++) {
+                CGContextAddArc(c, 14.5, 14.5, 8, .35 + i * M_PI, 1.2 + i * M_PI, 0);
+                CGContextStrokePath(c);
+            }
+            ICHomeDisc(c, 14.5, 14.5, 4.5, 0xFFDA64);
+            ICHomeDisc(c, 14.5, 14.5, 1.5, 0x123654);
+        });
+    }
+    return nil;
+}
+
 @implementation ICRootListController
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -106,8 +215,8 @@
     if (!_specifiers) {
         _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
         for (PSSpecifier *s in _specifiers) {
-            NSString *symbol = [s propertyForKey:@"ICSymbol"];
-            if (symbol.length) [s setProperty:[UIImage systemImageNamed:symbol] forKey:@"iconImage"];
+            UIImage *icon = ICHomeIcon([s propertyForKey:@"ICHomeIcon"]);
+            if (icon) [s setProperty:icon forKey:@"iconImage"];
         }
     }
     CGFloat sliderHeight = MAX(100, [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody] scaledValueForValue:100]);
@@ -216,7 +325,7 @@
         @"music-identity-unverified":@"宿主缺少足够的音乐身份或结构证据",
         @"no-native-match":@"原生几何匹配未通过", @"exception":@"运行时遇到异常，已保留系统界面"
     };
-    NSString *message = @"没有运行状态文件。此页面来自 beta 17，但设置版本不能确认 SpringBoard 或 MediaRemoteUI 已加载 beta 17。请使用越狱工具/包管理器的正常重载方式，再分别检查紧凑快照和展开态请求端/读取端实时心跳。";
+    NSString *message = @"没有运行状态文件。此页面来自 beta 18，但设置版本不能确认 SpringBoard 或 MediaRemoteUI 已加载 beta 18。请使用越狱工具/包管理器的正常重载方式，再分别检查紧凑快照和展开态请求端/读取端实时心跳。";
     if (status) {
         id stamp = status[@"timestamp"];
         NSDate *date = [stamp isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[stamp doubleValue]] : nil;
@@ -260,7 +369,7 @@
         if (details.length > 2200) break;
     }
     if (details.length) message = [message stringByAppendingString:details];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"鹏的灵动岛跳舞 beta 17 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"鹏的灵动岛跳舞 beta 18 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
     if (status) [alert addAction:[UIAlertAction actionWithTitle:@"复制完整诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         NSData *json = [NSJSONSerialization dataWithJSONObject:status options:NSJSONWritingPrettyPrinted error:NULL];
         NSString *text = json.length <= 32768 ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;

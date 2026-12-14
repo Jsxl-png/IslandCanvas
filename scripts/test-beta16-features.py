@@ -24,7 +24,9 @@ class Features(unittest.TestCase):
  def test_new_independent_defaults_and_ranges(self):
   a={v['key']:v for v in page('AlbumStyle')['items'] if 'key'in v}
   r={v['key']:v for v in page('RecordingStyle')['items'] if 'key'in v}
-  for key in ['albumExpandedEnabled','albumHideBackdrop']:self.assertIs(a[key]['default'],False)
+  self.assertIs(a['albumHideBackdrop']['default'],False)
+  self.assertNotIn('albumExpandedEnabled',a)
+  self.assertIs(next(x for x in page('ExpandedAlbumStyle')['items'] if x.get('key')=='albumExpandedEnabled')['default'],False)
   for d,prefix in [(a,'album'),(r,'recording')]:
    self.assertEqual((d[prefix+'PlaybackSpeed']['min'],d[prefix+'PlaybackSpeed']['max']),(.25,4))
    self.assertEqual(d[prefix+'Opacity']['default'],1)

@@ -23,8 +23,10 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>独立设置</string>
 			<key>footerText</key>
-			<string>选择小岛素材，调整大小和位置。</string>
+			<string>缩小态与展开态可分别选择素材、调整外观和播放速度。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -33,14 +35,8 @@
 			<string>缩小态独立设置</string>
 			<key>detail</key>
 			<string>ICCompactListController</string>
-			<key>ICSymbol</key>
-			<string>capsule.fill</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>单独设置展开后的右侧动画。</string>
+			<key>ICHomeIcon</key>
+			<string>Compact</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -49,30 +45,54 @@
 			<string>展开态独立设置</string>
 			<key>detail</key>
 			<string>ICExpandedListController</string>
-			<key>ICSymbol</key>
-			<string>viewfinder</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>自定义录屏点和专辑封面的样式。</string>
+			<key>ICHomeIcon</key>
+			<string>Expanded</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>label</key>
-			<string>录屏与专辑独立设置</string>
+			<string>展开态专辑独立设置</string>
 			<key>detail</key>
-			<string>ICDecorationsListController</string>
-			<key>ICSymbol</key>
-			<string>record.circle</string>
+			<string>ICExpandedAlbumStyleListController</string>
+			<key>ICHomeIcon</key>
+			<string>ExpandedAlbumStyle</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
+			<string>录屏点样式独立设置</string>
+			<key>detail</key>
+			<string>ICRecordingStyleListController</string>
+			<key>ICHomeIcon</key>
+			<string>RecordingStyle</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
+			<string>专辑样式独立设置</string>
+			<key>detail</key>
+			<string>ICAlbumStyleListController</string>
+			<key>ICHomeIcon</key>
+			<string>AlbumStyle</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
+			<string>灵动岛视频背景独立设置</string>
+			<key>detail</key>
+			<string>ICVideoBackgroundListController</string>
+			<key>ICHomeIcon</key>
+			<string>VideoBackground</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>0.1.0-beta.17  ·  Pgg  ·  MIT</string>
+			<string>0.1.0-beta.18  ·  Pgg  ·  MIT</string>
 		</dict>
 	</array>
 </dict>

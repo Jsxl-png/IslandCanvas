@@ -3,18 +3,20 @@
 @class PSSpecifier;
 
 NS_ASSUME_NONNULL_BEGIN
-// Independent preferences controller. Only these three page names are accepted:
-// Decorations, RecordingStyle, AlbumStyle. No root controller/runtime dependency.
+// Shared implementation for the three direct decoration pages.
 @interface ICDecorationsListController : PSListController
-@property(nonatomic, copy) NSString *pageName;
+@property(nonatomic, readonly) NSString *pageName;
 - (id)readPreferenceValue:(PSSpecifier *)specifier;
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier;
 - (void)openRecordingLibrary;
 - (void)openAlbumLibrary;
+- (void)openExpandedAlbumLibrary;
 - (void)editNumericValue;
 @end
 @interface ICRecordingStyleListController : ICDecorationsListController
 @end
 @interface ICAlbumStyleListController : ICDecorationsListController
+@end
+@interface ICExpandedAlbumStyleListController : ICDecorationsListController
 @end
 NS_ASSUME_NONNULL_END

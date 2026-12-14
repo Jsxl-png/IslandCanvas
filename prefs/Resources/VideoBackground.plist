@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>title</key><string>灵动岛视频背景独立设置</string>
+<key>items</key><array>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>视频背景（独立模块）</string><key>footerText</key><string>默认关闭。仅此开关控制视频背景，不继承专辑、黑胶或原生替换的启用状态；导入、选材、调参均不会自动开启。视频始终静音，锁屏默认暂停并隐藏。</string></dict>
+<dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用视频背景</string><key>key</key><string>enabled</string><key>default</key><false/><key>defaults</key><string>com.jsxl.islandcanvas.videobackground</string><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+<dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>用于缩小态</string><key>key</key><string>compactEnabled</string><key>default</key><true/><key>defaults</key><string>com.jsxl.islandcanvas.videobackground</string><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+<dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>用于展开态</string><key>key</key><string>expandedEnabled</string><key>default</key><true/><key>defaults</key><string>com.jsxl.islandcanvas.videobackground</string><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+<dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>锁屏时暂停并隐藏</string><key>key</key><string>hideWhenLocked</string><key>default</key><true/><key>defaults</key><string>com.jsxl.islandcanvas.videobackground</string><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>独立素材库</string><key>footerText</key><string>使用系统文件选择器复制导入。视频 MP4/MOV、图片经 ImageIO 转成 PNG；单文件≤60 MiB，视频时长≤600秒，分辨率≤3840×2160像素面积。选择及删除仅作用于视频背景。</string></dict>
+<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>打开视频背景素材库</string><key>action</key><string>openLibrary</string></dict>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>显示参数</string><key>footerText</key><string>透明度范围 0–1；播放速度范围 0.25–4 倍。填充会裁剪边缘；适应会保留完整画面。</string></dict>
+<dict><key>cell</key><string>PSLinkListCell</string><key>label</key><string>画面适配</string><key>detail</key><string>PSListItemsController</string><key>key</key><string>fitMode</string><key>default</key><integer>0</integer><key>defaults</key><string>com.jsxl.islandcanvas.videobackground</string><key>validValues</key><array><integer>0</integer><integer>1</integer></array><key>validTitles</key><array><string>填充（aspectFill）</string><string>适应（aspectFit）</string></array><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>设置透明度（0–1）</string><key>action</key><string>editOpacity</string></dict>
+<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>设置播放速度（0.25–4）</string><key>action</key><string>editSpeed</string></dict>
+</array></dict></plist>

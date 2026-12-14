@@ -488,12 +488,12 @@ static void ICDBPublish(BOOL forced) {
     NSDictionary *config = ICNormalizeDecorations(effectiveConfig);
     if (!config) return;
     BOOL active = [config[@"enabled"] boolValue] &&
-        ([config[@"albumEnabled"] boolValue] || [config[@"albumReplacementEnabled"] boolValue] ||
+        ([config[@"albumModuleEnabled"] boolValue] ||
          [config[@"albumExpandedEnabled"] boolValue]);
     if (!active && !forced) return;
-    BOOL replaceCompact = active && [config[@"albumReplacementEnabled"] boolValue] &&
+    BOOL replaceCompact = active && [config[@"albumModuleEnabled"] boolValue] && [config[@"albumReplacementEnabled"] boolValue] &&
         [config[@"albumSelectedID"] length];
-    BOOL replaceExpanded = active && [config[@"albumExpandedEnabled"] boolValue] &&
+    BOOL replaceExpanded = active && [config[@"albumExpandedReplacementEnabled"] boolValue] && [config[@"albumExpandedEnabled"] boolValue] &&
         [config[@"albumExpandedSelectedID"] length];
     // Acquire both independent selections before target locks; each is bounded
     // by the shared 30 MiB reader and the envelope has a 60 MiB total cap.

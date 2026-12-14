@@ -104,7 +104,15 @@ class BridgeContracts(unittest.TestCase):
                        re.findall(r'X\((\w+),\s*(-?\d+)\)', defaults)})
         for key in ('recordingSelectedID', 'albumSelectedID', 'albumExpandedSelectedID'):
             config[key] = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'
-        self.assertEqual(len(config), 43)
+        self.assertEqual(len(config), 50)
+        self.assertEqual({key for key in config if key.startswith('albumExpanded')}, {
+            'albumExpandedEnabled', 'albumExpandedReplacementEnabled', 'albumExpandedSyncPlayback',
+            'albumExpandedHeartbeatEnabled', 'albumExpandedRotation', 'albumExpandedCircle',
+            'albumExpandedHideBackdrop', 'albumExpandedSpeed', 'albumExpandedPlaybackSpeed',
+            'albumExpandedOpacity', 'albumExpandedScale', 'albumExpandedRightScale',
+            'albumExpandedHeartbeatSpeed', 'albumExpandedOffsetX', 'albumExpandedOffsetY',
+            'albumExpandedRotationDirection', 'albumExpandedSelectedID'})
+        self.assertIs(config['independentSwitches'], False)
         limit = 31457280
         for size in (0, 1, 8*1024*1024+1, limit-1, limit, limit+1):
             raw = {'schema': 1, 'requestID': 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
@@ -220,7 +228,7 @@ class BridgeContracts(unittest.TestCase):
         self.assertEqual(bridge_model(fixed),fixed)
         self.assertIsNone(bridge_model(fixed.lower()))
         checker=(ROOT/'scripts/check-package.py').read_text()
-        for resource in ('Decorations.plist','RecordingStyle.plist','AlbumStyle.plist','ExpandedAlbumStyle.plist'):
+        for resource in ('Root.plist','RecordingStyle.plist','AlbumStyle.plist','ExpandedAlbumStyle.plist'):
             self.assertIn(resource,checker)
         self.assertIn('Decoration integration missing in runtime slice',checker)
         self.assertIn('Decoration integration missing in Preferences slice',checker)
@@ -252,5 +260,5 @@ class BridgeContracts(unittest.TestCase):
         make=(ROOT/'Makefile').read_text();prefs=(ROOT/'prefs/Makefile').read_text()
         for name in ('src/ICDecorationBridge.m','src/ICRecordingDecorations.m','src/ICAlbumDecorations.m','Shared/ICDecorations.m','Shared/ICDecorationMedia.m'):self.assertIn(name,make)
         for name in ('ICDecorationsListController.m','ICDecorationMaterialController.m','../Shared/ICDecorations.m','../Shared/ICDecorationMedia.m'):self.assertIn(name,prefs)
-        self.assertIn('ICDecorationsListController',(ROOT/'prefs/Resources/Root.plist').read_text())
+        self.assertIn('ICExpandedAlbumStyleListController',(ROOT/'prefs/Resources/Root.plist').read_text())
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -21,9 +21,10 @@ HEADER = (ROOT / 'Shared/ICDecorations.h').read_text()
 SOURCE = (ROOT / 'Shared/ICDecorations.m').read_text()
 PREFS = (ROOT / 'prefs/ICDecorationsListController.m').read_text()
 PAGES = {name: plistlib.loads((ROOT / ('prefs/Resources/' + name + '.plist')).read_bytes())
-         for name in ('Decorations', 'RecordingStyle', 'AlbumStyle', 'ExpandedAlbumStyle')}
+         for name in ('RecordingStyle', 'AlbumStyle', 'ExpandedAlbumStyle')}
 BOOLS = dict(enabled=False, recordingEnabled=False, heartbeatEnabled=False,
-             albumEnabled=False, albumReplacementEnabled=False, albumExpandedEnabled=False, albumHideBackdrop=False,
+             albumModuleEnabled=False, albumEnabled=False, albumReplacementEnabled=False, albumExpandedEnabled=False, independentSwitches=False,
+             albumExpandedReplacementEnabled=True, albumExpandedSyncPlayback=False, albumExpandedHeartbeatEnabled=False, albumHideBackdrop=False,
              albumSyncPlayback=False, albumHeartbeatEnabled=False, albumCircle=True,
              albumExpandedRotation=False, albumRotation=True, albumExpandedCircle=False, albumExpandedHideBackdrop=False)
 NUMBERS = dict(recordingPlaybackSpeed=(1,.25,4), recordingOpacity=(1,.25,1),
@@ -33,7 +34,8 @@ NUMBERS = dict(recordingPlaybackSpeed=(1,.25,4), recordingOpacity=(1,.25,1),
                albumSpeed=(.25, .1, 3), albumLeftScale=(1, .5, 1.5),
                albumRightScale=(1, .5, 1.5), albumLeftOffset=(0, -5, 5),
                albumExpandedSpeed=(.25, .1, 3), albumExpandedPlaybackSpeed=(1, .25, 4),
-               albumExpandedOpacity=(1, 0, 1), albumExpandedScale=(1, .5, 1.5),
+               albumExpandedOpacity=(1, 0, 1), albumExpandedScale=(1, .5, 5),
+               albumExpandedRightScale=(1, .5, 5), albumExpandedHeartbeatSpeed=(1, .1, 3),
                albumSyncPlaybackSpeed=(1, .25, 4), albumHeartbeatSpeed=(1, .1, 3),
                albumExpandedOffsetX=(0, -5, 5), albumExpandedOffsetY=(0, -5, 5))
 DIRECTIONS = dict(rotationDirection=1, albumRotationDirection=1, albumExpandedRotationDirection=1)
@@ -50,6 +52,7 @@ def fields(kind):
 class DecorationsContracts(unittest.TestCase):
     def test_closed_schema_and_exact_defaults(self):
         self.assertEqual({k: v == 'YES' for k, v in fields('BOOL')}, BOOLS)
+        self.assertEqual(sum(len(fields(kind)) for kind in ('BOOL', 'NUMBER', 'DIRECTION', 'SELECTION')), 50)
         self.assertEqual({k: tuple(map(float, values))
                           for k, *values in fields('NUMBER')}, NUMBERS)
         self.assertEqual({k: int(v) for k, v in fields('DIRECTION')}, DIRECTIONS)
@@ -57,6 +60,59 @@ class DecorationsContracts(unittest.TestCase):
         for kind in ('BOOL', 'NUMBER', 'DIRECTION', 'SELECTION'):
             self.assertIn('IC_DECORATION_' + kind + '_FIELDS(IC_DEFAULT_', SOURCE)
             self.assertIn('IC_DECORATION_' + kind + '_FIELDS(IC_NORMAL_', SOURCE)
+
+    def test_legacy_module_projection_is_ephemeral_and_preserves_style_keys(self):
+        read = SOURCE.split('static NSDictionary *ICReadDecorationsLocked(', 1)[1].split(
+            '\nBOOL ICWriteDecorations(', 1)[0]
+        self.assertIn('active[@"albumModuleEnabled"] = @([stored[@"albumEnabled"] boolValue] || [stored[@"albumReplacementEnabled"] boolValue]);', read)
+        self.assertNotIn('active[@"albumEnabled"] =', read)
+        self.assertNotIn('active[@"albumReplacementEnabled"] =', read)
+        self.assertIn('else if (![stored[@"independentSwitches"] boolValue])', read)
+        self.assertRegex(read, r'CFPreferencesCopyMultiple[\s\S]*?return \[active copy\];')
+        self.assertNotRegex(read, r'CFPreferencesSet|ICWriteDecorations|PostNotification|notify_post')
+        write = SOURCE.split('BOOL ICWriteDecorations(', 1)[1]
+        self.assertIn('changes[@"albumModuleEnabled"] || changes[@"albumExpandedEnabled"] || changes[@"recordingEnabled"]', write)
+        self.assertIn('changes[@"independentSwitches"] = merged[@"independentSwitches"] = @YES;', write)
+        self.assertIn('merged[@"albumModuleEnabled"] boolValue] ||', write)
+        self.assertNotIn('changes[@"albumEnabled"]', write)
+        self.assertNotIn('changes[@"albumReplacementEnabled"]', write)
+        self.assertIn('for (NSString *key in @[@"albumModuleEnabled", @"albumExpandedEnabled", @"recordingEnabled"])', write)
+        self.assertIn('changes[@"enabled"] = merged[@"enabled"] = @([merged[@"albumModuleEnabled"] boolValue] ||\n            [merged[@"albumExpandedEnabled"] boolValue] || [merged[@"recordingEnabled"] boolValue]);', write)
+
+    def test_independent_module_truth_table_and_ephemeral_legacy_projection_model(self):
+        # Independent model; static checks above bind the source branches. This
+        # does not execute Foundation or pretend that reads persist migration.
+        import itertools
+        modules = ('albumModuleEnabled', 'albumExpandedEnabled', 'recordingEnabled')
+        for enabled, sentinel, style, replacement, album, expanded, recording in itertools.product((False, True), repeat=7):
+            raw = dict(enabled=enabled, independentSwitches=sentinel, albumEnabled=style,
+                       albumReplacementEnabled=replacement, albumModuleEnabled=album,
+                       albumExpandedEnabled=expanded, recordingEnabled=recording,
+                       albumSelectedID='unchanged-selection')
+            frozen = dict(raw)
+            active = dict(raw)
+            if not enabled:
+                active.update({key: False for key in modules})
+            elif not sentinel:
+                active['albumModuleEnabled'] = style or replacement
+            self.assertEqual(raw, frozen)
+            self.assertEqual((active['albumEnabled'], active['albumReplacementEnabled']), (style, replacement))
+            self.assertEqual(active['albumSelectedID'], raw['albumSelectedID'])
+            self.assertEqual(active['albumModuleEnabled'], enabled and (album if sentinel else style or replacement))
+            for key in modules:
+                for value in (False, True):
+                    merged = dict(active, **{key: value})
+                    merged['enabled'] = any(merged[name] for name in modules)
+                    merged['independentSwitches'] = True
+                    self.assertEqual(merged['enabled'], any(merged[name] for name in modules))
+                    self.assertEqual((merged['albumEnabled'], merged['albumReplacementEnabled']), (style, replacement))
+                    for other in set(modules) - {key}:
+                        self.assertEqual(merged[other], active[other])
+            for key in ('albumEnabled', 'albumReplacementEnabled', 'albumSelectedID'):
+                styled = dict(active, **{key: not active[key] if key != 'albumSelectedID' else ''})
+                self.assertEqual([styled[name] for name in modules], [active[name] for name in modules])
+                self.assertEqual(styled['enabled'], active['enabled'])
+                self.assertEqual(styled['independentSwitches'], active['independentSwitches'])
 
     def test_normalizer_is_pure_strict_and_uuid_only(self):
         normalizer = SOURCE.split('ICNormalizeDecorations(id input)', 1)[1].split(
@@ -100,8 +156,8 @@ class DecorationsContracts(unittest.TestCase):
     def test_all_settings_exposed_and_ranges_match(self):
         items = {item['key']: item for page in PAGES.values() for item in page['items'] if 'key' in item}
         public_numbers = set(NUMBERS) - {'albumSyncPlaybackSpeed'}
-        self.assertEqual(set(items), set(BOOLS) | public_numbers | set(DIRECTIONS))
-        defaults = dict(BOOLS, **{key: val[0] for key, val in NUMBERS.items() if key in public_numbers}, **DIRECTIONS)
+        self.assertEqual(set(items), (set(BOOLS) - {'enabled', 'independentSwitches'}) | public_numbers | set(DIRECTIONS))
+        defaults = dict({k:v for k,v in BOOLS.items() if k not in ('enabled','independentSwitches')}, **{key: val[0] for key, val in NUMBERS.items() if key in public_numbers}, **DIRECTIONS)
         for key, default in defaults.items():
             with self.subTest(key=key):
                 item = items[key]
@@ -137,20 +193,26 @@ class DecorationsContracts(unittest.TestCase):
         self.assertIn('generation != strongSelf.refreshGeneration', PREFS)
         self.assertIn('self.pendingWrites', PREFS)
         self.assertNotIn('setPreferenceValue:value specifier:specifier]', PREFS)
-        self.assertIn('@synthesize pageName = _pageName', PREFS)
+        self.assertIn('@property(nonatomic, readonly) NSString *pageName;', h)
+        self.assertNotIn('@synthesize pageName', PREFS)
+        self.assertNotIn('self.pageName =', PREFS)
+        for controller, page in (('ICRecordingStyleListController', 'RecordingStyle'),
+                                 ('ICAlbumStyleListController', 'AlbumStyle'),
+                                 ('ICExpandedAlbumStyleListController', 'ExpandedAlbumStyle')):
+            implementation = PREFS.split('@implementation ' + controller, 1)[1].split('@end', 1)[0]
+            self.assertIn('- (NSString *)pageName { return @"' + page + '"; }', implementation)
         self.assertIn('scanner.isAtEnd', PREFS)
         self.assertIn('isfinite(number) && number >= low && number <= high', PREFS)
         self.assertIn('round(slider.value * 100.0)', PREFS)
 
     def test_navigation_actions_and_privacy_copy(self):
-        links = {item['detail'] for item in PAGES['Decorations']['items'] if item.get('cell') == 'PSLinkCell'}
-        self.assertEqual(links, {'ICRecordingStyleListController', 'ICAlbumStyleListController'})
+        links = {item['detail'] for item in plistlib.loads((ROOT/'prefs/Resources/Root.plist').read_bytes())['items'] if item.get('cell') == 'PSLinkCell'}
+        self.assertEqual(links, {'ICRecordingStyleListController', 'ICAlbumStyleListController', 'ICExpandedAlbumStyleListController', 'ICCompactListController', 'ICExpandedListController', 'ICVideoBackgroundListController'})
         for name, page in PAGES.items():
             for item in page['items']:
                 if item.get('cell') == 'PSButtonCell':
                     self.assertIn('- (void)' + item['action'], PREFS)
-            if name != 'Decorations':
-                self.assertTrue(any(i.get('action') == 'editNumericValue' for i in page['items']))
+            self.assertTrue(any(i.get('action') == 'editNumericValue' for i in page['items']))
         copy = ''.join(i.get('footerText', '') for p in PAGES.values() for i in p['items'])
         self.assertIn('不改录屏或麦克风/摄像头指示', copy)
         self.assertIn('麦克风', copy)

@@ -57,7 +57,9 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         stopKeys = [NSSet setWithArray:@[@"enabled", @"recordingEnabled", @"heartbeatEnabled",
-            @"albumEnabled", @"albumReplacementEnabled", @"albumExpandedEnabled", @"albumHideBackdrop", @"albumRotation", @"albumExpandedRotation", @"albumExpandedHideBackdrop", @"albumExpandedRotationDirection", @"albumExpandedOpacity",
+            @"albumModuleEnabled", @"albumEnabled", @"albumReplacementEnabled", @"albumExpandedEnabled",
+            @"albumExpandedReplacementEnabled", @"albumExpandedSyncPlayback", @"albumExpandedHeartbeatEnabled",
+            @"albumHideBackdrop", @"albumRotation", @"albumExpandedRotation", @"albumExpandedHideBackdrop", @"albumExpandedRotationDirection", @"albumExpandedOpacity",
             @"albumSyncPlayback", @"albumHeartbeatEnabled", @"rotationDirection", @"albumRotationDirection"]];
     });
     return [stopKeys containsObject:key] && [value doubleValue] == 0;
@@ -86,15 +88,7 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
 @end
 
 @implementation ICDecorationsListController
-@synthesize pageName = _pageName;
-- (NSString *)pageName { return _pageName ?: @"Decorations"; }
-- (void)setPageName:(NSString *)pageName {
-    if (![@[@"Decorations", @"RecordingStyle", @"AlbumStyle", @"ExpandedAlbumStyle"] containsObject:pageName]) return;
-    if ([_pageName isEqualToString:pageName]) return;
-    _pageName = [pageName copy];
-    _specifiers = nil;
-    if (self.isViewLoaded) [self reloadSpecifiers];
-}
+- (NSString *)pageName { return @"RecordingStyle"; }
 - (NSMutableArray *)specifiers {
     if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:self.pageName target:self];
     return _specifiers;
@@ -110,9 +104,8 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     if (!self.decorationSnapshot) self.decorationSnapshot = ICDecorationDefaults();
-    self.title = [self.pageName isEqualToString:@"RecordingStyle"] ? @"录屏点样式" :
-        ([self.pageName isEqualToString:@"AlbumStyle"] ? @"专辑样式" :
-         ([self.pageName isEqualToString:@"ExpandedAlbumStyle"] ? @"展开态专辑样式" : @"独立装饰设置"));
+    self.title = [self.pageName isEqualToString:@"ExpandedAlbumStyle"] ? @"展开态专辑独立设置" :
+        ([self.pageName isEqualToString:@"AlbumStyle"] ? @"专辑样式独立设置" : @"录屏点样式独立设置");
     __weak typeof(self) weakSelf = self;
     int token = -1;
     if (notify_register_dispatch(ICDecorationsChangedNotification.UTF8String, &token,
@@ -357,11 +350,6 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
         initWithSelectionKey:@"albumSelectedID"];
     [self.navigationController pushViewController:library animated:YES];
 }
-- (void)openExpandedAlbumStyle {
-    ICDecorationsListController *page = [ICDecorationsListController new];
-    page.pageName = @"ExpandedAlbumStyle";
-    [self.navigationController pushViewController:page animated:YES];
-}
 - (void)openExpandedAlbumLibrary {
     ICDecorationMaterialController *library = [[ICDecorationMaterialController alloc]
         initWithSelectionKey:@"albumExpandedSelectedID"];
@@ -423,14 +411,11 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
 @end
 
 @implementation ICRecordingStyleListController
-- (instancetype)init {
-    if ((self = [super init])) self.pageName = @"RecordingStyle";
-    return self;
-}
+- (NSString *)pageName { return @"RecordingStyle"; }
 @end
 @implementation ICAlbumStyleListController
-- (instancetype)init {
-    if ((self = [super init])) self.pageName = @"AlbumStyle";
-    return self;
-}
+- (NSString *)pageName { return @"AlbumStyle"; }
+@end
+@implementation ICExpandedAlbumStyleListController
+- (NSString *)pageName { return @"ExpandedAlbumStyle"; }
 @end

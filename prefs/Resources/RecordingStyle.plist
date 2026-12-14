@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>title</key>
-	<string>录屏点样式</string>
+	<string>录屏点样式独立设置</string>
 	<key>items</key>
 	<array>
 		<dict>
@@ -12,13 +12,13 @@
 			<key>label</key>
 			<string>录屏点独立样式</string>
 			<key>footerText</key>
-			<string>指定机型，支持iOS 16.0–17.3.1；效果未实机验证。</string>
+			<string>仅控制本页，关闭不清除选材及参数。不改录屏或麦克风/摄像头指示，样式开关不代表系统正在录屏。图片或 GIF 上限 30 MiB（31,457,280 字节），不支持视频。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>label</key>
-			<string>启用录屏点装饰</string>
+			<string>启用录屏点样式</string>
 			<key>key</key>
 			<string>recordingEnabled</string>
 			<key>default</key>

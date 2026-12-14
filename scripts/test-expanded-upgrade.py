@@ -123,7 +123,10 @@ class UpgradeContracts(unittest.TestCase):
             script.write_text(harness)
             env = dict(os.environ, IC_FAKE_LOG=str(log), IC_FAKE_PREFS=str(statuses[0]),
                        IC_FAKE_MRUI=str(statuses[1]), IC_FAKE_SB=str(statuses[2]))
-            result = subprocess.run(['sh', str(script), *args], env=env, capture_output=True, text=True, timeout=5)
+            # iSH subprocess startup can cost multiple seconds per exec. This
+            # is only a harness wall-clock budget, not a production retry/lease.
+            # Exact three-call and no-loop contracts remain enforced above.
+            result = subprocess.run(['sh', str(script), *args], env=env, capture_output=True, text=True, timeout=30)
             calls = log.read_text().splitlines() if log.exists() else []
             return result, calls
 

@@ -20,6 +20,8 @@
 #import "../Shared/ICDecorations.h"
 #import "../Shared/ICDecorationMedia.h"
 #import "ICDecorationBridge.h"
+#import "ICExpandedAlbumGeometry.h"
+#import "ICExpandedAlbumLink.h"
 
 // BEGIN PORTABLE ALBUM HELPERS (production code, executed by local C tests)
 static int ICADActor(const char *bundle, const char *process, const char *path,
@@ -333,6 +335,7 @@ static void ICADRevoke(void) {
     ICADAsset = ICADExpandedAsset = nil;
     ICADHistoryRevoke(&ICADHistory, NSDate.date.timeIntervalSince1970, CACurrentMediaTime());
     ++ICADLeaseToken;
+    ICExpandedRightStyleChanged();
 }
 static BOOL ICADFresh(void) {
     return ICADHistoryFresh(&ICADHistory, ICADConfiguration != nil,
@@ -421,19 +424,19 @@ static void ICADGeometry(ICADState *state, UIView *root, UIView *package) {
             !ICADFiniteRect(root.bounds) || !ICADFiniteRect(package.bounds)) return;
         CGRect box = [package convertRect:package.bounds toView:root];
         if (!ICADFiniteRect(box)) return;
-        CGRect zone = CGRectMake(CGRectGetMinX(root.bounds), CGRectGetMinY(root.bounds),
-                                 root.bounds.size.width * .5, root.bounds.size.height);
-        double requested = [config[@"albumExpandedScale"] doubleValue];
-        double maxFit = MIN(zone.size.width / box.size.width, zone.size.height / box.size.height);
-        double scale = fmin(requested, fmin(1.5, maxFit));
-        if (!isfinite(scale) || scale < .5) return;
-        CGFloat width = box.size.width * scale, height = box.size.height * scale;
-        CGFloat dx = [config[@"albumExpandedOffsetX"] doubleValue] * root.bounds.size.width / 100.0;
-        CGFloat dy = [config[@"albumExpandedOffsetY"] doubleValue] * root.bounds.size.height / 100.0;
-        CGFloat cx = fmin(CGRectGetMaxX(zone)-width/2, fmax(CGRectGetMinX(zone)+width/2, CGRectGetMidX(box)+dx));
-        CGFloat cy = fmin(CGRectGetMaxY(zone)-height/2, fmax(CGRectGetMinY(zone)+height/2, CGRectGetMidY(box)+dy));
-        dx = cx - CGRectGetMidX(box); dy = cy - CGRectGetMidY(box);
+        ICAlbumPlacement placement = ICExpandedAlbumPlacement(box.size.width, box.size.height, root.bounds.size.width, root.bounds.size.height,
+            [config[@"albumExpandedScale"] doubleValue], [config[@"albumExpandedOffsetX"] doubleValue],
+            [config[@"albumExpandedOffsetY"] doubleValue]);
+        CGFloat scale = placement.scale, dx = placement.dx, dy = placement.dy;
         if (scale == 1 && dx == 0 && dy == 0) return;
+        // Only the confirmed artwork view may clip its enlarged package or clearArt.
+        // Restore its original clip flag on the next native layout or ownership loss.
+        if (scale > 1 || dx != 0 || dy != 0) {
+            ICADLayerSnapshot *outer = ICADOwn(state, root.layer);
+            if (!outer.hasClips || root.clipsToBounds != outer.appliedClips) outer.originalClips = root.clipsToBounds;
+            outer.clipView = root; outer.hasClips = YES; outer.appliedClips = NO;
+            if (root.clipsToBounds) root.clipsToBounds = NO;
+        }
         CALayer *layer = package.layer;
         snapshot.originalTransform = layer.transform; snapshot.hasTransform = YES;
         snapshot.appliedTransform = CATransform3DConcat(snapshot.originalTransform,
@@ -526,19 +529,20 @@ static void ICADDecorateLayer(ICADState *state, CALayer *layer, int role) {
         [animation setValue:snapshot.token forKey:ICADAnimationOwnerKey];
         [layer addAnimation:animation forKey:ICADRotationKey];
     }
-    BOOL replace = state.expanded ? [config[@"albumExpandedEnabled"] boolValue] : [config[@"albumReplacementEnabled"] boolValue];
+    BOOL replace = state.expanded ? [config[@"albumExpandedReplacementEnabled"] boolValue] : [config[@"albumReplacementEnabled"] boolValue];
     if (!replace || !frames) {
         [snapshot restoreContents]; [snapshot restoreOpacity]; return;
     }
     existing = [layer animationForKey:ICADContentsKey];
     owned = [[existing valueForKey:ICADAnimationOwnerKey] isEqual:snapshot.token];
     if (existing && !owned) return;
-    BOOL syncPlayback = !state.expanded && [config[@"albumSyncPlayback"] boolValue];
-    double playback = syncPlayback ? [config[@"albumSyncPlaybackSpeed"] doubleValue] :
+    BOOL syncPlayback = [config[state.expanded ? @"albumExpandedSyncPlayback" : @"albumSyncPlayback"] boolValue];
+    double playback = syncPlayback && !state.expanded ? [config[@"albumSyncPlaybackSpeed"] doubleValue] :
         [config[state.expanded ? @"albumExpandedPlaybackSpeed" : @"albumPlaybackSpeed"] doubleValue];
+    if (state.expanded && syncPlayback) playback = ICExpandedRightPlaybackSpeed(playback);
     [snapshot applyOpacity:[config[state.expanded ? @"albumExpandedOpacity" : @"albumOpacity"] floatValue]];
-    [snapshot applyHeartbeat:(!state.expanded && [config[@"albumHeartbeatEnabled"] boolValue])
-        speed:[config[@"albumHeartbeatSpeed"] doubleValue]];
+    [snapshot applyHeartbeat:[config[state.expanded ? @"albumExpandedHeartbeatEnabled" : @"albumHeartbeatEnabled"] boolValue]
+        speed:[config[state.expanded ? @"albumExpandedHeartbeatSpeed" : @"albumHeartbeatSpeed"] doubleValue]];
     BOOL sameFrames = snapshot.frames == frames && snapshot.playback == playback && snapshot.synchronizedPlayback == syncPlayback;
     snapshot.playback = playback; snapshot.synchronizedPlayback = syncPlayback;
     if (!snapshot.hasContents || layer.contents != snapshot.appliedContents)
@@ -576,15 +580,14 @@ static void ICADApply(ICADState *state) {
     @catch (__unused NSException *exception) { [state restore]; return; }
     state.expanded = presentation == 1; state.left = left;
     ICDecorationFrames *stateFrames = state.expanded ? ICADExpandedFrames : ICADFrames;
-    if (presentation < 0 || (state.expanded &&
-        (![ICADConfiguration[@"albumExpandedEnabled"] boolValue] || !stateFrames))) {
+    if (presentation < 0 || ![ICADConfiguration[state.expanded ? @"albumExpandedEnabled" : @"albumModuleEnabled"] boolValue]) {
         [state restore]; return;
     }
     for (ICADLayerSnapshot *snapshot in state.snapshots) snapshot.seen = NO;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
         ICADGeometry(state, root, package);
-        BOOL replace = state.expanded ? [ICADConfiguration[@"albumExpandedEnabled"] boolValue] : [ICADConfiguration[@"albumReplacementEnabled"] boolValue];
+        BOOL replace = state.expanded ? [ICADConfiguration[@"albumExpandedReplacementEnabled"] boolValue] : [ICADConfiguration[@"albumReplacementEnabled"] boolValue];
         BOOL hideBackdrop = [ICADConfiguration[state.expanded ? @"albumExpandedHideBackdrop" : @"albumHideBackdrop"] boolValue];
         BOOL transparent = left && replace && stateFrames && hideBackdrop;
         ICADLayerSnapshot *base = ICADOwn(state,package.layer);
@@ -729,8 +732,8 @@ static void ICADImage(id object, SEL command, id image, BOOL animated) {
             UIView *package = ICADMatch(object); BOOL left = NO;
             @try {
                 int mode = package ? ICADPresentation(object,package,&left) : -1;
-                if (mode >= 0 && [ICADConfiguration[@"enabled"] boolValue] &&
-                    [ICADConfiguration[mode ? @"albumExpandedEnabled" : @"albumReplacementEnabled"] boolValue]) animated = NO;
+                if (mode >= 0 && (mode ? ICADExpandedFrames : ICADFrames) && [ICADConfiguration[@"enabled"] boolValue] &&
+                    [ICADConfiguration[mode ? @"albumExpandedReplacementEnabled" : @"albumReplacementEnabled"] boolValue]) animated = NO;
             } @catch (__unused NSException *ignored) { }
         }
         ((void (*)(id, SEL, id, BOOL))ICADImageOriginal)(object, command, image, animated); }
@@ -905,7 +908,7 @@ static void ICADRead(void) {
                             ICADAsset = asset; ICADFrames = frames;
                             ICADExpandedAsset = expandedAsset; ICADExpandedFrames = expandedFrames;
                             ICADArmLease();
-                            if (changed) ICADRefresh();
+                            if (changed) { ICADRefresh(); ICExpandedRightStyleChanged(); }
                         }
                     }
                 }
@@ -968,4 +971,18 @@ __attribute__((constructor)) static void ICADInitialize(void) {
                 getuid(), geteuid(), NSProcessInfo.processInfo.operatingSystemVersion.majorVersion)) return;
         dispatch_async(dispatch_get_main_queue(), ^{ ICADStart(); });
     }
+}
+
+static BOOL ICADExpandedStyleActive(void) {
+    return ICADFresh() && [ICADConfiguration[@"enabled"] boolValue] &&
+        [ICADConfiguration[@"albumExpandedEnabled"] boolValue];
+}
+double ICExpandedAlbumRightScale(void) {
+    return ICADExpandedStyleActive() ? [ICADConfiguration[@"albumExpandedRightScale"] doubleValue] : 1.;
+}
+BOOL ICExpandedAlbumSync(void) {
+    return ICADExpandedStyleActive() && [ICADConfiguration[@"albumExpandedSyncPlayback"] boolValue];
+}
+void ICExpandedAlbumSpeedChanged(void) {
+    if (ICExpandedAlbumSync()) ICADRefresh();
 }

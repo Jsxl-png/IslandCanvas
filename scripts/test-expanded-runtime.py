@@ -735,7 +735,7 @@ class Compact(unittest.TestCase):
                  * mode for rollback, but never activate a compatibility window. */
                 NSMutableDictionary *nativeSettings = [settings mutableCopy] ?: [NSMutableDictionary dictionary];
                 nativeSettings[@"mode"] = @1;
-                nativeSettings[@"albumSyncPlayback"] = @([decorationSettings[@"albumSyncPlayback"] boolValue]);
+                nativeSettings[@"albumSyncPlayback"] = @([decorationSettings[@"albumModuleEnabled"] boolValue] && [decorationSettings[@"albumSyncPlayback"] boolValue]);
                 ICSettings = [nativeSettings copy];'''
         self.assertEqual(b.count(native_projection), 1)
         reload = block(b.decode(), 'static void ICReloadSettings(void) {')
@@ -755,12 +755,58 @@ class Compact(unittest.TestCase):
         show_start = b.index(b'- (void)showIn:(UIView *)parent frame:(CGRect)frame {')
         show_end = b.index(b'- (void)suspend {', show_start)
         self.assertNotIn(b'[self clear];', b[show_start:show_end])
+        # beta18 adds a bounded exact-layer dismissal hold. Pin every new byte
+        # before removing only those reviewed additions; keep the beta8 hash.
+        additions = (
+            '#import "ICWaveformExit.h"\n',
+            '@property(nonatomic, weak) CALayer *originalParent;\n'
+            '@property(nonatomic, weak) UIView *compactRoot;\n'
+            '@property(nonatomic, weak) UIWindow *compactWindow;\n'
+            '@property(nonatomic) CGSize compactSize;\n',
+            'static ICLayerSnapshot *ICExitCandidate, *ICExitHeld;\n'
+            'static CFTimeInterval ICExitLost, ICExitSignalAt;\nstatic int ICExitSignal;\n',
+            '    // Keep only the single exact, already-replaced attachment across the\n'
+            '    // original layout. The original still receives its own unmodified layer.\n'
+            '    ICHostState *prior = ICChosenHost;\n'
+            '    ICExitCandidate = prior.media.contentVisible && prior.records.count == 1 &&\n'
+            '        prior.records.firstObject.layer.hidden ? prior.records.firstObject : nil;\n',
+            '    ICExitSignal = [reason isEqual:@"application"] ? ICExitClose :\n'
+            '        ([reason isEqual:@"playing-negative-or-unknown"] ? ICExitStop : ICExitNone);\n',
+            '    ICExitSignal = negativeInfo && !probe.info.count ? ICExitClose : ICExitStop;\n',
+            '        if (ICPlaying && ICNowPlaying.count) ICExitSignal = ICExitNone;\n',
+            '    ICExitSignalAt = ICExitSignal == ICExitNone ? 0 : CACurrentMediaTime();\n',
+            '    ICExitSignalAt = CACurrentMediaTime();\n',
+            '                record.originalParent = a.layer.superlayer;\n'
+            '                record.compactRoot = state.container;\n'
+            '                record.compactWindow = state.container.window;\n'
+            '                record.compactSize = state.container.bounds.size;\n',
+            '    if (hidden) state.records.firstObject.compactSize = state.container.bounds.size;\n',
+            '// The dismissal guard owns no decoder and never searches for a new layer.\n'
+            '// Matching a different host, switching modes or resuming releases it first.\n',
+            '        @try { ICSettleExit(settle && !ICLayoutBatchFailed && !ICLayoutDeferredRefresh && !ICLayoutNeedsRevalidate); }\n'
+            '        @catch (__unused NSException *error) { ICReleaseExit(); }\n'
+            '        ICExitCandidate = nil;\n',
+            '        if (enabled || ICLocked || mode == 2 || ![ICSettings[@"enabled"] boolValue]) ICReleaseExit();\n',
+        )
+        for addition in additions:
+            encoded = addition.encode()
+            self.assertEqual(b.count(encoded), 1, addition)
+            b = b.replace(encoded, b'', 1)
+        for marker, expected in (
+            ('static void ICReleaseExit(void) {', 'f643e65eb79e991af9b60c4481725dcdd9a13fdb29c32e8269229ed2bacb9912'),
+            ('static void ICSettleExit(BOOL valid) {', '48b66de03d4357149c1b7ef9ca2b58fd58b361754b25734cf66482eea7e2995b'),
+        ):
+            helper = block(b.decode(), marker).encode()
+            self.assertEqual(hashlib.sha256(helper).hexdigest(), expected, marker)
+            self.assertEqual(b.count(helper + b'\n'), 1)
+            b = b.replace(helper + b'\n', b'', 1)
         restored = b.replace(native_projection, b'                ICSettings = settings ?: @{};')
         restored = restored.replace(build_import, b'')
         restored = restored.replace(added_import,b'').replace(current_constructor,baseline_constructor).replace(new,old)
         restored = restored.replace(b'#import "../Shared/ICDecorations.h"\n', b'')
         restored = restored.replace(b'    if (view.synchronizedPlayback != [ICSettings[@"albumSyncPlayback"] boolValue])\n        view.synchronizedPlayback = [ICSettings[@"albumSyncPlayback"] boolValue];\n', b'')
         restored = restored.replace(b'            NSDictionary *decorationSettings = ICReadDecorations();\n', b'')
+        restored = restored.replace(b'                nativeSettings[@"albumSyncPlayback"] = @([decorationSettings[@"albumSyncPlayback"] boolValue]);\n', b'                nativeSettings[@"albumSyncPlayback"] = @([decorationSettings[@"albumSyncPlayback"] boolValue]);\n')
         restored = restored.replace(b'                nativeSettings[@"albumSyncPlayback"] = @([decorationSettings[@"albumSyncPlayback"] boolValue]);\n', b'')
         restored = restored.replace(b'    static int decorationToken = -1;\n    uint32_t decorationResult = notify_register_dispatch(ICDecorationsChangedNotification.UTF8String,\n        &decorationToken, dispatch_get_main_queue(), ^(__unused int token) { ICReloadSettings(); });\n    if (decorationResult != NOTIFY_STATUS_OK) decorationToken = -1;\n', b'')
         restored = restored.replace(handoff, previous_handoff, 1)
@@ -812,6 +858,97 @@ class Compact(unittest.TestCase):
 
 
 class Geometry(unittest.TestCase):
+    def test_compiled_album_island_units_and_exit_absolute_deadlines(self):
+        cc = next((shutil.which(c) for c in ('cc', 'clang', 'gcc') if shutil.which(c)), None)
+        self.assertIsNotNone(cc, 'C compiler required; portable safety tests may not skip')
+        c = r'''#include <stdio.h>
+#include "ICExpandedAlbumGeometry.h"
+#include "ICWaveformExit.h"
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d\n", __LINE__); return 1; } } while (0)
+int main(void) {
+    ICAlbumPlacement p = ICExpandedAlbumPlacement(60, 40, 400, 200, 5, 5, -5);
+    CHECK(p.scale == 5 && p.dx == 20 && p.dy == -10);
+    p = ICExpandedAlbumPlacement(120, 80, 400, 200, .5, -5, 5);
+    CHECK(p.scale == .5 && p.dx == -20 && p.dy == 10);
+    double v[7] = {60, 40, 400, 200, 1, 1, -1};
+    for (int i = 0; i < 7; i++) {
+        double old = v[i];
+        double bad[] = {NAN, INFINITY, -INFINITY};
+        for (int j = 0; j < 3; j++) {
+            v[i] = bad[j];
+            p = ICExpandedAlbumPlacement(v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+            CHECK(p.scale == 1 && p.dx == 0 && p.dy == 0);
+        }
+        v[i] = old;
+    }
+    for (int i = 0; i < 7; i++) {
+        double old = v[i];
+        v[i] = i < 4 ? 0 : (i == 4 ? .499 : 5.001);
+        p = ICExpandedAlbumPlacement(v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+        CHECK(p.scale == 1 && p.dx == 0 && p.dy == 0);
+        v[i] = old;
+    }
+    CHECK(ICExitContracting(100, 96, 40, 40));
+    CHECK(ICExitContracting(100, 100, 40, 37));
+    CHECK(!ICExitContracting(100, 97, 40, 38));
+    CHECK(!ICExitContracting(100, 102, 40, 37));
+    CHECK(!ICExitContracting(NAN, 90, 40, 40));
+    for (int evidence = ICExitNone; evidence <= ICExitClose; evidence++) {
+        for (int shrink = 0; shrink <= 1; shrink++) {
+            for (int eligible = 0; eligible <= 1; eligible++) {
+                for (int owner = 0; owner <= 1; owner++) {
+                    for (int playing = 0; playing <= 1; playing++) {
+                        double got = ICExitRemaining(10.1, 10, evidence, shrink, eligible, owner, playing);
+                        double duration = shrink || evidence == ICExitClose ? .52 : .14;
+                        double expected = eligible && !owner && (shrink || (!playing && evidence != ICExitNone)) ? duration - .1 : 0;
+                        CHECK(fabs(got - expected) < 1e-12);
+                        CHECK(ICExitRemaining(11, 10, evidence, shrink, eligible, owner, playing) == 0);
+                    }
+                }
+            }
+        }
+    }
+    /* A first layout delayed by >.52 after the signal cannot start a new hold. */
+    CHECK(ICExitRemaining(10.53, 10, ICExitClose, 1, 1, 0, 0) == 0);
+    CHECK(ICExitRemaining(10.15, 10, ICExitStop, 0, 1, 0, 0) == 0);
+    CHECK(ICExitRemaining(10.51, 10, ICExitClose, 1, 1, 0, 0) > 0);
+    CHECK(ICExitRemaining(10.53, 10, ICExitClose, 1, 1, 0, 0) == 0);
+    CHECK(ICExitRemaining(NAN, 10, ICExitClose, 1, 1, 0, 0) == 0);
+    CHECK(ICExitRemaining(10, INFINITY, ICExitClose, 1, 1, 0, 0) == 0);
+    CHECK(ICExitRemaining(9, 10, ICExitClose, 1, 1, 0, 0) == 0);
+    CHECK(ICExitRemaining(10, 0, ICExitClose, 1, 1, 0, 0) == 0);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='ic-exit-geometry-') as tmp:
+            src, exe = pathlib.Path(tmp)/'safety.c', pathlib.Path(tmp)/'safety'
+            src.write_text(c)
+            for optimization in ('-O0', '-O2'):
+                build = subprocess.run([cc, '-std=c11', optimization, '-DNDEBUG', '-Wall', '-Wextra',
+                                        '-Werror', '-pedantic', '-I', str(ROOT/'src'), str(src), '-lm',
+                                        '-o', str(exe)], capture_output=True, text=True)
+                self.assertEqual(build.returncode, 0, build.stderr)
+                run = subprocess.run([str(exe)], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_exit_release_revalidates_parent_window_and_ancestry_before_restore(self):
+        s = (ROOT/'src/Tweak.m').read_text()
+        release = block(s, 'static void ICReleaseExit(void) {')
+        for token in ('old.originalParent && old.layer.superlayer == old.originalParent',
+                      'old.compactRoot && old.compactWindow && old.compactRoot.window == old.compactWindow',
+                      'parent == old.compactRoot.layer',
+                      'sameOwner && inside && old.layer.hidden && !ICRecordFor(ICChosenHost, old.layer)'):
+            self.assertIn(token, release)
+        self.assertLess(release.index('ICExitHeld = nil'), release.index('BOOL sameOwner'))
+        self.assertLess(release.index('if (sameOwner && inside'), release.index('ICRestoreSnapshots(@[old])'))
+        settle = block(s, 'static void ICSettleExit(BOOL valid) {')
+        self.assertIn('if (!ICExitHeld) ICExitLost = ICExitSignalAt > 0 ? ICExitSignalAt : now;', settle)
+        self.assertIn('.52 - (now - ICExitLost)', settle)
+        self.assertEqual(settle.count('ICExitLost ='), 3)  # one assignment, two timer equality guards
+        self.assertIn('ICExitSignalAt = ICExitSignal == ICExitNone ? 0 : CACurrentMediaTime();',
+                      block(s, 'static void ICInvalidatePlayback('))
+        self.assertIn('ICExitSignalAt = CACurrentMediaTime();', block(s, 'static void ICRejectNegativeProbe('))
+
     def test_compile_and_run_actual_c_header(self):
         cc = next((shutil.which(c) for c in ('cc','clang','gcc') if shutil.which(c)),None)
         self.assertIsNotNone(cc,'C compiler required: never skip geometry')

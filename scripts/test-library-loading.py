@@ -116,7 +116,9 @@ class ProductionLogic(unittest.TestCase):
         self.assertIn("self.listPreview loadAsset:asset", LIB)
         self.assertIn("ICMediaView *listPreview", LIB)
         self.assertIn("albumExpandedSelectedID", DEC)
-        self.assertIn('stringByAppendingString:@"PlaybackSpeed"', DEC)
+        self.assertIn('expandedAlbum ? @"albumExpandedPlaybackSpeed" :', DEC)
+        self.assertIn('(compactAlbum ? @"albumPlaybackSpeed" : @"recordingPlaybackSpeed")', DEC)
+        self.assertIn('self.preview.playbackSpeed = [(self.syncedPreviewSpeed ?: self.snapshot[playbackKey]) doubleValue];', DEC)
         self.assertIn("validatedPreviewDigest", DEC)
         self.assertNotIn("[owner.tableView reloadData]", DEC.split("- (void)refreshSelection {", 1)[1].split("- (void)loadPreview:", 1)[0])
 

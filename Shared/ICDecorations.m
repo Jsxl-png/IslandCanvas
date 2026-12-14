@@ -141,7 +141,17 @@ static NSDictionary *ICReadDecorationsLocked(void) {
         kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     if (!values) return nil;
     NSDictionary *raw = CFBridgingRelease(values);
-    return ICNormalizeDecorations(raw);
+    NSDictionary *stored = ICNormalizeDecorations(raw);
+    if (!stored) return nil;
+    // Legacy master-off must not resurrect dormant modules on the first toggle.
+    // Source reads alone adapt legacy keys; never rewrite selections on read.
+    NSMutableDictionary *active = [stored mutableCopy];
+    if (![stored[@"enabled"] boolValue]) {
+        active[@"recordingEnabled"] = active[@"albumModuleEnabled"] = active[@"albumExpandedEnabled"] = @NO;
+    } else if (![stored[@"independentSwitches"] boolValue]) {
+        active[@"albumModuleEnabled"] = @([stored[@"albumEnabled"] boolValue] || [stored[@"albumReplacementEnabled"] boolValue]);
+    }
+    return [active copy];
 }
 NSDictionary<NSString *, id> *ICReadDecorations(void) {
     if (!ICDecorationsCanAccessSource()) return nil;
@@ -173,6 +183,17 @@ BOOL ICWriteDecorations(NSDictionary<NSString *, id> *patch, NSError **error) {
     }
     NSMutableDictionary *merged = [current mutableCopy];
     [merged addEntriesFromDictionary:changes];
+    // The old wire bit is derived, never a shared user control. Material and
+    // style-only patches neither arm nor disable any of the three modules.
+    if (changes[@"albumModuleEnabled"] || changes[@"albumExpandedEnabled"] || changes[@"recordingEnabled"]) {
+        if (![current[@"independentSwitches"] boolValue]) {
+            for (NSString *key in @[@"albumModuleEnabled", @"albumExpandedEnabled", @"recordingEnabled"])
+                changes[key] = merged[key];
+            changes[@"independentSwitches"] = merged[@"independentSwitches"] = @YES;
+        }
+        changes[@"enabled"] = merged[@"enabled"] = @([merged[@"albumModuleEnabled"] boolValue] ||
+            [merged[@"albumExpandedEnabled"] boolValue] || [merged[@"recordingEnabled"] boolValue]);
+    }
     NSDictionary *normalized = ICNormalizeDecorations(merged);
     if (!normalized) {
         pthread_mutex_unlock(&ICDecorationsMutex);

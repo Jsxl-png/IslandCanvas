@@ -34,6 +34,7 @@
 #import <math.h>
 #import <stdio.h>
 #import <string.h>
+#import <stdlib.h>
 #import <limits.h>
 #import <pthread.h>
 
@@ -702,9 +703,75 @@ static UIImage *ICDecodeThumbnail(CGImageSourceRef source, NSUInteger index) {
     CGImageRelease(cg);
     return image; /* No opaque bitmap context or JPEG conversion: alpha survives. */
 }
+// BEGIN PORTABLE THUMBNAIL RECOVERY READER
+static int ICThumbnailStatAllowed(const struct stat *st) {
+    return S_ISREG(st->st_mode) && st->st_nlink == 1 && st->st_size > 0 &&
+        (uint64_t)st->st_size <= ICMaxFileBytes;
+}
+static int ICThumbnailSameFile(const struct stat *a, const struct stat *b) {
+#ifdef __APPLE__
+    int timesEqual = a->st_mtimespec.tv_sec == b->st_mtimespec.tv_sec &&
+        a->st_mtimespec.tv_nsec == b->st_mtimespec.tv_nsec &&
+        a->st_ctimespec.tv_sec == b->st_ctimespec.tv_sec &&
+        a->st_ctimespec.tv_nsec == b->st_ctimespec.tv_nsec;
+#else
+    int timesEqual = a->st_mtim.tv_sec == b->st_mtim.tv_sec &&
+        a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+        a->st_ctim.tv_sec == b->st_ctim.tv_sec &&
+        a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+#endif
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
+        a->st_size == b->st_size && a->st_mode == b->st_mode &&
+        a->st_uid == b->st_uid && a->st_gid == b->st_gid &&
+        a->st_nlink == b->st_nlink && timesEqual;
+}
+// The caller pins the manifest/file stat under the store lock and opens with
+// O_NOFOLLOW. Copy (never mmap) so a later truncate cannot fault ImageIO.
+static void *ICThumbnailReadFD(int fd, const struct stat *expected, size_t *length) {
+    *length = 0;
+    struct stat before, after;
+    if (fstat(fd, &before) != 0 || !ICThumbnailStatAllowed(&before) ||
+        !ICThumbnailSameFile(expected, &before)) return NULL;
+    size_t size = (size_t)before.st_size;
+    unsigned char *bytes = malloc(size);
+    if (!bytes) return NULL;
+    size_t offset = 0;
+    while (offset < size) {
+        ssize_t count = read(fd, bytes + offset, size - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) { free(bytes); return NULL; }
+        offset += (size_t)count;
+    }
+    unsigned char extra;
+    ssize_t end;
+    do { end = read(fd, &extra, 1); } while (end < 0 && errno == EINTR);
+    if (end != 0 || fstat(fd, &after) != 0 || !ICThumbnailStatAllowed(&after) ||
+        !ICThumbnailSameFile(&before, &after)) { free(bytes); return NULL; }
+    *length = size;
+    return bytes;
+}
+// END PORTABLE THUMBNAIL RECOVERY READER
+
 static NSString *ICImageFilename(CGImageSourceRef source);
 static BOOL ICDimensions(NSDictionary *props, BOOL gif, NSError **error);
 static BOOL ICImageSignatureMatches(NSData *data, NSString *filename);
+static UIImage *ICThumbnailDecodeData(NSData *data, NSDictionary *original) {
+    if (!data.length) return nil;
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data,
+        (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO});
+    if (!source) return nil;
+    size_t count = CGImageSourceGetCount(source);
+    BOOL gif = [original[@"kind"] isEqualToString:@"gif"];
+    NSString *filename = original ? original[@"filename"] : @"media.png";
+    BOOL valid = [ICImageFilename(source) isEqualToString:filename] &&
+        ICImageSignatureMatches(data, filename) && count > 0 && count <= ICMaxGIFFrames &&
+        (gif || count == 1) && CGImageSourceGetStatus(source) == kCGImageStatusComplete &&
+        CGImageSourceGetStatusAtIndex(source, 0) == kCGImageStatusComplete &&
+        ICDimensions(CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL)), gif, NULL);
+    UIImage *image = valid ? ICDecodeThumbnail(source, 0) : nil;
+    CFRelease(source);
+    return image;
+}
 UIImage *ICAssetThumbnail(NSDictionary *asset) {
     NSString *assetID = [asset isKindOfClass:NSDictionary.class] ? ICUUID(asset[@"id"]) : nil;
     if (!assetID) return nil;
@@ -712,7 +779,9 @@ UIImage *ICAssetThumbnail(NSDictionary *asset) {
     UIImage *image = [cache objectForKey:assetID];
     if (image) return image; // Repeated list renders do no store or ImageIO work.
     __block NSDictionary *stored = nil;
-    __block NSData *data = nil, *original = nil;
+    __block NSData *data = nil;
+    __block struct stat originalStat = {0};
+    __block BOOL pinned = NO;
     ICWithStore(^BOOL(int root, NSError **error) {
         (void)error;
         stored = ICAssetLocked(root, assetID);
@@ -721,36 +790,65 @@ UIImage *ICAssetThumbnail(NSDictionary *asset) {
         int dir = library >= 0 ? openat(library, assetID.fileSystemRepresentation,
             O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
         if (dir >= 0) {
+            pinned = ICFileStat(dir, stored[@"filename"], ICMaxFileBytes, &originalStat, NULL);
             data = ICDataAt(dir, @"thumbnail.png", ICMaxThumbnailBytes, NO, NULL);
-            /* Older libraries may not have the generated thumbnail. Decode
-             * only frame zero from the already-bounded original as a fallback. */
-            if (!data) original = ICDataAt(dir, stored[@"filename"], ICMaxFileBytes, YES, NULL);
             close(dir);
         }
         if (library >= 0) close(library);
         return YES;
     }, NULL);
-    if (!stored) return nil;
+    if (!stored || !pinned) return [cache objectForKey:assetID];
     image = [cache objectForKey:assetID];
     if (image) return image;
-    NSData *pixels = data ?: original;
-    if (!pixels) return nil;
-    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)pixels,
-        (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO});
-    if (source) {
-        size_t count = CGImageSourceGetCount(source);
-        BOOL originalValid = !original ||
-            ([ICImageFilename(source) isEqualToString:stored[@"filename"]] &&
-             ICImageSignatureMatches(original, stored[@"filename"]) && count > 0 && count <= ICMaxGIFFrames &&
-             CGImageSourceGetStatus(source) == kCGImageStatusComplete &&
-             CGImageSourceGetStatusAtIndex(source, 0) == kCGImageStatusComplete &&
-             ICDimensions(CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL)),
-                 [stored[@"kind"] isEqualToString:@"gif"], NULL));
-        if (originalValid && count) image = ICDecodeThumbnail(source, 0);
-        CFRelease(source);
+    // ImageIO always runs outside ICWithStore. A readable but broken PNG is a
+    // cache miss too; do not open/read/map the original on a thumbnail hit.
+    image = ICThumbnailDecodeData(data, nil);
+    if (image) {
+        [cache setObject:image forKey:assetID cost:ICImageCost(image)];
+        return image;
     }
-    if (image) [cache setObject:image forKey:assetID cost:ICImageCost(image)];
-    return image;
+    __block int input = -1;
+    ICWithStore(^BOOL(int root, NSError **error) {
+        (void)error;
+        if (![ICAssetLocked(root, assetID) isEqualToDictionary:stored]) return YES;
+        int library = ICOpenLibrary(root, NO, NULL);
+        int dir = library >= 0 ? openat(library, assetID.fileSystemRepresentation,
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+        if (dir >= 0) {
+            input = openat(dir, [stored[@"filename"] fileSystemRepresentation],
+                O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+            close(dir);
+        }
+        if (library >= 0) close(library);
+        return YES;
+    }, NULL);
+    if (input < 0) return nil;
+    size_t length = 0;
+    void *bytes = ICThumbnailReadFD(input, &originalStat, &length);
+    close(input);
+    NSData *original = bytes ? [[NSData alloc] initWithBytesNoCopy:bytes length:length freeWhenDone:YES] : nil;
+    image = ICThumbnailDecodeData(original, stored);
+    if (!image) return nil;
+    // Reject deletion, replacement or a changed manifest while read/decode was
+    // off-lock. Recovered PNGs stay in memory; never rewrite the user's store.
+    __block BOOL current = NO;
+    ICWithStore(^BOOL(int root, NSError **error) {
+        (void)error;
+        if (![ICAssetLocked(root, assetID) isEqualToDictionary:stored]) return YES;
+        int library = ICOpenLibrary(root, NO, NULL);
+        int dir = library >= 0 ? openat(library, assetID.fileSystemRepresentation,
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+        if (dir >= 0) {
+            struct stat after;
+            current = ICFileStat(dir, stored[@"filename"], ICMaxFileBytes, &after, NULL) &&
+                ICThumbnailSameFile(&originalStat, &after);
+            close(dir);
+        }
+        if (library >= 0) close(library);
+        if (current) [cache setObject:image forKey:assetID cost:ICImageCost(image)];
+        return YES;
+    }, NULL);
+    return current ? image : nil;
 }
 
 static NSString *ICImageFilename(CGImageSourceRef source) {

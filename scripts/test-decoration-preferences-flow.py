@@ -17,7 +17,7 @@ PREFS = (ROOT / 'prefs/ICDecorationsListController.m').read_text()
 HEADER = (ROOT / 'prefs/ICDecorationsListController.h').read_text()
 SCHEMA = (ROOT / 'Shared/ICDecorations.h').read_text()
 PAGES = {name: plistlib.loads((ROOT / ('prefs/Resources/' + name + '.plist')).read_bytes())
-         for name in ('Decorations', 'RecordingStyle', 'AlbumStyle', 'ExpandedAlbumStyle')}
+         for name in ('RecordingStyle', 'AlbumStyle', 'ExpandedAlbumStyle')}
 NUMBERS = dict(recordingPlaybackSpeed=(1,.25,4), recordingOpacity=(1,.25,1),
                albumPlaybackSpeed=(1,.25,4), albumOpacity=(1,0,1), rotationSpeed=(1, .25, 3), heartbeatSpeed=(1, .1, 3),
                shortcutScale=(1, .5, 5), shortcutOffset=(0, -5, 5),
@@ -25,15 +25,17 @@ NUMBERS = dict(recordingPlaybackSpeed=(1,.25,4), recordingOpacity=(1,.25,1),
                albumSpeed=(.25, .1, 3), albumLeftScale=(1, .5, 1.5),
                albumRightScale=(1, .5, 1.5), albumLeftOffset=(0, -5, 5),
                albumExpandedSpeed=(.25, .1, 3), albumExpandedPlaybackSpeed=(1, .25, 4),
-               albumExpandedOpacity=(1, 0, 1), albumExpandedScale=(1, .5, 1.5),
+               albumExpandedOpacity=(1, 0, 1), albumExpandedScale=(1, .5, 5),
+               albumExpandedRightScale=(1, .5, 5), albumExpandedHeartbeatSpeed=(1, .1, 3),
                albumSyncPlaybackSpeed=(1, .25, 4), albumHeartbeatSpeed=(1, .1, 3),
                albumExpandedOffsetX=(0, -5, 5), albumExpandedOffsetY=(0, -5, 5))
 BOOLS = dict(enabled=False, recordingEnabled=False, heartbeatEnabled=False,
-             albumEnabled=False, albumReplacementEnabled=False, albumExpandedEnabled=False, albumHideBackdrop=False,
+             albumModuleEnabled=False, albumEnabled=False, albumReplacementEnabled=False, albumExpandedEnabled=False, independentSwitches=False,
+             albumExpandedReplacementEnabled=True, albumExpandedSyncPlayback=False, albumExpandedHeartbeatEnabled=False, albumHideBackdrop=False,
              albumSyncPlayback=False, albumHeartbeatEnabled=False, albumCircle=True, albumRotation=True,
              albumExpandedCircle=False, albumExpandedRotation=False, albumExpandedHideBackdrop=False)
 DIRECTIONS = dict(rotationDirection=1, albumRotationDirection=1, albumExpandedRotationDirection=1)
-STOPS = (set(BOOLS) - {'albumCircle', 'albumExpandedCircle'}) | set(DIRECTIONS) | {'albumExpandedOpacity'}
+STOPS = (set(BOOLS) - {'independentSwitches', 'albumCircle', 'albumExpandedCircle'}) | set(DIRECTIONS) | {'albumExpandedOpacity'}
 DEFAULTS = dict(BOOLS, **{k: v[0] for k, v in NUMBERS.items()}, **DIRECTIONS,
                 recordingSelectedID='', albumSelectedID='', albumExpandedSelectedID='')
 
@@ -150,15 +152,15 @@ class UIResourceContracts(unittest.TestCase):
         self.assertNotIn('ICBackgroundStyleListController', PREFS + HEADER)
         for page in PAGES.values():
             self.assertFalse(any(i.get('detail') == 'ICBackgroundStyleListController' for i in page['items']))
-        links = {i['detail'] for i in PAGES['Decorations']['items'] if i.get('cell') == 'PSLinkCell'}
-        self.assertEqual(links, {'ICRecordingStyleListController', 'ICAlbumStyleListController'})
+        links = {i['detail'] for i in plistlib.loads((ROOT/'prefs/Resources/Root.plist').read_bytes())['items'] if i.get('cell') == 'PSLinkCell'}
+        self.assertEqual(links, {'ICRecordingStyleListController', 'ICAlbumStyleListController', 'ICExpandedAlbumStyleListController', 'ICCompactListController', 'ICExpandedListController', 'ICVideoBackgroundListController'})
 
     def test_all_original_keys_exactly_once_and_schema_unchanged(self):
         items = [i for p in PAGES.values() for i in p['items'] if 'key' in i]
         self.assertEqual(len(items), len(set(i['key'] for i in items)))
         keyed = {i['key']: i for i in items}
         public_numbers = set(NUMBERS) - {'albumSyncPlaybackSpeed'}
-        self.assertEqual(set(keyed), set(BOOLS) | public_numbers | set(DIRECTIONS))
+        self.assertEqual(set(keyed), (set(BOOLS) - {'enabled', 'independentSwitches'}) | public_numbers | set(DIRECTIONS))
         for key, item in keyed.items():
             self.assertEqual(item['defaults'], 'com.jsxl.islandcanvas.decorations')
             self.assertEqual(item['get'], 'readPreferenceValue:')
@@ -179,12 +181,13 @@ class UIResourceContracts(unittest.TestCase):
         self.assertEqual(recording, {'recordingPlaybackSpeed', 'recordingOpacity', 'recordingEnabled', 'heartbeatEnabled', 'rotationDirection',
                                     'rotationSpeed', 'heartbeatSpeed', 'shortcutScale', 'shortcutOffset',
                                     'ccLeftScale', 'ccRightScale', 'ccOffset'})
-        self.assertEqual(album, {'albumPlaybackSpeed', 'albumOpacity', 'albumExpandedEnabled', 'albumHideBackdrop', 'albumEnabled', 'albumReplacementEnabled', 'albumCircle', 'albumRotation',
+        self.assertEqual(album, {'albumPlaybackSpeed', 'albumOpacity', 'albumHideBackdrop', 'albumModuleEnabled', 'albumEnabled', 'albumReplacementEnabled', 'albumCircle', 'albumRotation',
                                 'albumRotationDirection', 'albumSpeed', 'albumLeftScale', 'albumRightScale', 'albumLeftOffset',
                                 'albumSyncPlayback', 'albumHeartbeatEnabled', 'albumHeartbeatSpeed'})
         self.assertTrue(recording.isdisjoint(album))
         expanded_album = {i['key'] for i in PAGES['ExpandedAlbumStyle']['items'] if 'key' in i}
-        self.assertEqual(expanded_album, {'albumExpandedCircle', 'albumExpandedRotation',
+        self.assertEqual(expanded_album, {'albumExpandedEnabled', 'albumExpandedReplacementEnabled',
+            'albumExpandedSyncPlayback', 'albumExpandedRightScale', 'albumExpandedHeartbeatEnabled', 'albumExpandedHeartbeatSpeed', 'albumExpandedCircle', 'albumExpandedRotation',
             'albumExpandedRotationDirection', 'albumExpandedSpeed', 'albumExpandedPlaybackSpeed',
             'albumExpandedOpacity', 'albumExpandedScale', 'albumExpandedOffsetX', 'albumExpandedOffsetY',
             'albumExpandedHideBackdrop'})

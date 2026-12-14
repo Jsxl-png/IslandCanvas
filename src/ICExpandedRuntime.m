@@ -18,6 +18,7 @@
 #import "../Shared/ICDeviceSupport.h"
 #import "ICExpandedBridge.h"
 #import "ICExpandedGeometry.h"
+#import "ICExpandedAlbumLink.h"
 #import "../Shared/ICExpandedDiagnostics.h"
 #import "../Shared/ICWaveformDiagnostics.h"
 #import "ICExpandedCapabilities.h"
@@ -453,12 +454,17 @@ static UIView *ICXWaveform(UIView *root, ICExpandedState *state) {
 static CGRect ICXFrame(UIView *root, UIView *wave) {
     CGRect b = root.bounds, r = [wave convertRect:wave.bounds toView:root];
     CGRect zone = CGRectMake(CGRectGetMidX(b)+2,CGRectGetMinY(b)+2,b.size.width*.5-4,b.size.height-4);
-    CGFloat size = fmin([ICXSettings[@"size"] doubleValue],fmin(zone.size.width,zone.size.height));
+    CGFloat base = fmin([ICXSettings[@"size"] doubleValue],fmin(zone.size.width,zone.size.height));
+    CGFloat size = base * ICExpandedAlbumRightScale();
     if (!isfinite(size) || size < 8) return CGRectZero;
     CGFloat x = CGRectGetMidX(r)-size*.5+[ICXSettings[@"offsetX"] doubleValue];
     CGFloat y = CGRectGetMidY(r)-size*.5+[ICXSettings[@"offsetY"] doubleValue];
     x = fmax(CGRectGetMinX(zone),fmin(CGRectGetMaxX(zone)-size,x));
     y = fmax(CGRectGetMinY(zone),fmin(CGRectGetMaxY(zone)-size,y));
+    // When enlarged beyond the native slot, keep the artwork centered. Only
+    // the noninteractive media view grows; never resize system hit targets.
+    if (size > zone.size.width) x = CGRectGetMidX(zone) - size * .5;
+    if (size > zone.size.height) y = CGRectGetMidY(zone) - size * .5;
     return CGRectMake(x,y,size,size);
 }
 static void ICXApply(ICExpandedState *state, UIView *wave, NSUInteger epoch) {
@@ -494,6 +500,8 @@ static void ICXApply(ICExpandedState *state, UIView *wave, NSUInteger epoch) {
     BOOL rotates = [ICXSettings[@"rotateArtwork"] boolValue];
     if (media.layer.cornerRadius != radius) media.layer.cornerRadius = radius;
     if (media.alpha != opacity) media.alpha = opacity;
+    BOOL sync = ICExpandedAlbumSync();
+    if (media.synchronizedPlayback != sync) media.synchronizedPlayback = sync;
     if (media.speed != speed) media.speed = speed;
     if (media.fitMode != fit) media.fitMode = fit;
     if (media.rotatesImages != rotates) media.rotatesImages = rotates;
@@ -831,6 +839,7 @@ static void ICXReadStore(void) {
                     for (ICExpandedState *state in ICXStates.allObjects) [state clear];
                     ICXChosen = nil;
                     ICXRevision = revision; ICXSettings = settings; ICXAsset = valid ? asset : nil;
+                    ICExpandedAlbumSpeedChanged();
                 }
                 ICXSampleStage(1); ICXUpdateLock(); ICXInstall();
                 if (changed) ICXScan();
@@ -927,4 +936,13 @@ __attribute__((constructor)) static void ICExpandedInitialize(void) {
         if (![bundle isEqualToString:@"com.apple.mediaremoteui"] || ![process isEqualToString:@"MediaRemoteUI"]) return;
         dispatch_async(dispatch_get_main_queue(), ^{ ICXStart(); });
     }
+}
+
+void ICExpandedRightStyleChanged(void) {
+    if (ICXStoreReady) ICXQueueRefresh();
+}
+double ICExpandedRightPlaybackSpeed(double fallback) {
+    if (!ICXStoreReady || !ICXBridgeFresh() || ![ICXSettings[@"enabled"] boolValue] || !ICXAsset) return fallback;
+    double speed = [ICXSettings[@"speed"] doubleValue];
+    return isfinite(speed) && speed >= .25 && speed <= 4 ? speed : fallback;
 }

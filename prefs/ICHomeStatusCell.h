@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #import "../Shared/ICDecorations.h"
 #import "../Shared/ICDeviceSupport.h"
+#import "../Shared/ICVideoBackground.h"
 #import <QuartzCore/QuartzCore.h>
 @interface ICHomeStatusCell : PSTableCell
 @property(nonatomic,strong) CAGradientLayer *gradient;
@@ -41,9 +42,9 @@ static UILabel *ICHomeText(NSString *text, CGFloat size, CGFloat weight) {
     UIStackView *intro=[[UIStackView alloc] initWithArrangedSubviews:@[icon,copyStack]];
     intro.alignment=UIStackViewAlignmentCenter; intro.spacing=12;
     NSMutableArray *chips=[NSMutableArray array];
-    for (NSString *name in @[@"缩小态",@"展开态",@"录屏点",@"专辑"]) {
+    for (NSString *name in @[@"缩小态",@"展开态",@"展专辑",@"录屏点",@"专辑",@"视频背景"]) {
         UILabel *chip=ICHomeText(name,13,UIFontWeightMedium);
-        chip.textAlignment=NSTextAlignmentCenter; chip.accessibilityLabel=name;
+        chip.adjustsFontSizeToFitWidth=YES; chip.minimumScaleFactor=.68; chip.textAlignment=NSTextAlignmentCenter; chip.accessibilityLabel=name;
         chip.backgroundColor=[UIColor colorWithWhite:1 alpha:.1];
         chip.clipsToBounds=YES; chip.layer.cornerRadius=10; [chips addObject:chip];
     }
@@ -75,15 +76,17 @@ static UILabel *ICHomeText(NSString *text, CGFloat size, CGFloat weight) {
     __weak typeof(self) weakSelf=self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
         NSDictionary *settings=ICReadSettings(), *d=ICReadDecorations();
-        BOOL enabled=[d[@"enabled"] boolValue];
+        NSDictionary *video=ICVideoBackgroundReadSettings();
         NSArray *values=@[settings[@"enabled"] ?: @NO, settings[@"expandedEnabled"] ?: @NO,
-            @(enabled && [d[@"recordingEnabled"] boolValue]),
-            @(enabled && ([d[@"albumEnabled"] boolValue] || [d[@"albumExpandedEnabled"] boolValue] || [d[@"albumReplacementEnabled"] boolValue]))];
+            d[@"albumExpandedEnabled"] ?: @NO,
+            d[@"recordingEnabled"] ?: @NO,
+            d[@"albumModuleEnabled"] ?: @NO,
+            video[@"enabled"] ?: @NO];
         dispatch_async(dispatch_get_main_queue(), ^{
             ICHomeStatusCell *cell=weakSelf; if (!cell || token!=cell.generation) return;
             NSUInteger i=0;
             for (UILabel *chip in cell.chips) {
-                BOOL known=i<2 ? settings!=nil : d!=nil;
+                BOOL known=i<2 ? settings!=nil : (i==5 ? video!=nil : d!=nil);
                 BOOL on=[values[i++] boolValue];
                 NSString *name=chip.accessibilityLabel;
                 NSMutableAttributedString *text=[[NSMutableAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@  %@",known?@"●":@"?",name]];

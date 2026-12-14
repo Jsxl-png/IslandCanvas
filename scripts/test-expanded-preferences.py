@@ -192,7 +192,10 @@ class ExpandedPreferencesContracts(unittest.TestCase):
         self.assertEqual(links[0]['label'], '展开态独立设置')
         self.assertNotIn('key', links[0])
         self.assertNotIn('enabled', links[0])
-        self.assertIn('选择小岛素材', str(ROOT_PLIST))
+        self.assertEqual([(item['label'], item['cell']) for item in COMPACT_PLIST['items']
+                          if item.get('action') == 'openLibrary'], [('打开素材库', 'PSButtonCell')])
+        self.assertNotIn('action', links[0])
+        self.assertEqual(links[0]['ICHomeIcon'], 'Expanded')
 
     def test_subclass_and_bundle_include_only_one_new_controller(self):
         self.assertIn('ICExpandedListController : ICRootListController', EXPANDED_H)

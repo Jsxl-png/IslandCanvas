@@ -50,7 +50,7 @@ class CompactSyncHeartbeat(unittest.TestCase):
         self.assertIn('effectiveConfig[@"albumSyncPlaybackSpeed"]', bridge)
         self.assertIn('compactSettings[@"speed"]', bridge)
         self.assertIn('speedStable', bridge); self.assertIn('lockedSpeedStable', bridge)
-        self.assertIn('BOOL syncPlayback = !state.expanded && [config[@"albumSyncPlayback"] boolValue]', album)
+        self.assertIn('BOOL syncPlayback = [config[state.expanded ? @"albumExpandedSyncPlayback" : @"albumSyncPlayback"] boolValue]', album)
         self.assertIn('[config[@"albumSyncPlaybackSpeed"] doubleValue]', album)
         self.assertIn('syncPlayback ? ICDecorationSynchronizedPlaybackEpoch()', album)
         self.assertIn('sameFrames = snapshot.frames == frames && snapshot.playback == playback && snapshot.synchronizedPlayback == syncPlayback', album)
@@ -60,14 +60,14 @@ class CompactSyncHeartbeat(unittest.TestCase):
         self.assertIn('static NSString * const ICADHeartbeatKey', album)
         self.assertIn('applyHeartbeat:(BOOL)enabled speed:(double)speed', album)
         self.assertIn('albumHeartbeatEnabled', album); self.assertIn('albumHeartbeatSpeed', album)
-        self.assertIn('!state.expanded && [config[@"albumHeartbeatEnabled"] boolValue]', album)
+        self.assertIn('[config[state.expanded ? @"albumExpandedHeartbeatEnabled" : @"albumHeartbeatEnabled"] boolValue]', album)
         self.assertIn('ICADAnimationOwnerKey', album)
         self.assertIn('[self restoreHeartbeat]', album)
         self.assertIn('self.heartbeatOpacity == base', album)
         self.assertIn('self.heartbeatOpacity = base', album)
         self.assertIn('animation.values = @[@(base), @(base * .18), @(base), @(base * .35), @(base)]', album)
         self.assertIn('self.heartbeatOpacity == base', album)
-        self.assertIn('compactAlbum ? [self.snapshot[@"albumHeartbeatEnabled"] boolValue]',
+        self.assertIn('expandedAlbum ? @"albumExpandedHeartbeatEnabled"',
                       text('prefs/ICDecorationMaterialController.m'))
 
 if __name__ == '__main__': unittest.main(verbosity=2)

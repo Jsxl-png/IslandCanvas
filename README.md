@@ -4,7 +4,7 @@
 
 使用独立编写的 Objective-C 运行时和设置面板，在带原生灵动岛的设备上对右侧小型媒体附件进行保守适配；素材大小上限 30 MiB（31,457,280 字节），可导入格式见下文的系统解码及转码边界。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
 
-**本地 beta.17 候选（当前分支 `fix/media-continuity`）：`0.1.0-beta.17` / Debian `0.1.0~beta17` / build `17`。** 基于 beta16 候选继续，加入缩小态专辑心跳设置共享、跨进程 GIF 同步时钟、录屏授权快速撤销与无快照恢复校验，以及严格源码归档门禁；beta16 的专辑素材、图片导入和首页改动仍继承。均为本地源码候选，未发布、未安装、未做真机验收；版本改动及验证边界见 [beta17 候选说明](docs/BETA17-CHANGES.md)，继承范围见 [beta16 候选说明](docs/BETA16-CHANGES.md)。
+**本地 beta.18 候选（`fix/media-continuity`）：`0.1.0-beta.18` / Debian `0.1.0~beta18` / build `18`。** 详情见 [beta18 改动](docs/BETA18-CHANGES.md)，继承 [beta17 媒体连续性改动](docs/BETA17-CHANGES.md)。未在真机验证。
 
 用户新 JSON 将此前的 `expanded-waveform-subtree-unverified` 定位为 `layer-nonpositive`，记录 `flags=29`、`depth=1`；own-cache `ready / pin=1`、桥 `acknowledged`、enabled／asset／playback 和几何／能力提示通过，不等于显示成功。新截图确已展开，仍是原生波形；诊断弹窗可能来自旧采样，不能归因为用户未展开或未安装。此样本无法证明当前设备上的失败图层满足空容器条件。经确认允许开发保守修复：仅对可证无自身绘制、无变换/动画/副作用的 plain 空 CALayer 中间容器，继续完整遍历子层；不是将整个容器子树 skip。精确 predicate 由冻结生产源码及对应回归约束，本文不猜测新的 mask 位数或 schema 常量。
 
@@ -40,7 +40,13 @@
 
 构建成功不等于全机型兼容，仍需按设备测试清单验收。
 
-## Beta 17 本地修复候选
+## Beta 18 候选
+
+关闭播放器时短暂保留已替换右侧波形的隐藏状态，不延长播放。首页六个直达入口均使用自绘图标；展开态专辑、录屏点样式、专辑样式和视频背景各有独立启用开关。展开态专辑支持独立心跳、播放同步、偏移和 0.50–5.00 倍素材缩放。
+
+新增视频背景为用户选择的独立重写，不捆绑 DynamicFX 二进制；单独配置域和素材库，静音循环、透明度、速度、填充/适应及锁屏暂停。它不是既有左右波形素材库的视频模式。非视频库补齐单元格显示时的缩略图缓存绑定，并为损坏缓存安全读取原素材首帧。完整范围和设备验收边界见 [beta18 说明](docs/BETA18-CHANGES.md)。
+
+## Beta 17 历史记录
 
 本候选继承 [beta16 专辑、导入与首页改动](docs/BETA16-CHANGES.md)，并新增缩小态专辑心跳开关／速度共享、跨进程 GIF 同步时钟、录屏关闭／撤销与周期验证恢复路径，以及拒绝脏工作树的源码归档门禁。详细行为、限制和未验证项见 [beta17 变更说明](docs/BETA17-CHANGES.md)。格式与导入边界仍以 beta16 文档及当前系统 ImageIO 能力为准；测试通过、静态检查或源码审阅均不等于设备上的私有宿主行为、无闪烁或视觉成功。当前未构建 DEB、未安装、未发布、未做真机验收。
 
@@ -58,7 +64,7 @@ beta15/beta16 文档和历史版本号保留为历史记录，不改写为 beta1
 
 - **独立录屏点与专辑装饰（beta 12）**：独立总开关、录屏／专辑开关与各自素材选择，默认不启用；只接受有界 PNG／GIF，不复用紧凑／展开选择。录屏点支持旋转方向、速度、透明度双脉冲心跳、左右大小与偏移；专辑支持圆形、前后层旋转、左右大小、左偏移及独立封面替换。精确数值输入与动画预览不会自动启用功能。仅在明确录屏／专辑私有宿主匹配时应用；失配、离窗、停用或租期失效撤销自有修改。此实现未做真机视觉验证，不控制录屏启停，不隐藏麦克风／摄像头等其他隐私指示，也不根据播放／暂停状态驱动专辑。原包设备 ID／授权白名单及二进制均未引入。
 - [录屏点实现与恢复边界](docs/RECORDING-DECORATIONS.md) · [专辑装饰与独立桥](docs/ALBUM-DECORATIONS.md)
-- **四组设置独立**：紧凑态、展开态、录屏点、专辑各自选材并调整参数；导入／选用不会自动启用。录屏点与专辑额外受独立装饰总开关约束；它不控制紧凑态或展开态。
+- **六组设置独立**：缩小态、展开态、展开态专辑、录屏点、专辑和视频背景各自控制；导入／选用不会自动启用。三个样式页和视频背景各有独立开关，旧装饰总开关只用于兼容投影，不作为当前操作入口。
 - 设置总开关默认关闭；选择素材后手动启用。
 - **展开态独立设置**：独立开关、素材与速度／大小／偏移／透明度／裁切／旋转／暂停显示。素材共用库但选择互不联动；删除共用素材会清空引用它的选择项，不改开关或其他参数。
 - 展开仅在可确认的原生音乐活动中精确替换波形，私有语义接口、窗口或镜像不满足时保持原生；不向无岛设备提供展开浮窗。
@@ -90,15 +96,15 @@ python3 scripts/source-archive.py ../IslandCanvas-source.zip
 
 ## 候选发布门槛（不预填执行结果）
 
-仅手动触发 `.github/workflows/publish.yml`（当前分支门禁为 `fix/media-continuity`）：必须引用同仓库 `.github/workflows/build.yml` 在**同一精确 SHA** 上已 `completed / success` 的 push 或手动构建，检出后树干净，两种包均经静态检查。候选 tag 为 `v0.1.0-beta.17`；任何同名 tag 已存在即拒绝，不覆盖、补传或强推。`build.yml` 不监听 tag push，也不自动创建 Release；发布只由上述手动门禁完成。release 精确五资产：
+仅手动触发 `.github/workflows/publish.yml`（当前分支门禁为 `fix/media-continuity`）：必须引用同仓库 `.github/workflows/build.yml` 在**同一精确 SHA** 上已 `completed / success` 的 push 或手动构建，检出后树干净，两种包均经静态检查。候选 tag 为 `v0.1.0-beta.18`；任何同名 tag 已存在即拒绝，不覆盖、补传或强推。`build.yml` 不监听 tag push，也不自动创建 Release；发布只由上述手动门禁完成。release 精确五资产：
 
-1. `IslandCanvas-0.1.0-beta.17-rootless.deb`
-2. `IslandCanvas-0.1.0-beta.17-roothide.deb`
-3. `IslandCanvas-0.1.0-beta.17-source.zip`
+1. `IslandCanvas-0.1.0-beta.18-rootless.deb`
+2. `IslandCanvas-0.1.0-beta.18-roothide.deb`
+3. `IslandCanvas-0.1.0-beta.18-source.zip`
 4. `BUILD-SOURCE.txt`
 5. `SHA256SUMS.txt`
 
-源码 ZIP 的 `SOURCE-MANIFEST.json` 记录逐文件哈希；provenance 绑定构建 SHA／run，SHA256SUMS 覆盖两包、源码与 provenance。发布说明指向同一 SHA 的 [beta17 范围文档](docs/BETA17-CHANGES.md) 和 [beta15 历史记录](docs/BETA15-EMPTY-CONTAINERS.md)。这些是工作流门槛，不是已运行构建或已发布的声明。候选只在独立分支冻结；不改 main，不覆盖既有 tag，不删测试或放宽版本／安全契约。最终测试、对象编译、双方案包、提交、同 SHA CI／发布与下载复验结果统一记录外部最终交付报告，不在本文预填总数或成功。设备视觉与六播放器认证不能由静态门槛代替。
+源码 ZIP 的 `SOURCE-MANIFEST.json` 记录逐文件哈希；provenance 绑定构建 SHA／run，SHA256SUMS 覆盖两包、源码与 provenance。发布说明指向同一 SHA 的 [beta18 范围文档](docs/BETA18-CHANGES.md) 和 [beta15 历史记录](docs/BETA15-EMPTY-CONTAINERS.md)。这些是工作流门槛，不是已运行构建或已发布的声明。候选只在独立分支冻结；不改 main，不覆盖既有 tag，不删测试或放宽版本／安全契约。最终测试、对象编译、双方案包、提交、同 SHA CI／发布与下载复验结果统一记录外部最终交付报告，不在本文预填总数或成功。设备视觉与六播放器认证不能由静态门槛代替。
 
 ## 安装与验证
 

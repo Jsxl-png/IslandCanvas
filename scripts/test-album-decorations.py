@@ -162,14 +162,26 @@ class AlbumContracts(unittest.TestCase):
 
     def test_compact_and_expanded_geometry_and_gate_independence(self):
         geometry = region('static void ICADGeometry(', 'static BOOL ICADUsableFrames(')
-        for item in ('config[@"albumEnabled"]', 'ICADCompact(root.bounds.size.width',
-                     '[package convertPoint:', 'toView:window', 'ICADSide(center.x',
-                     '@"albumLeftScale"', '@"albumRightScale"', '@"albumLeftOffset"',
-                     'state.expanded', 'state.left', '@"albumExpandedScale"',
-                     '@"albumExpandedOffsetX"', '@"albumExpandedOffsetY"',
-                     'CGRect zone = CGRectMake', 'maxFit', 'CATransform3DConcat',
-                     'originalClips = package.clipsToBounds'):
+        for item in ('if (state.expanded)', 'config[@"albumExpandedEnabled"]',
+                     'if (![config[@"albumExpandedEnabled"] boolValue] || !state.left',
+                     '[package convertRect:package.bounds toView:root]',
+                     'ICExpandedAlbumPlacement(box.size.width, box.size.height',
+                     'config[@"albumExpandedScale"]', 'config[@"albumExpandedOffsetX"]',
+                     'config[@"albumExpandedOffsetY"]',
+                     'if (![config[@"albumEnabled"] boolValue] || !ICADCompact(root.bounds.size.width,root.bounds.size.height))',
+                     'ICADSide(center.x, window.bounds.origin.x, window.bounds.size.width)',
+                     'config[side < 0 ? @"albumLeftScale" : @"albumRightScale"]',
+                     'scale < .5 || scale > 1.5', 'CATransform3DConcat',
+                     'snapshot.originalClips = package.clipsToBounds'):
             self.assertIn(item, geometry)
+        helper = (ROOT / 'src/ICExpandedAlbumGeometry.h').read_text()
+        for item in ('scale < .5 || scale > 5.0', 'fabs(xPercent) > 5 || fabs(yPercent) > 5',
+                     'islandWidth * xPercent / 100.', 'islandHeight * yPercent / 100.',
+                     'if (!isfinite(width) || !isfinite(height)'):
+            self.assertIn(item, helper)
+        expanded_gate = region('static BOOL ICADExpandedStyleActive(void)', 'void ICExpandedAlbumSpeedChanged(void)')
+        self.assertIn('ICADConfiguration[@"albumExpandedEnabled"]', expanded_gate)
+        self.assertIn('ICADConfiguration[@"albumExpandedRightScale"]', expanded_gate)
         effects = region('static void ICADDecorateLayer(', 'static void ICADApply(')
         self.assertIn('albumReplacementEnabled', effects)
         self.assertIn('albumExpandedPlaybackSpeed', effects)

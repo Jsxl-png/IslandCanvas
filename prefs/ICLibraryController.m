@@ -557,11 +557,26 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
         }
     }];
 }
+- (void)bindThumbnailToCell:(ICCoverCell *)cell asset:(NSDictionary *)asset {
+    // UIKit may prepare a cell before it is visible. Rebind the cache at display
+    // time even if the decode completed while that prepared cell was offscreen.
+    NSString *uuid = asset[@"id"];
+    if (![cell isKindOfClass:ICCoverCell.class] || ![uuid isKindOfClass:NSString.class] ||
+        ![cell.representedID isEqualToString:uuid]) return;
+    UIImage *image = [self.thumbnails objectForKey:uuid];
+    if (image) { cell.cover.image = image; [cell setNeedsLayout]; }
+    else [self requestThumbnailForAsset:asset];
+}
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
+    if (tableView != self.tableView || path.section != 1 || (NSUInteger)path.row >= self.assets.count) return;
+    [self bindThumbnailToCell:(ICCoverCell *)cell asset:self.assets[(NSUInteger)path.row]];
+}
 - (void)requestVisibleThumbnails {
     if (!self.visible || self.busy) return;
     for (NSIndexPath *path in self.tableView.indexPathsForVisibleRows) {
         if (path.section != 1 || (NSUInteger)path.row >= self.assets.count) continue;
-        [self requestThumbnailForAsset:self.assets[(NSUInteger)path.row]];
+        ICCoverCell *cell = (ICCoverCell *)[self.tableView cellForRowAtIndexPath:path];
+        [self bindThumbnailToCell:cell asset:self.assets[(NSUInteger)path.row]];
     }
 }
 - (void)configureCell:(ICCoverCell *)cell asset:(NSDictionary *)asset {

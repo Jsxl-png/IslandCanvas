@@ -90,7 +90,7 @@ class StaticContracts(unittest.TestCase):
         self.assertIn('self.preview.heartbeatUsesVisibilityFloor = !album;', PREFS)
         self.assertIn('double low = self.heartbeatUsesVisibilityFloor ?', MEDIA)
         self.assertIn('double lower = self.heartbeatUsesVisibilityFloor ?', MEDIA)
-        self.assertIn('!state.expanded && [config[@"albumHeartbeatEnabled"] boolValue]',
+        self.assertIn('[config[state.expanded ? @"albumExpandedHeartbeatEnabled" : @"albumHeartbeatEnabled"] boolValue]',
                       (ROOT / 'src/ICAlbumDecorations.m').read_text())
 
     def test_source_lookup_manifest_and_fullpath_fail_closed(self):
@@ -175,9 +175,24 @@ class StaticContracts(unittest.TestCase):
     def test_selection_is_whitelisted_partial_and_async(self):
         self.assertIn('initWithSelectionKey:(NSString *)selectionKey', PREFS_H)
         self.assertIn('@[@"recordingSelectedID", @"albumSelectedID"] containsObject:selectionKey', PREFS)
-        for bad in ('ICWriteSettings', 'ICReadSettings', 'expandedSelectedID', '@"selectedID"',
-                    '@"enabled":', '@"recordingEnabled":', '@"albumEnabled":'):
+        for bad in ('ICWriteSettings', '@"selectedID"',
+                    '@"enabled":', '@"recordingEnabled":', '@"albumEnabled":',
+                    '@"albumExpandedEnabled":', '@"independentSwitches":'):
             self.assertNotIn(bad, PREFS)
+        settings = section(PREFS, '- (void)refreshSelection {', '\n- (void)loadPreview:')
+        self.assertEqual(PREFS.count('ICReadSettings()'), 2)
+        self.assertEqual(settings.count('ICReadSettings()'), 2)
+        worker, main = settings.split('dispatch_async(dispatch_get_main_queue(), ^{', 1)
+        self.assertLess(worker.index('dispatch_async(ICDMMaterialQueue(), ^{'), worker.index('ICReadSettings()'))
+        self.assertNotIn('ICReadSettings', main)
+        for token in ('NSNumber *syncedSpeed = nil;', 'snapshot[@"albumExpandedSyncPlayback"]',
+                      'snapshot[@"albumSyncPlayback"]', 'settings[@"expandedEnabled"]',
+                      '[ICSelectedExpandedAsset()[@"id"] isEqualToString:settings[@"expandedSelectedID"]]',
+                      'syncedSpeed = settings[@"expandedSpeed"]',
+                      'syncedSpeed = ICReadSettings()[@"speed"] ?: @1.0;',
+                      'generation != owner.settingsGeneration', 'owner.syncedPreviewSpeed = syncedSpeed;'):
+            self.assertIn(token, settings)
+        self.assertNotIn('ICWriteDecorations', settings)
         self.assertIn('ICWriteDecorations(@{key:uuid}, &error)', PREFS)
         self.assertIn('[self writeSelection:@""]', PREFS)
         self.assertIn('dispatch_async(ICDMMaterialQueue()', PREFS)
@@ -344,11 +359,18 @@ class StaticContracts(unittest.TestCase):
         for token in ('compactAlbum = [self.selectionKey isEqualToString:@"albumSelectedID"]',
                       'expandedAlbum = [self.selectionKey isEqualToString:@"albumExpandedSelectedID"]',
                       'NSString *albumPrefix = expandedAlbum ? @"albumExpanded" : @"album";',
-                      'stringByAppendingString:@"Speed"', 'stringByAppendingString:@"PlaybackSpeed"',
+                      'stringByAppendingString:@"Speed"',
+                      'NSString *playbackKey = expandedAlbum ? @"albumExpandedPlaybackSpeed" :',
+                      '(compactAlbum ? @"albumPlaybackSpeed" : @"recordingPlaybackSpeed")',
+                      'self.preview.playbackSpeed = [(self.syncedPreviewSpeed ?: self.snapshot[playbackKey]) doubleValue];',
                       'stringByAppendingString:@"RotationDirection"', 'rotationSpeed',
                       'heartbeatSpeed', 'heartbeatEnabled', 'albumHeartbeatSpeed', 'albumHeartbeatEnabled',
-                      'compactAlbum ? [self.snapshot[@"albumHeartbeatEnabled"] boolValue]'):
+                      'expandedAlbum ? @"albumExpandedHeartbeatEnabled"',
+                      'expandedAlbum ? @"albumExpandedHeartbeatSpeed"'):
             self.assertIn(token, method)
+        self.assertNotIn('ICReadSettings', method)
+        self.assertNotIn('ICWriteSettings', method)
+        self.assertNotIn('ICWriteDecorations', method)
         self.assertIn('ICDecorationImageView', PREFS)
         self.assertIn('self.preview.active = NO', PREFS)
         self.assertIn('const size_t side = 40', PREFS)

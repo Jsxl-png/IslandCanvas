@@ -57,6 +57,7 @@
 #import "../Shared/ICDeviceSupport.h"
 #import "../Shared/ICBuildVersion.h"
 #import "ICMeasuredSignature.h"
+#import "ICWaveformExit.h"
 
 #if defined(__APPLE__) && TARGET_OS_IOS
 /* Declaration only; never use [SAUIElementView class], which would link it. */
@@ -109,6 +110,10 @@ static BOOL ICFiniteRect(CGRect r) {
 @interface ICLayerSnapshot : NSObject
 @property(nonatomic, strong) CALayer *layer;
 @property(nonatomic) BOOL hidden;
+@property(nonatomic, weak) CALayer *originalParent;
+@property(nonatomic, weak) UIView *compactRoot;
+@property(nonatomic, weak) UIWindow *compactWindow;
+@property(nonatomic) CGSize compactSize;
 @end
 @implementation ICLayerSnapshot @end
 
@@ -328,10 +333,18 @@ static BOOL ICLayoutBatchActive, ICLayoutDeferredRefresh, ICLayoutNeedsRevalidat
 static NSUInteger ICLayoutEpoch;
 static CFTimeInterval ICNativeRetryAfter; /* Unstable UIKit updates retry at heartbeat rate, not queue speed. */
 static NSUInteger ICLayoutRestoreCount, ICLayoutReapplyCount, ICLayoutRejectCount;
+static ICLayerSnapshot *ICExitCandidate, *ICExitHeld;
+static CFTimeInterval ICExitLost, ICExitSignalAt;
+static int ICExitSignal;
 static BOOL ICBeginNativeUpdate(void) {
     if (ICLayoutBatchActive) return NO;
     [CATransaction begin];
     ICLayoutBatchActive = YES;
+    // Keep only the single exact, already-replaced attachment across the
+    // original layout. The original still receives its own unmodified layer.
+    ICHostState *prior = ICChosenHost;
+    ICExitCandidate = prior.media.contentVisible && prior.records.count == 1 &&
+        prior.records.firstObject.layer.hidden ? prior.records.firstObject : nil;
     ICLayoutDeferredRefresh = ICLayoutNeedsRevalidate = ICLayoutBatchFailed = NO;
     return YES;
 }
@@ -395,6 +408,9 @@ static void ICInvalidatePlayback(NSString *reason) {
     ++ICPlaybackEpoch;
     ++ICInvalidationCount;
     ICLastPlaybackInvalidation = reason ?: @"unknown";
+    ICExitSignal = [reason isEqual:@"application"] ? ICExitClose :
+        ([reason isEqual:@"playing-negative-or-unknown"] ? ICExitStop : ICExitNone);
+    ICExitSignalAt = ICExitSignal == ICExitNone ? 0 : CACurrentMediaTime();
     ICMetadataDeadline = 0;
     ICClearContinuity();
     ++ICMetadataDeadlineToken;
@@ -511,6 +527,8 @@ static void ICRejectNegativeProbe(ICPlaybackProbe *probe) {
     probe.revoked = YES;
     ++ICInvalidationCount;
     ICLastPlaybackInvalidation = negativeInfo ? @"negative-info" : @"negative-playing";
+    ICExitSignal = negativeInfo && !probe.info.count ? ICExitClose : ICExitStop;
+    ICExitSignalAt = CACurrentMediaTime();
     ICNowPlaying = nil; ICSampleTime = 0; ICPlayingKnown = NO;
     ICMetadataDeadline = 0; ++ICMetadataDeadlineToken;
     ICClearContinuity();
@@ -539,6 +557,7 @@ static void ICCompleteProbe(ICPlaybackProbe *probe, BOOL timeout) {
         ICPlayingKnown = ICMRGetPlaying != NULL;
         ICPlaying = probe.playing;
         ICSampleTime = probe.startedAt;
+        if (ICPlaying && ICNowPlaying.count) ICExitSignal = ICExitNone;
         ICMetadataDeadline = 0;
         ICClearContinuity();
         ++ICMetadataDeadlineToken;
@@ -1116,6 +1135,10 @@ static void ICApplyNative(ICHostState *state, NSArray<ICAttachment *> *attachmen
                 ICLayerSnapshot *record = [ICLayerSnapshot new];
                 record.layer = a.layer;
                 record.hidden = a.layer.hidden;
+                record.originalParent = a.layer.superlayer;
+                record.compactRoot = state.container;
+                record.compactWindow = state.container.window;
+                record.compactSize = state.container.bounds.size;
                 [state.records addObject:record];
             }
             if (!a.layer.hidden) a.layer.hidden = YES;
@@ -1124,6 +1147,7 @@ static void ICApplyNative(ICHostState *state, NSArray<ICAttachment *> *attachmen
     } @finally { [CATransaction commit]; }
     BOOL hidden = epoch == ICLayoutEpoch && state.records.count && !ICLayoutBatchFailed;
     for (ICLayerSnapshot *record in state.records) if (!record.layer.hidden) hidden = NO;
+    if (hidden) state.records.firstObject.compactSize = state.container.bounds.size;
     state.media.contentVisible = hidden;
     state.applyReason = hidden ? @"ready" : @"hidden-commit-invalidated";
 }
@@ -1394,6 +1418,58 @@ static void ICAbandonNativeUpdate(void) {
         @try { [suspended restore]; } @catch (__unused NSException *ignored) { }
     ICQueueRefresh();
 }
+// The dismissal guard owns no decoder and never searches for a new layer.
+// Matching a different host, switching modes or resuming releases it first.
+static void ICReleaseExit(void) {
+    ICLayerSnapshot *old = ICExitHeld;
+    ICExitHeld = nil;
+    BOOL sameOwner = old && old.originalParent && old.layer.superlayer == old.originalParent &&
+        old.compactRoot && old.compactWindow && old.compactRoot.window == old.compactWindow;
+    BOOL inside = NO;
+    for (CALayer *parent = old.layer.superlayer; parent; parent = parent.superlayer)
+        if (parent == old.compactRoot.layer) { inside = YES; break; }
+    if (sameOwner && inside && old.layer.hidden && !ICRecordFor(ICChosenHost, old.layer)) ICRestoreSnapshots(@[old]);
+}
+static void ICSettleExit(BOOL valid) {
+    ICLayerSnapshot *target = ICExitHeld ?: ICExitCandidate;
+    if (!target) return;
+    UIView *root = target.compactRoot;
+    CALayer *layer = target.layer;
+    CGSize before = target.compactSize, after = root.bounds.size;
+    BOOL inside = NO;
+    CALayer *ancestor = layer.superlayer;
+    for (unsigned i = 0; ancestor && i < 24; i++, ancestor = ancestor.superlayer) {
+        if (ancestor == root.layer) { inside = YES; break; }
+    }
+    BOOL eligible = valid && !ICLocked && !target.hidden && [ICSettings[@"enabled"] boolValue] &&
+        ICAsset && [ICSettings[@"mode"] integerValue] != 2 && [ICSettings[@"opacity"] doubleValue] > 0 &&
+        root && target.compactWindow && root.window == target.compactWindow && inside &&
+        layer.superlayer == target.originalParent && ICFiniteRect(layer.bounds) &&
+        layer.bounds.size.width <= 64 && layer.bounds.size.height <= 64 && ICFiniteRect(root.bounds) &&
+        after.width <= 300 && after.height <= 64 && after.width <= before.width + 1 && after.height <= before.height + 1;
+    BOOL shrinking = ICExitContracting(before.width, after.width, before.height, after.height);
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!ICExitHeld) ICExitLost = ICExitSignalAt > 0 ? ICExitSignalAt : now;
+    double remaining = ICExitRemaining(now, ICExitLost, ICExitSignal, shrinking, eligible,
+                                        ICChosenHost != nil, ICPlaybackAllowed());
+    if (remaining <= 0) { ICReleaseExit(); return; }
+    if (!ICExitHeld) {
+        if (layer.hidden) return; // The original implementation now owns this hide.
+        ICExitHeld = target;
+        CFTimeInterval start = ICExitLost;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(fmax(0, .52 - (now - ICExitLost)) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (ICExitHeld && ICExitLost == start) ICReleaseExit();
+        });
+        if (remaining <= .14) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (ICExitHeld && ICExitLost == start) {
+                @try { ICSettleExit(YES); } @catch (__unused NSException *error) { ICReleaseExit(); }
+            }
+        });
+    }
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    @try { if (!layer.hidden) layer.hidden = YES; }
+    @finally { [CATransaction commit]; }
+}
 static void ICFinishNativeUpdate(BOOL settle) {
     @try {
         for (NSUInteger pass = 0; settle && !ICLayoutBatchFailed && pass < 2; ++pass) {
@@ -1414,6 +1490,9 @@ static void ICFinishNativeUpdate(BOOL settle) {
     } @catch (__unused NSException *exception) {
         ICAbandonNativeUpdate();
     } @finally {
+        @try { ICSettleExit(settle && !ICLayoutBatchFailed && !ICLayoutDeferredRefresh && !ICLayoutNeedsRevalidate); }
+        @catch (__unused NSException *error) { ICReleaseExit(); }
+        ICExitCandidate = nil;
         ICLayoutSuspendedHost = nil;
         ICLayoutDeferredRefresh = ICLayoutNeedsRevalidate = ICLayoutBatchFailed = NO;
         ICLayoutBatchActive = NO;
@@ -1666,6 +1745,7 @@ static void ICRefresh(void) {
         NSUInteger compactCount = 0, attachmentCount = 0, musicCount = 0;
         CGFloat bestScore = -1;
         for (ICHostState *state in states) [state.diagnostic removeAllObjects];
+        if (enabled || ICLocked || mode == 2 || ![ICSettings[@"enabled"] boolValue]) ICReleaseExit();
         if (enabled && mode != 2 && !nativeCoolingDown) {
             for (ICHostState *state in states) {
                 UIView *element = state.host;
@@ -1764,7 +1844,7 @@ static void ICReloadSettings(void) {
                  * mode for rollback, but never activate a compatibility window. */
                 NSMutableDictionary *nativeSettings = [settings mutableCopy] ?: [NSMutableDictionary dictionary];
                 nativeSettings[@"mode"] = @1;
-                nativeSettings[@"albumSyncPlayback"] = @([decorationSettings[@"albumSyncPlayback"] boolValue]);
+                nativeSettings[@"albumSyncPlayback"] = @([decorationSettings[@"albumModuleEnabled"] boolValue] && [decorationSettings[@"albumSyncPlayback"] boolValue]);
                 ICSettings = [nativeSettings copy];
                 ICAsset = asset;
                 if (![ICSettings[@"enabled"] boolValue]) ICInvalidatePlayback(@"disabled");

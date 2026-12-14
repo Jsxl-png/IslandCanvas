@@ -3,22 +3,38 @@
 <plist version="1.0">
 <dict>
 	<key>title</key>
-	<string>专辑样式</string>
+	<string>专辑样式独立设置</string>
 	<key>items</key>
 	<array>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>专辑独立样式</string>
+			<string>缩小态专辑</string>
 			<key>footerText</key>
-			<string>缩小/展开素材分别选择；关闭展开替换即恢复原生封面。</string>
+			<string>仅控制本页，关闭不清除选材及参数。此页只调整缩小态专辑。展开态专辑请在首页单独设置。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>label</key>
-			<string>启用专辑装饰</string>
+			<string>启用专辑样式</string>
+			<key>key</key>
+			<string>albumModuleEnabled</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>应用专辑形状、旋转与布局</string>
 			<key>key</key>
 			<string>albumEnabled</string>
 			<key>default</key>
@@ -50,30 +66,6 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>label</key>
-			<string>展开灵动岛专辑</string>
-			<key>key</key>
-			<string>albumExpandedEnabled</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.jsxl.islandcanvas.decorations</string>
-			<key>get</key>
-			<string>readPreferenceValue:</string>
-			<key>set</key>
-			<string>setPreferenceValue:specifier:</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>展开态专辑独立设置…</string>
-			<key>action</key>
-			<string>openExpandedAlbumStyle</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>label</key>
 			<string>隐藏专辑背后遮罩</string>
 			<key>key</key>
 			<string>albumHideBackdrop</string>
@@ -92,7 +84,7 @@
 			<key>label</key>
 			<string>缩小态动画</string>
 			<key>footerText</key>
-			<string>同步播放时左侧跟随右侧GIF速度；心跳仅作用于缩小态专辑。</string>
+			<string>开启同步后，左侧专辑 GIF 跟随缩小态右侧素材的播放速度；关闭后使用下方的播放速度。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -156,7 +148,7 @@
 			<key>label</key>
 			<string>专辑素材</string>
 			<key>footerText</key>
-			<string>图片/GIF≤30 MiB，仍限解码；GIF调速，选材不启用。</string>
+			<string>支持图片和 GIF（最大 30 MiB，受解码限制）。选择素材不会自动启用替换。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

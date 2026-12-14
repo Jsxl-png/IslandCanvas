@@ -220,6 +220,9 @@ BETA12_CHANGED_UNITS = {
 # Beta15 adds only this Shared definition. ICDeleteAsset keeps its frozen hash
 # after assert_beta15_delete_delta reverses ONLY the three exact audited edits.
 BETA15_ADDED_UNITS = {'ICDeleteAssetWithCleanup'}
+BETA18_ADDED_THUMBNAIL_UNITS = {
+    'ICThumbnailStatAllowed', 'ICThumbnailSameFile', 'ICThumbnailReadFD', 'ICThumbnailDecodeData'
+}
 
 
 def defaults_entries():
@@ -645,7 +648,17 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         locked_reader = block(DECORATIONS_SOURCE, 'static NSDictionary *ICReadDecorationsLocked(')
         self.assertIn('if (!ICDecorationSynchronize()) return nil;', locked_reader)
         self.assertIn('CFPreferencesCopyMultiple(NULL, ICDecorationApplicationID(),', locked_reader)
-        self.assertIn('return ICNormalizeDecorations(raw);', locked_reader)
+        self.assertIn('NSDictionary *stored = ICNormalizeDecorations(raw);', locked_reader)
+        self.assertIn('if (!stored) return nil;', locked_reader)
+        self.assertIn('NSMutableDictionary *active = [stored mutableCopy];', locked_reader)
+        self.assertIn('if (![stored[@"enabled"] boolValue])', locked_reader)
+        self.assertIn('active[@"recordingEnabled"] = active[@"albumModuleEnabled"] = active[@"albumExpandedEnabled"] = @NO;', locked_reader)
+        self.assertIn('![stored[@"independentSwitches"] boolValue]', locked_reader)
+        self.assertIn('active[@"albumModuleEnabled"] = @([stored[@"albumEnabled"] boolValue] || [stored[@"albumReplacementEnabled"] boolValue]);', locked_reader)
+        self.assertNotIn('active[@"albumEnabled"] =', locked_reader)
+        self.assertIn('return [active copy];', locked_reader)
+        self.assertNotRegex(uncomment(locked_reader), r'CFPreferencesSet|ICWriteDecorations|PostNotification|notify_post')
+        self.assertNotRegex(uncomment(locked_reader), r'(?:stored|active)\[@"\w*SelectedID"\]\s*=')
 
     def test_beta15_decoration_clear_mutates_only_current_matching_ids_not_switches(self):
         body = block(DECORATIONS_SOURCE, 'BOOL ICClearDecorationSelectionsMatchingAsset(')
@@ -816,7 +829,8 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         # video removal + initializer rewrite. Inventory every definition, keep
         # original hashes for every unchanged unit, enumerate changed units.
         units = source_units(SOURCE)
-        self.assertEqual(set(units), set(UNCHANGED_HASHES) | BETA12_CHANGED_UNITS | BETA15_ADDED_UNITS)
+        self.assertEqual(set(units), set(UNCHANGED_HASHES) | BETA12_CHANGED_UNITS | BETA15_ADDED_UNITS | BETA18_ADDED_THUMBNAIL_UNITS)
+        self.assertFalse((set(UNCHANGED_HASHES) | BETA12_CHANGED_UNITS | BETA15_ADDED_UNITS) & BETA18_ADDED_THUMBNAIL_UNITS)
         self.assertFalse(set(UNCHANGED_HASHES) & BETA12_CHANGED_UNITS)
         self.assertFalse((set(UNCHANGED_HASHES) | BETA12_CHANGED_UNITS) & BETA15_ADDED_UNITS)
         historical_delete = self.assert_beta15_delete_delta(units)
