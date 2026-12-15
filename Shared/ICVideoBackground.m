@@ -39,7 +39,7 @@ NSDictionary<NSString *, id> *ICVideoBackgroundDefaults(void) {
         @"compactSelectedID":@"", @"expandedSelectedID":@"", @"selectedSideID":@"", @"sideEnabled":@NO,
         @"sharedBackground":@YES, @"shareBackground":@YES, @"opacity":@1.0,
         @"compactEnabled":@YES, @"expandedEnabled":@YES, @"fitMode":@0,
-        @"hideWhenLocked":@YES, @"hideBlackPill":@YES, @"hideNotificationBackground":@NO};
+        @"hideWhenLocked":@YES, @"hideBlackPill":@YES};
 }
 static NSSet *ICVBSettingKeys(void) {
     static NSSet *keys; static dispatch_once_t once;
@@ -62,7 +62,7 @@ static NSDictionary *ICVBNormalize(NSDictionary *raw) {
     NSDictionary *defaults = ICVideoBackgroundDefaults();
     NSMutableDictionary *result = [defaults mutableCopy];
     for (NSString *key in @[@"enabled",@"compactEnabled",@"expandedEnabled",@"sideEnabled",@"hideWhenLocked",
-        @"hideBlackPill",@"hideNotificationBackground"]) {
+        @"hideBlackPill"]) {
         id value = raw[key]; if (value) {
             if (![value isKindOfClass:NSNumber.class] || ([value doubleValue] != 0 && [value doubleValue] != 1)) return nil;
             result[key] = @([value boolValue]);

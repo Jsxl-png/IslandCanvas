@@ -4,6 +4,19 @@ This is a static check, not a device installation or runtime test.
 """
 import hashlib, json, pathlib, plistlib, re, stat, struct, subprocess, sys, tempfile
 
+NOTIFICATION_ASSETS = {
+    'ListIcon.png': (29, 'f46fc830df4918dbb4fab272b5e6e22e9db5eccc56e5b0634cfb8633d4285a58'),
+    'ListIcon@2x.png': (58, 'df6cd116886220292bfd5f41ec61358aff272e7b31b38881c5da767d7fb8731b'),
+    'ListIcon@3x.png': (87, 'b284cef04653ef63db26085877b1628fe8ddebdc59ce34f590d367ad9044bc2d'),
+    'avatar.png': (60, '4a400f2dc4e0ee9fedded9d439187a1cb181cd019cb51d312a2c00ff3bf70c12'),
+    'avatar@2x.png': (120, 'a1f54ffbd9c7987283793bcac4781e4529cc78fe3faee397589a01f44de3437e'),
+    'avatar@3x.png': (180, 'd66358a2e83ca62c5e736ec373b19e8411c6f1cc0fc7cf46c6b006db1f7bc691'),
+    'custom-icon.png': (96, '3f79dabd8378e21316d661bdfc86cab7c4e39b42aed6f7e24bc32090631e9225'),
+    'custom-icon@2x.png': (192, '011f0c77b3e42a34d76cec41df5020d0d602350ff1340fc541b488299d19997a'),
+    'custom-icon@3x.png': (288, '2d320acf57cb572ab9f227f5f59b2b88437016b63dd0f5ee0c9e2e023a142d37'),
+}
+NOTIFICATION_NOTICE_SHA256 = '63c7dc5434574031c0251e013959263f8ce119385689bc8eaa4f97ffc1fa30e2'
+
 
 def require(condition, message='Package contract failed'):
     # Explicit checks remain active under python -O.
@@ -46,6 +59,45 @@ def check_plist_resource(resource, expected):
             plistlib.dumps(source, fmt=plistlib.FMT_XML, sort_keys=True),
             ('Packaged decoration resource differs from source', resource.name))
     return parsed
+
+
+def check_notification_assets(bundle, source_root):
+    source = source_root / 'prefs/Resources/NotificationFlight'
+    staged = bundle / 'NotificationFlight'
+    for name, (points, expected_sha256) in NOTIFICATION_ASSETS.items():
+        source_file, staged_file = source / name, staged / name
+        require(source_file.is_file() and not source_file.is_symlink(), ('Missing source notification asset', name))
+        require(staged_file.is_file() and not staged_file.is_symlink(), ('Missing packaged notification asset', name))
+        data = staged_file.read_bytes()
+        require(data == source_file.read_bytes(), ('Packaged notification asset differs from source', name))
+        require(hashlib.sha256(data).hexdigest() == expected_sha256, ('Notification asset identity mismatch', name))
+        require(data.startswith(b'\x89PNG\r\n\x1a\n'), ('Notification asset is not PNG', name))
+        require(struct.unpack('>II', data[16:24]) == (points, points), ('Notification asset dimensions mismatch', name))
+    notice = source_root / 'ThirdParty/NotificationIconFlight/NOTICE.md'
+    require(notice.is_file() and hashlib.sha256(notice.read_bytes()).hexdigest() == NOTIFICATION_NOTICE_SHA256,
+            'ThirdParty notification NOTICE identity mismatch')
+
+
+def check_notification_runtime_asset(library, source_root):
+    relative = 'Library/MobileSubstrate/DynamicLibraries/IslandCanvasNotificationFlight.bundle/Danmu.png'
+    packaged = library / 'MobileSubstrate/DynamicLibraries/IslandCanvasNotificationFlight.bundle/Danmu.png'
+    source = source_root / 'layout' / relative
+    require(packaged.parent.is_dir() and not packaged.parent.is_symlink(), 'Missing regular notification runtime bundle')
+    require(packaged.is_file() and not packaged.is_symlink(), 'Missing regular notification runtime image')
+    data = packaged.read_bytes()
+    require(data.startswith(b'\x89PNG\r\n\x1a\n'), 'Runtime notification image is not PNG')
+    require(data == source.read_bytes(), 'Runtime notification image differs from source')
+    require(hashlib.sha256(data).hexdigest() == '8e29c3c8caa8e0314aa4a458dd361638263b3b2ab92c1ccd8524bea7a103b112',
+            'Runtime notification image identity mismatch')
+
+
+def check_notification_runtime_slice(binary):
+    # Presence evidence only, never a claim that the hook ran on a device.
+    for marker in (b'com.jsxl.islandcanvas.notificationflight',
+                   b'com.jsxl.islandcanvas.notificationflight/changed',
+                   b'IslandCanvasNotificationFlight.bundle',
+                   b'postNotificationWithRequest:'):
+        require(marker in binary, ('Notification runtime missing from tweak slice', marker))
 
 
 def macho_slices(blob):
@@ -102,7 +154,7 @@ def check(scheme, deb):
         subprocess.run(['dpkg-deb', '-x', str(deb), str(root)], check=True)
         arch = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Architecture'], text=True).strip()
         version = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip()
-        require(version == '0.1.0~beta19', ('Wrong Debian version', version))
+        require(version == '0.1.0~beta20', ('Wrong Debian version', version))
         require(arch == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), arch)
         source_root = pathlib.Path(__file__).resolve().parents[1]
         control_root = root / '_control'
@@ -131,8 +183,8 @@ def check(scheme, deb):
         require('expandedEnabled' in keys and 'expandedMode' not in keys and all(k.startswith('expanded') for k in keys), 'Expanded keys not isolated')
         entry_filter = plistlib.loads((library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist').read_bytes())
         require(set(entry_filter['Filter']['Bundles']) == {'com.apple.springboard', 'com.apple.MediaRemoteUI'}, 'Incorrect process filter')
-        require(info['CFBundleShortVersionString'] == '0.1.0-beta.19', 'Wrong Preferences display version')
-        require(info['CFBundleVersion'] == '19', 'Wrong Preferences build')
+        require(info['CFBundleShortVersionString'] == '0.1.0-beta.20', 'Wrong Preferences display version')
+        require(info['CFBundleVersion'] == '20', 'Wrong Preferences build')
         for marker in (b'ICExpandedState', b'ICExpandedMediaView', b'MRUActivityNowPlayingView', b'bridge-request.plist'):
             for binary in macho_slices(dylib.read_bytes()):
                 require(marker in binary, ('Expanded integration missing in slice', marker))
@@ -145,11 +197,26 @@ def check(scheme, deb):
         require(not (bundle / 'Decorations.plist').exists(), 'Obsolete intermediate settings page')
         require(not any(x.get('action') == 'openExpandedAlbumStyle' for x in album['items']), 'Nested link')
         home = plistlib.loads((bundle / 'Root.plist').read_bytes())
-        routes = ['Compact', 'Expanded', 'ExpandedAlbumStyle', 'RecordingStyle', 'AlbumStyle', 'VideoBackground']
+        routes = ['Compact', 'Expanded', 'ExpandedAlbumStyle', 'RecordingStyle', 'AlbumStyle', 'VideoBackground', 'NotificationFlight']
         links = [x for x in home['items'] if x.get('cell') == 'PSLinkCell']
         require([(x.get('detail'), x.get('ICHomeIcon')) for x in links] ==
-                [('IC'+r+'ListController', r) for r in routes[:-1]] +
-                [('ICVideoBackgroundListController', 'VideoBackground')], 'Wrong direct settings routes/icons')
+                [('IC'+r+'ListController', r) for r in routes], 'Wrong direct settings routes/icons')
+        require(not (bundle / 'NotificationFlight.plist').exists(),
+                'Notification settings page is a dynamic controller, not a specifier plist')
+        notification_markers = (
+            b'ICNotificationFlightListController',
+            b'com.jsxl.islandcanvas.notificationflight',
+            b'Enabled', b'IslandEnabled', b'FlightTrailEnabledV3',
+            b'FlightTrailStyleV10', b'FlightCount',
+            b'NotificationFlight/avatar', b'NotificationFlight/ListIcon',
+        )
+        for binary in macho_slices(prefs.read_bytes()):
+            for marker in notification_markers:
+                require(marker in binary, ('Notification settings missing from Preferences slice', marker))
+        check_notification_assets(bundle, source_root)
+        check_notification_runtime_asset(library, source_root)
+        for notification_slice in macho_slices(dylib.read_bytes()):
+            check_notification_runtime_slice(notification_slice)
         for item in expanded_album['items']:
             if item.get('key') in ('albumExpandedScale', 'albumExpandedRightScale'):
                 require(item.get('max') == 5, 'Expanded scale cap mismatch')

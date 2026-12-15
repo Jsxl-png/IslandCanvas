@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'src/ICRecordingDecorations.m'
 text = SOURCE.read_text()
 media = (ROOT / 'Shared/ICDecorationMedia.m').read_text()
+preview = (ROOT / 'prefs/ICDecorationMaterialController.m').read_text()
 
 def block(source, name):
     match = re.search(r'\b' + re.escape(name) + r'\([^;{}]*\)\s*\{', source)
@@ -28,9 +29,11 @@ def block(source, name):
 
 reload = block(text, 'ICRReload')
 start = block(text, 'ICRStartReload')
+validate = block(text, 'ICRValidateMaterial')
+playback = block(text, 'ICRPlaybackSpeed')
+compact_speed_gate = block(text, 'ICRNeedsCompactSpeed')
 prepare = block(media, 'ICDecorationPrepareAsset')
 reader = block(media, 'ICDecorationReadMaterial')
-validate = block(text, 'ICRValidateMaterial')
 authorization = block(text, 'ICRCheckAuthorization')
 revoke = block(text, 'ICRRevokeCurrent')
 reconcile = text.split('- (void)reconcile {', 1)[1].split('- (void)dealloc', 1)[0]
@@ -108,6 +111,23 @@ checks = {
         'ICDMReadFD(fd, &length)' in reader and 'st->st_size <= IC_DM_BYTES' in media,
     'weak host registry': 'weakObjectsHashTable' in text,
     'settings domain notification': 'ICDecorationsChangedNotification' in text,
+    'effective compact album clock is shared by both recording island roles and preview':
+        'ICRResolvePlaybackSpeed(' in playback and
+        'ICRResolvePlaybackSpeed(YES, followsCompactMedia' in preview and
+        'ICRecordingPlayback.h' in preview and
+        'return [settings[@"recordingSyncCompactPlayback"] boolValue] &&' in compact_speed_gate and
+        'ICRSceneLeading' in text and 'ICRSceneMinimal' in text and
+        'overlay.playbackSpeed != expectedSnapshot.playbackSpeed' in reconcile,
+    'playback speed is read before decode and stable-checked before snapshot commit':
+        'NSDictionary *compactSettings = ICRNeedsCompactSpeed(settings) ? ICReadSettings() : nil;' in start and
+        'NSDictionary *finalCompactSettings = ICRNeedsCompactSpeed(settings) ? ICReadSettings() : nil;' in start and
+        'BOOL compactSpeedStable = !ICRNeedsCompactSpeed(settings)' in start and
+        'compactSpeedStable && ICRFramesValid(asset.frames)' in start and
+        '|| !compactSpeedStable) ICRReload();' in start,
+    'periodic recovery detects missed shared media-speed notifications':
+        'BOOL playbackSpeedMatch = ICRPlaybackSpeed(settings, compactPlaybackSpeed) == snapshot.playbackSpeed;' in validate and
+        '[settings isEqualToDictionary:snapshot.settings] && playbackSpeedMatch' in validate and
+        '(!valid || !settingsMatch)' in validate,
     'owned transparent excluded from recapture': 'ICRCaptureImage(self.ownsImage, latest == self.transparent,' in text,
     'reuse retires identity and both old slots': all(s in text for s in (
         'ICRRetire(host, stale.element)', '[state restore]; state.element = nil;',
@@ -160,10 +180,11 @@ checks = {
         '[canonical isEqualToString:previous.identifier]' in prepare and
         '[snapshot isEqualToData:previous.material]' in prepare and
         'return previous;' in prepare,
-    'final settings and current generation both guard install':
-        '[settings isEqual:finalSettings] && ICRFramesValid(asset.frames)' in start and
+    'final settings, shared speed and generation guard install':
+        '[settings isEqual:finalSettings] && compactSpeedStable && ICRFramesValid(asset.frames)' in start and
+        'BOOL compactSpeedStable = !ICRNeedsCompactSpeed(settings)' in start and
         bool(re.search(r'if \(ICRAcceptGeneration\(generation, ICRGeneration\)\)\s*\{\s*ICRCurrent = snapshot; ICRVisit\(NO\);', start)) and
-        'if (![settings isEqual:finalSettings]) ICRReload();' in start and
+        'if (![settings isEqual:finalSettings] || !compactSpeedStable) ICRReload();' in start and
         'if (ICRReloadQueued) ICRStartReload();' in start,
     'validation cannot revoke a newer snapshot or generation':
         'if (!ICRAcceptGeneration(generation, ICRGeneration) || ICRCurrent != snapshot) return;' in validate and
@@ -219,7 +240,7 @@ harness = r'''
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
-''' + helpers + r'''
+''' + '#include "' + str(ROOT / 'Shared/ICRecordingPlayback.h') + '"\n' + helpers + r'''
 int main(void) {
  const char *path="/System/Library/CoreServices/SpringBoard.app/SpringBoard";
  assert(ICRActor("com.apple.springboard","SpringBoard",path,501,501,16));
@@ -249,6 +270,14 @@ int main(void) {
  assert(!ICRAuthorizationAllows(1,1,1,0));
  assert(ICRRetryMissing(0,0));
  assert(!ICRRetryMissing(1,0)); assert(!ICRRetryMissing(0,1)); assert(!ICRRetryMissing(1,1));
+ // Production shared resolver: the two island hosts receive one snapshot clock.
+ assert(ICRResolvePlaybackSpeed(0,0,1.5,2.0,3.0)==1.5);
+ assert(ICRResolvePlaybackSpeed(1,1,1.5,2.0,3.0)==3.0);
+ assert(ICRResolvePlaybackSpeed(1,0,1.5,2.0,3.0)==2.0);
+ assert(ICRResolvePlaybackSpeed(1,1,1.5,2.0,NAN)==1.5);
+ assert(ICRResolvePlaybackSpeed(1,0,1.5,NAN,3.0)==1.5);
+ assert(ICRResolvePlaybackSpeed(0,1,NAN,2.0,3.0)==1.0);
+ assert(ICRResolvePlaybackSpeed(1,1,1.5,2.0,99.0)==1.5);
  assert(fabs(ICRScale(1.25)-1.25)<1e-9);
  assert(ICRScale(-9)==0.5 && ICRScale(7)==5 && ICRScale(NAN)==1);
  assert(ICROffset(-9)==-5 && ICROffset(9)==5 && ICROffset(INFINITY)==0);

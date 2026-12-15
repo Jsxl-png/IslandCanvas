@@ -23,16 +23,18 @@ recording_switch = next(item for item in recording_items if item.get("key") == "
 
 required_keys = {
     "enabled", "compactEnabled", "expandedEnabled", "sideEnabled", "hideWhenLocked",
-    "sharedBackground", "opacity", "fitMode", "hideBlackPill", "hideNotificationBackground",
+    "sharedBackground", "opacity", "hideBlackPill",
 }
 assert required_keys <= video_keys, f"missing video preference keys: {required_keys - video_keys}"
 assert "ICVideoBackgroundSelectionKeyForScope" in VIDEO
+assert "fitMode" not in video_keys
 assert "speed" not in video_keys and "speed" not in VIDEO and "editSpeed" not in HEADER
+assert "fitMode" not in (ROOT / "src/ICVideoBackgroundRuntime.m").read_text()
 assert any(item.get("cellClass") == "ICVideoOpacitySliderCell" and item.get("key") == "opacity"
            and item.get("min") == 0.0 and item.get("max") == 1.0 for item in video_items)
 assert {"openCompactLibrary", "openExpandedLibrary", "openSideLibrary"} <= video_actions
-assert {"openCompactVideoLibrary", "openExpandedVideoLibrary", "openSideVideoLibrary",
-        "chooseVideoBackgroundDirectory"} <= root_actions
+assert not (root_actions - {None}), f"homepage actions should be empty: {root_actions}"
+assert "openCompactVideoLibrary" not in ROOT_M and "chooseVideoBackgroundDirectory" not in ROOT_M
 assert "ICVideoBackgroundLibraryScopeCompact" in VIDEO and "ICVideoBackgroundLibraryScopeExpanded" in VIDEO
 assert "ICVideoBackgroundLibraryScopeSide" in VIDEO and "ICVideoBackgroundLibraryScopeShared" in VIDEO
 assert "ICVideoBackgroundListMaterials(scope)" in VIDEO
@@ -59,8 +61,12 @@ assert "canOpenURL:url" in VIDEO and "openURL:url" in VIDEO
 assert "filza://view/" in VIDEO and "stringByAddingPercentEncodingWithAllowedCharacters:unreserved" in VIDEO
 assert "复制路径" in VIDEO and "UIPasteboard.generalPasteboard.string=path" in VIDEO
 assert "LSApplicationQueriesSchemes" in INFO and "filza" in INFO["LSApplicationQueriesSchemes"]
-assert "透明横幅背景" in str(video_items) and "横幅文字和触控操作保留" in str(video_items)
-assert "移除黑色胶囊背景" in str(video_items) and "隐私指示器、内容和命中区域都保留" in str(video_items)
+assert "hideNotificationBackground" not in video_keys
+assert "hideBlackPill" in video_keys
+assert any(item.get("label", "").startswith("实际隐藏灵动岛黑色药丸") and item.get("key") == "hideBlackPill"
+           for item in video_items)
+assert "hideNotificationBackground" not in (ROOT / "src/ICVideoBackgroundRuntime.m").read_text()
+assert "ICVBInstallBanner" not in (ROOT / "src/ICVideoBackgroundRuntime.m").read_text()
 assert recording_switch["default"] is False
 assert recording_switch.get("get") == "readPreferenceValue:"
 assert recording_switch.get("set") == "setPreferenceValue:specifier:"

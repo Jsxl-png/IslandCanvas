@@ -3,6 +3,7 @@
 #import "../Shared/ICDecorationMedia.h"
 #import "../Shared/ICDecorations.h"
 #import "../Shared/ICShared.h"
+#import "../Shared/ICRecordingPlayback.h"
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ImageIO/ImageIO.h>
@@ -503,8 +504,11 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
                 [ICSelectedExpandedAsset()[@"id"] isEqualToString:settings[@"expandedSelectedID"]])
                 syncedSpeed = settings[@"expandedSpeed"];
         } else if ([key isEqualToString:@"recordingSelectedID"] && [snapshot[@"recordingSyncCompactPlayback"] boolValue]) {
-            syncedSpeed = [snapshot[@"albumSyncPlayback"] boolValue] ?
-                ICReadSettings()[@"speed"] : snapshot[@"albumPlaybackSpeed"];
+            BOOL followsCompactMedia = [snapshot[@"albumSyncPlayback"] boolValue];
+            double compactSpeed = followsCompactMedia ? [ICReadSettings()[@"speed"] doubleValue] : NAN;
+            syncedSpeed = @(ICRResolvePlaybackSpeed(YES, followsCompactMedia,
+                [snapshot[@"recordingPlaybackSpeed"] doubleValue],
+                [snapshot[@"albumPlaybackSpeed"] doubleValue], compactSpeed));
         } else if ([key isEqualToString:@"albumSelectedID"] && [snapshot[@"albumSyncPlayback"] boolValue]) {
             syncedSpeed = ICReadSettings()[@"speed"] ?: @1.0;
         }

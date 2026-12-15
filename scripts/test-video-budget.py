@@ -50,6 +50,9 @@ int main(void) {
         for token in ('ICVBUseProxy(size.width,size.height,track.nominalFrameRate)',
                       'ICVBWarm && media.highLoad','ICVBCoolTicket!=token',
                       'candidate.parked && candidate.parkToken==ticket',
+                      'ICVBApplyPending(main)','ICVBHostCornerRadius(host,host.bounds.size.height)',
+                      'presentation?:host.layer','UIViewContentModeScaleAspectFill',
+                      'AVLayerVideoGravityResizeAspectFill','1400LL*NSEC_PER_MSEC',
                       'media.parked=NO; ++media.parkToken;',
                       '[media.player pause]; media.parked=YES;',
                       'if (same && wanted.count && !ICVBAgain)',
@@ -57,7 +60,9 @@ int main(void) {
             self.assertIn(token,video)
         record=(ROOT/'src/ICRecordingDecorations.m').read_text()
         for token in ('recordingSyncCompactPlayback','albumSyncPlayback','albumPlaybackSpeed',
-                      'ICReadSettings()[@"speed"]', 'expectedSnapshot.playbackSpeed',
+                      'ICRResolvePlaybackSpeed(', 'ICRNeedsCompactSpeed(settings)',
+                      'BOOL compactSpeedStable', 'playbackSpeedMatch = ICRPlaybackSpeed(settings, compactPlaybackSpeed)',
+                      'expectedSnapshot.playbackSpeed', 'ICRSceneLeading', 'ICRSceneMinimal',
                       'prior.overlay.superview==old.host && ICRVisible(prior.overlay)',
                       'objc_getAssociatedObject(current,slot)!=old'):
             self.assertIn(token,record)

@@ -18,15 +18,15 @@ extern void MSHookMessageEx(Class, SEL, IMP, IMP *);
 #import "../Shared/ICVideoBudget.h"
 
 
-static Class ICVBHostClass, ICVBNotificationRootClass;
-static IMP ICVBLayoutOriginal, ICVBMoveOriginal, ICVBNotificationLayoutOriginal, ICVBNotificationMoveOriginal;
-static NSHashTable *ICVBStates, *ICVBNotificationRoots;
+static Class ICVBHostClass;
+static IMP ICVBLayoutOriginal, ICVBMoveOriginal;
+static NSHashTable *ICVBStates;
 static NSDictionary *ICVBConfig;
 static dispatch_queue_t ICVBIO;
 static NSUInteger ICVBGeneration;
 static BOOL ICVBReading, ICVBAgain, ICVBRefreshing, ICVBRefreshQueued, ICVBLocked = YES, ICVBDisplayOff;
 static int ICVBLockToken = -1, ICVBDisplayToken = -1;
-static char ICVBStateKey, ICVBNotificationStateKey;
+static char ICVBStateKey;
 static int ICVBMode;
 static BOOL ICVBWarm;
 static NSUInteger ICVBCoolTicket;
@@ -34,7 +34,6 @@ static void ICVBRefresh(void);
 static void ICVBRequestRefresh(void);
 static void ICVBRead(void);
 static void ICVBInstall(void);
-static void ICVBInstallBanner(void);
 static void ICVBRemoveSnapshot(NSString *snapshot) {
     if (!snapshot.length) return;
     dispatch_async(ICVBIO, ^{ [[NSFileManager defaultManager] removeItemAtPath:snapshot.stringByDeletingLastPathComponent error:nil]; });
@@ -50,12 +49,15 @@ static void ICVBRemoveSnapshot(NSString *snapshot) {
 @property(nonatomic,strong) AVAsset *asset;
 @property(nonatomic,strong) AVQueuePlayer *player;
 @property(nonatomic,strong) AVPlayerLooper *looper;
+@property(nonatomic,strong) id stallObserver;
 - (void)stop;
 @end
 @implementation ICVBMedia
 - (void)stop {
     if (!self.player) return;
     self.parked=NO; ++self.parkToken;
+    if (self.stallObserver) [[NSNotificationCenter defaultCenter] removeObserver:self.stallObserver];
+    self.stallObserver=nil;
     [self.player pause]; [self.looper disableLooping]; [self.player removeAllItems];
     self.looper = nil; self.player = nil;
 }
@@ -66,6 +68,22 @@ static NSSet<NSNumber *> *ICVBWanted;
 static NSTimer *ICVBWatchdog;
 
 
+static BOOL ICVBDarkBackdropColor(CGColorRef color) {
+    if (!color || CGColorGetAlpha(color)<.5) return NO;
+    CGColorSpaceRef space=CGColorGetColorSpace(color);
+    CGColorSpaceModel model=space?CGColorSpaceGetModel(space):kCGColorSpaceModelUnknown;
+    const CGFloat *components=CGColorGetComponents(color);
+    size_t count=CGColorGetNumberOfComponents(color);
+    CGFloat r=0,g=0,b=0,a=CGColorGetAlpha(color);
+    if (model==kCGColorSpaceModelMonochrome && count>=2) r=g=b=components[0];
+    else if ((model==kCGColorSpaceModelRGB || model==kCGColorSpaceModelXYZ) && count>=4) {
+        r=components[0];g=components[1];b=components[2];
+    } else {
+        UIColor *converted=[UIColor colorWithCGColor:color];
+        if (![converted getRed:&r green:&g blue:&b alpha:&a]) return NO;
+    }
+    return a>=.5 && isfinite(r) && isfinite(g) && isfinite(b) && MAX(r,MAX(g,b))<.10;
+}
 @interface ICVBState : NSObject
 @property(nonatomic,weak) UIView *host;
 @property(nonatomic,strong) UIView *surface;
@@ -74,6 +92,9 @@ static NSTimer *ICVBWatchdog;
 @property(nonatomic,weak) ICVBMedia *media;
 @property(nonatomic,strong) UIColor *originalColor;
 @property(nonatomic,strong) UIColor *appliedClear;
+@property(nonatomic,strong) id originalLayerColor;
+@property(nonatomic,strong) id appliedLayerColor;
+@property(nonatomic) CFTimeInterval transitionDeadline;
 @property(nonatomic) CGRect previousBounds, previousFrame, rect;
 @property(nonatomic) BOOL visible, observedVisible, playing;
 @property(nonatomic,weak) UIWindow *window;
@@ -83,20 +104,27 @@ static NSTimer *ICVBWatchdog;
 @end
 @implementation ICVBState
 - (void)clearPill:(BOOL)clear {
-    UIView *host = self.host;
-    if (self.appliedClear && host.backgroundColor != self.appliedClear) {
-        self.appliedClear = nil; self.originalColor = nil;
-    }
+    UIView *host=self.host;
+    BOOL ownsView=self.appliedClear && (host.backgroundColor==self.appliedClear || [host.backgroundColor isEqual:self.appliedClear]);
+    CGColorRef layer=host.layer.backgroundColor;
+    BOOL ownsLayer=self.appliedLayerColor && layer && CGColorEqualToColor(layer,(__bridge CGColorRef)self.appliedLayerColor);
     if (!clear) {
-        if (self.appliedClear && host.backgroundColor == self.appliedClear) host.backgroundColor = self.originalColor;
-        self.appliedClear = nil; self.originalColor = nil; return;
+        if (ownsView) host.backgroundColor=self.originalColor;
+        if (ownsLayer) host.layer.backgroundColor=(__bridge CGColorRef)self.originalLayerColor;
+        self.appliedClear=nil;self.originalColor=nil;self.appliedLayerColor=nil;self.originalLayerColor=nil;
+        return;
     }
-    if (!self.appliedClear) {
-        CGFloat r=0,g=0,b=0,a=0; UIColor *color=host.backgroundColor;
-        if ([color getRed:&r green:&g blue:&b alpha:&a] && MAX(r,MAX(g,b))<.10 && a>.5) {
-            self.originalColor=color; host.backgroundColor=UIColor.clearColor; self.appliedClear=host.backgroundColor;
-        }
-    }
+    if (ownsView || ownsLayer) return;
+    self.appliedClear=nil;self.originalColor=nil;self.appliedLayerColor=nil;self.originalLayerColor=nil;
+    UIColor *viewColor=host.backgroundColor;
+    layer=host.layer.backgroundColor;
+    if (!ICVBDarkBackdropColor(viewColor.CGColor) && !ICVBDarkBackdropColor(layer)) return;
+    self.originalColor=viewColor;
+    self.originalLayerColor=layer?(__bridge id)layer:nil;
+    host.backgroundColor=UIColor.clearColor;
+    if (ICVBDarkBackdropColor(layer)) host.layer.backgroundColor=UIColor.clearColor.CGColor;
+    self.appliedClear=host.backgroundColor;
+    self.appliedLayerColor=host.layer.backgroundColor?(__bridge id)host.layer.backgroundColor:nil;
 }
 - (void)stop {
     if (self.appliedClear) [self clearPill:NO];
@@ -281,52 +309,24 @@ static ICVBMedia *ICVBLoad(ICVideoBackgroundScope scope, NSString *identifier, I
     return media;
 }
 
-// Only a full-size direct backdrop on a known banner root is eligible.
-@interface ICVBBanner : NSObject
-@property(nonatomic,weak) UIVisualEffectView *backdrop;
-@property(nonatomic,strong) UIVisualEffect *saved;
+static CGFloat ICVBHostCornerRadius(UIView *host,CGFloat height) {
+    CALayer *presentation=(CALayer *)host.layer.presentationLayer;
+    CGFloat radius=(presentation?:host.layer).cornerRadius;
+    if (!(radius>0 && isfinite(radius))) radius=MIN(height/2,44);
+    return radius;
+}
+@interface ICVBVideoSurface : UIView
+@property(nonatomic,weak) AVPlayerLayer *videoLayer;
 @end
-@implementation ICVBBanner
+@implementation ICVBVideoSurface
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (self.videoLayer && !CGRectEqualToRect(self.videoLayer.frame,self.bounds)) self.videoLayer.frame=self.bounds;
+    UIView *host=self.superview;
+    CGFloat radius=ICVBHostCornerRadius(host,self.bounds.size.height);
+    if (self.layer.cornerRadius!=radius) self.layer.cornerRadius=radius;
+}
 @end
-static void ICVBUpdateBanner(UIView *root) {
-    if (!NSThread.isMainThread || object_getClass(root)!=ICVBNotificationRootClass) return;
-    ICVBBanner *record=objc_getAssociatedObject(root,&ICVBNotificationStateKey);
-    BOOL enabled=root.window && ICVBMode && [ICVBConfig[@"enabled"] boolValue] && [ICVBConfig[@"hideNotificationBackground"] boolValue];
-    UIVisualEffectView *effect=nil;
-    if (enabled) {
-        [ICVBNotificationRoots addObject:root];
-        UIView *first=root.subviews.firstObject;
-        if ([first isKindOfClass:UIVisualEffectView.class] && CGRectEqualToRect(first.frame,root.bounds)) effect=(id)first;
-    }
-    if (record && (record.backdrop!=effect || !effect || effect.effect)) {
-        if (record.backdrop.superview==root && !record.backdrop.effect) record.backdrop.effect=record.saved;
-        objc_setAssociatedObject(root,&ICVBNotificationStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC); record=nil;
-    }
-    if (!record && [effect.effect isKindOfClass:UIBlurEffect.class]) {
-        record=[ICVBBanner new]; record.backdrop=effect; record.saved=effect.effect;
-        objc_setAssociatedObject(root,&ICVBNotificationStateKey,record,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        effect.effect=nil;
-    }
-}
-static void ICVBBannerLayout(id o,SEL cmd) {
-    ((void(*)(id,SEL))ICVBNotificationLayoutOriginal)(o,cmd); ICVBUpdateBanner(o);
-}
-static void ICVBBannerMove(id o,SEL cmd) {
-    ((void(*)(id,SEL))ICVBNotificationMoveOriginal)(o,cmd); ICVBUpdateBanner(o);
-}
-static void ICVBInstallBanner(void) {
-    if (ICVBNotificationRootClass || ![ICVBConfig[@"hideNotificationBackground"] boolValue]) return;
-    Class cls=NSClassFromString(@"BNContentViewControllerView");
-    if (!cls || ![cls isSubclassOfClass:UIView.class]) return;
-    Method layout=class_getInstanceMethod(cls,@selector(layoutSubviews)), move=class_getInstanceMethod(cls,@selector(didMoveToWindow));
-    if (!layout || !move || method_getNumberOfArguments(layout)!=2 || method_getNumberOfArguments(move)!=2 ||
-        method_getTypeEncoding(layout)[0]!='v' || method_getTypeEncoding(move)[0]!='v') return;
-    class_addMethod(cls,@selector(layoutSubviews),method_getImplementation(layout),method_getTypeEncoding(layout));
-    class_addMethod(cls,@selector(didMoveToWindow),method_getImplementation(move),method_getTypeEncoding(move));
-    MSHookMessageEx(cls,@selector(layoutSubviews),(IMP)ICVBBannerLayout,&ICVBNotificationLayoutOriginal);
-    MSHookMessageEx(cls,@selector(didMoveToWindow),(IMP)ICVBBannerMove,&ICVBNotificationMoveOriginal);
-    ICVBNotificationRootClass=cls;
-}
 static BOOL ICVBVisibleHost(UIView *host) {
     if (!host || object_getClass(host) != ICVBHostClass || !host.window) return NO;
     CGRect b=host.bounds;
@@ -351,46 +351,78 @@ static BOOL ICVBStart(ICVBMedia *media) {
     media.player.preventsDisplaySleepDuringVideoPlayback=NO;
     media.looper=[AVPlayerLooper playerLooperWithPlayer:media.player templateItem:item];
     if (!media.looper) { [media stop]; return NO; }
+    __weak ICVBMedia *weakMedia=media;
+    media.stallObserver=[[NSNotificationCenter defaultCenter] addObserverForName:AVPlayerItemPlaybackStalledNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            ICVBMedia *current=weakMedia;
+            if (!current || current.parked || ICVBMode!=2 || !current.player || current.player.currentItem!=note.object) return;
+            [current.player play];
+        }];
     [media.player play]; return YES;
 }
 static void ICVBApply(ICVBState *state, ICVBMedia *media) {
+    state.transitionDeadline=0;
     UIView *host=state.host;
     BOOL playing=ICVBMode==2 && !(ICVBWarm && media.highLoad) && (media.asset || media.animation);
     if (!media || (!playing && !media.poster)) { [state stop]; return; }
     if (!state.surface || media!=state.media || playing!=state.playing || (playing && media.asset && (!media.player || media.parked))) {
         [state stop];
-        UIView *surface=[[UIView alloc] initWithFrame:host.bounds];
+        ICVBVideoSurface *surface=[[ICVBVideoSurface alloc] initWithFrame:host.bounds];
+        surface.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
         surface.userInteractionEnabled = NO; surface.accessibilityElementsHidden = YES;
         surface.clipsToBounds=YES; surface.layer.cornerCurve=kCACornerCurveContinuous;
         state.surface=surface; state.media=media; state.playing=playing;
         if (playing && media.asset) {
             if (!ICVBStart(media)) { [state stop]; return; }
+            // Keep the validated first frame underneath the decoder while the
+            // new geometry's first video frame becomes ready.
+            state.imageView=[[UIImageView alloc] initWithImage:media.poster];
+            state.imageView.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+            [surface addSubview:state.imageView];
             state.playerLayer=[AVPlayerLayer playerLayerWithPlayer:media.player];
+            [(ICVBVideoSurface *)surface setVideoLayer:state.playerLayer];
             [surface.layer addSublayer:state.playerLayer];
         } else {
             state.imageView=[[UIImageView alloc] initWithImage:playing?media.animation:media.poster];
+            state.imageView.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
             [surface addSubview:state.imageView];
         }
     }
     UIView *surface=state.surface;
     if (surface.superview!=host) [host insertSubview:surface atIndex:0];
     if (!CGRectEqualToRect(surface.frame,host.bounds)) surface.frame=host.bounds;
-    CGFloat radius=host.layer.cornerRadius;
-    if (!(radius>0 && isfinite(radius))) radius=MIN(host.bounds.size.height/2,44);
+    CGFloat radius=ICVBHostCornerRadius(host,host.bounds.size.height);
     if (surface.layer.cornerRadius!=radius) surface.layer.cornerRadius=radius;
     CGFloat opacity=[ICVBConfig[@"opacity"] doubleValue];
     if (surface.alpha!=opacity) surface.alpha=opacity;
-    BOOL fit=[ICVBConfig[@"fitMode"] integerValue]==1;
+    // Fill is intentionally fixed in beta20 so the background remains edge-to-edge.
     if (state.imageView) {
-        UIViewContentMode mode=fit?UIViewContentModeScaleAspectFit:UIViewContentModeScaleAspectFill;
-        if (state.imageView.contentMode!=mode) state.imageView.contentMode=mode;
+        if (state.imageView.contentMode!=UIViewContentModeScaleAspectFill)
+            state.imageView.contentMode=UIViewContentModeScaleAspectFill;
         if (!CGRectEqualToRect(state.imageView.frame,surface.bounds)) state.imageView.frame=surface.bounds;
-    } else {
-        AVLayerVideoGravity gravity=fit?AVLayerVideoGravityResizeAspect:AVLayerVideoGravityResizeAspectFill;
+    }
+    if (state.playerLayer) {
+        AVLayerVideoGravity gravity=AVLayerVideoGravityResizeAspectFill;
         if (![state.playerLayer.videoGravity isEqual:gravity]) state.playerLayer.videoGravity=gravity;
         if (!CGRectEqualToRect(state.playerLayer.frame,surface.bounds)) state.playerLayer.frame=surface.bounds;
     }
     [state clearPill:[ICVBConfig[@"hideBlackPill"] boolValue]];
+}
+static void ICVBApplyPending(ICVBState *state) {
+    UIView *host=state.host;
+    CFTimeInterval now=CACurrentMediaTime();
+    if (!state.transitionDeadline) state.transitionDeadline=now+8.0;
+    if (now>=state.transitionDeadline) { [state stop]; return; }
+    if (!state.surface || !host) return;
+    // Called only on main; keep the last ready frame while a newly selected
+    // independent-library item is being validated and decoded in the utility queue.
+    if (!CGRectEqualToRect(state.surface.frame,host.bounds)) state.surface.frame=host.bounds;
+    if (state.imageView && !CGRectEqualToRect(state.imageView.frame,state.surface.bounds))
+        state.imageView.frame=state.surface.bounds;
+    if (state.playerLayer && !CGRectEqualToRect(state.playerLayer.frame,state.surface.bounds))
+        state.playerLayer.frame=state.surface.bounds;
+    CGFloat radius=ICVBHostCornerRadius(host,host.bounds.size.height);
+    if (state.surface.layer.cornerRadius!=radius) state.surface.layer.cornerRadius=radius;
 }
 
 static void ICVBPowerChanged(void);
@@ -444,7 +476,7 @@ static void ICVBRead(void) {
                 for (NSNumber *key in loaded) {
                     ICVBMedia *media=loaded[key]; media.verified=CACurrentMediaTime(); ICVBCache[key]=media;
                 }
-                ICVBInstall(); ICVBInstallBanner();
+                ICVBInstall();
             }
             ICVBPowerChanged();
             if (ICVBAgain) { ICVBAgain=NO; ICVBRead(); }
@@ -473,12 +505,11 @@ static void ICVBMaintain(NSSet *wanted) {
         if (ICVBMode!=2 || (ICVBWarm && media.highLoad) || now-media.verified>8) {
             [media stop];
         } else if (media.player && !media.parked && ![wanted containsObject:key]) {
-            // No decoding through transient compact/expanded handoffs. Keep the
-            // paused queue briefly; a rapid return invalidates only its own job.
+            // Preserve the queue briefly across native compact/expanded handoffs.
             [media.player pause]; media.parked=YES;
             NSUInteger ticket=++media.parkToken;
             __weak ICVBMedia *weak=media;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,220*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1400LL*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
                 ICVBMedia *candidate=weak;
                 if (candidate.parked && candidate.parkToken==ticket) [candidate stop];
             });
@@ -493,9 +524,13 @@ static void ICVBMaintain(NSSet *wanted) {
         ICVBWatchdog.tolerance=.35;
         [NSRunLoop.mainRunLoop addTimer:ICVBWatchdog forMode:NSRunLoopCommonModes];
     }
+    // Read a changed or uncached selection promptly; do not wait for the watchdog.
     if (changed) for (NSNumber *key in wanted) {
         ICVBMedia *media=ICVBCache[key];
-        if (!media || CACurrentMediaTime()-media.verified>8) { ICVBRead(); break; }
+        NSString *expected=ICVideoBackgroundSelectedIDForScope(ICVBConfig,key.integerValue);
+        if (!media || ![media.identifier isEqualToString:expected] || now-media.verified>8) {
+            ICVBRead(); break;
+        }
     }
 }
 static void ICVBRefresh(void) {
@@ -528,8 +563,19 @@ static void ICVBRefresh(void) {
         ICVBChosen=main;
         for (ICVBState *s in states) if (s!=main && s!=side && s.surface) [s stop];
         NSMutableSet *wanted=[NSMutableSet setWithCapacity:2];
-        if (main) ICVBApply(main,ICVBForHost(main,main.host.bounds.size.height>64?ICVideoBackgroundScopeExpanded:ICVideoBackgroundScopeCompact,wanted));
-        if (side) ICVBApply(side,ICVBForHost(side,ICVideoBackgroundScopeSide,wanted));
+        if (main) {
+            ICVideoBackgroundScope scope=main.host.bounds.size.height>64?ICVideoBackgroundScopeExpanded:ICVideoBackgroundScopeCompact;
+            ICVBMedia *media=ICVBForHost(main,scope,wanted);
+            NSNumber *key=@([ICVBConfig[@"sharedBackground"] boolValue]?ICVideoBackgroundScopeShared:scope);
+            if (!media && [wanted containsObject:key]) ICVBApplyPending(main);
+            else ICVBApply(main,media);
+        }
+        if (side) {
+            ICVBMedia *media=ICVBForHost(side,ICVideoBackgroundScopeSide,wanted);
+            NSNumber *key=@([ICVBConfig[@"sharedBackground"] boolValue]?ICVideoBackgroundScopeShared:ICVideoBackgroundScopeSide);
+            if (!media && [wanted containsObject:key]) ICVBApplyPending(side);
+            else ICVBApply(side,media);
+        }
         ICVBMaintain(wanted);
     } @catch (__unused NSException *error) { ICVBStopAll(); }
     @finally { [CATransaction commit]; ICVBRefreshing=NO; }
@@ -555,6 +601,14 @@ static void ICVBObserve(UIView *host) {
         (!state.surface || state.surface.superview==host)) return;
     state.window=host.window; state.parent=host.superview; state.observedVisible=visible;
     state.previousBounds=host.bounds; state.previousFrame=host.frame;
+    if (state.surface) {
+        if (!CGRectEqualToRect(state.surface.frame,host.bounds)) state.surface.frame=host.bounds;
+        if (state.imageView && !CGRectEqualToRect(state.imageView.frame,state.surface.bounds))
+            state.imageView.frame=state.surface.bounds;
+        if (state.playerLayer && !CGRectEqualToRect(state.playerLayer.frame,state.surface.bounds))
+            state.playerLayer.frame=state.surface.bounds;
+        [state.surface setNeedsLayout]; [state.surface layoutIfNeeded];
+    }
     ICVBRequestRefresh();
 }
 static void ICVBLayout(id object, SEL command) {
@@ -614,7 +668,6 @@ static void ICVBPowerChanged(void) {
     }
     ICVBMode=ICVBPowerMode(ICVBDisplayOff,ICVBLocked,[ICVBConfig[@"hideWhenLocked"] boolValue],
                            info.lowPowerModeEnabled,(int)info.thermalState);
-    for (UIView *root in ICVBNotificationRoots.allObjects) ICVBUpdateBanner(root);
     ICVBRefresh();
 }
 static void ICVBDisplayChanged(BOOL initializing) {
@@ -630,7 +683,7 @@ __attribute__((constructor)) static void ICVideoBackgroundInitialize(void) {
             ![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"] ||
             ![NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"]) return;
         dispatch_async(dispatch_get_main_queue(), ^{
-            ICVBStates=[NSHashTable weakObjectsHashTable]; ICVBNotificationRoots=[NSHashTable weakObjectsHashTable];
+            ICVBStates=[NSHashTable weakObjectsHashTable];
             ICVBCache=[NSMutableDictionary dictionary]; ICVBConfig=ICVideoBackgroundDefaults();
             ICVBIO=dispatch_queue_create("com.jsxl.islandcanvas.video.runtime",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
             if (notify_register_dispatch("com.apple.springboard.lockstate",&ICVBLockToken,dispatch_get_main_queue(), ^(__unused int token) {

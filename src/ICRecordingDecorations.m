@@ -21,6 +21,7 @@ extern void MSHookMessageEx(Class target, SEL selector, IMP replacement, IMP *or
 #import "../Shared/ICShared.h"
 #import "../Shared/ICDeviceSupport.h"
 #import "../Shared/ICDecorationMedia.h"
+#import "../Shared/ICRecordingPlayback.h"
 
 // BEGIN PORTABLE RECORDING HELPERS
 static int ICRActor(const char *bundle, const char *process, const char *executable,
@@ -126,25 +127,31 @@ static int ICRNotifyToken = -1, ICRLibraryNotifyToken = -1;
 static BOOL ICRValidationLoading;
 static NSMutableArray *ICRObservers;
 
+static BOOL ICRNeedsCompactSpeed(NSDictionary *settings) {
+    return [settings[@"recordingSyncCompactPlayback"] boolValue] &&
+        [settings[@"albumSyncPlayback"] boolValue];
+}
+static double ICRPlaybackSpeed(NSDictionary *settings, double compactPlaybackSpeed) {
+    return ICRResolvePlaybackSpeed([settings[@"recordingSyncCompactPlayback"] boolValue],
+        [settings[@"albumSyncPlayback"] boolValue], [settings[@"recordingPlaybackSpeed"] doubleValue],
+        [settings[@"albumPlaybackSpeed"] doubleValue], compactPlaybackSpeed);
+}
 @interface ICRSnapshot : NSObject
 @property(nonatomic, readonly) double playbackSpeed;
 @property(nonatomic, readonly, copy) NSDictionary *settings;
 @property(nonatomic, readonly, strong) ICDecorationFrames *frames;
 @property(nonatomic, readonly, copy) NSData *material;
 @property(nonatomic, readonly, strong) ICDecorationAsset *asset;
-- (instancetype)initWithSettings:(NSDictionary *)settings asset:(ICDecorationAsset *)asset;
+- (instancetype)initWithSettings:(NSDictionary *)settings asset:(ICDecorationAsset *)asset
+                    playbackSpeed:(double)playbackSpeed;
 @end
 @implementation ICRSnapshot
-- (instancetype)initWithSettings:(NSDictionary *)settings asset:(ICDecorationAsset *)asset {
+- (instancetype)initWithSettings:(NSDictionary *)settings asset:(ICDecorationAsset *)asset
+                    playbackSpeed:(double)playbackSpeed {
     if ((self = [super init])) {
-        // Snapshot construction is on ICRQueue, never a layout callback. Both
-        // settings domains already notify ICRReload; do not poll for speed.
-        _playbackSpeed = [settings[@"recordingPlaybackSpeed"] doubleValue];
-        if ([settings[@"recordingSyncCompactPlayback"] boolValue]) {
-            double compact = [settings[@"albumSyncPlayback"] boolValue] ?
-                [ICReadSettings()[@"speed"] doubleValue] : [settings[@"albumPlaybackSpeed"] doubleValue];
-            if (isfinite(compact) && compact >= .25 && compact <= 4) _playbackSpeed = compact;
-        }
+        // Both island roles consume this one resolved clock. The two independent
+        // switches mirror the compact album's actual effective playback source.
+        _playbackSpeed = playbackSpeed;
         _settings = [settings copy]; _asset = asset; _frames = asset.frames; _material = asset.material;
     }
     return self;
@@ -754,6 +761,9 @@ static void ICRStartReload(void) {
     dispatch_async(ICRQueue, ^{
         @autoreleasepool {
             NSDictionary *settings = ICRIsActor() ? ICReadDecorations() : nil;
+            NSDictionary *compactSettings = ICRNeedsCompactSpeed(settings) ? ICReadSettings() : nil;
+            double compactPlaybackSpeed = ICRNeedsCompactSpeed(settings) ?
+                [compactSettings[@"speed"] doubleValue] : NAN;
             NSData *data = nil;
             NSString *uuid = settings[@"recordingSelectedID"];
             BOOL enabled = [settings[@"enabled"] boolValue] && [settings[@"recordingEnabled"] boolValue];
@@ -777,13 +787,17 @@ static void ICRStartReload(void) {
             // Source may change while decoding. Do not install a now-disabled
             // or superseded snapshot even before its notification is delivered.
             NSDictionary *finalSettings = ICRIsActor() ? ICReadDecorations() : nil;
-            ICRSnapshot *snapshot = [settings isEqual:finalSettings] && ICRFramesValid(asset.frames) ?
-                [[ICRSnapshot alloc] initWithSettings:settings asset:asset] : nil;
+            NSDictionary *finalCompactSettings = ICRNeedsCompactSpeed(settings) ? ICReadSettings() : nil;
+            BOOL compactSpeedStable = !ICRNeedsCompactSpeed(settings) ||
+                [compactSettings[@"speed"] isEqual:finalCompactSettings[@"speed"]];
+            double playbackSpeed = ICRPlaybackSpeed(settings, compactPlaybackSpeed);
+            ICRSnapshot *snapshot = [settings isEqual:finalSettings] && compactSpeedStable && ICRFramesValid(asset.frames) ?
+                [[ICRSnapshot alloc] initWithSettings:settings asset:asset playbackSpeed:playbackSpeed] : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 ICRLoading = NO;
                 if (ICRAcceptGeneration(generation, ICRGeneration)) {
                     ICRCurrent = snapshot; ICRVisit(NO);
-                    if (![settings isEqual:finalSettings]) ICRReload();
+                    if (![settings isEqual:finalSettings] || !compactSpeedStable) ICRReload();
                 }
                 if (ICRReloadQueued) ICRStartReload();
             });
@@ -827,7 +841,11 @@ static void ICRValidateMaterial(void) {
             BOOL sameSelection = [uuid isEqualToString:snapshot.settings[@"recordingSelectedID"]];
             NSData *current = authorized && sameSelection ? ICDecorationReadMaterial(uuid) : nil;
             BOOL valid = current && [current isEqualToData:snapshot.material];
-            BOOL settingsMatch = [settings isEqualToDictionary:snapshot.settings];
+            NSDictionary *compactSettings = ICRNeedsCompactSpeed(settings) ? ICReadSettings() : nil;
+            double compactPlaybackSpeed = ICRNeedsCompactSpeed(settings) ?
+                [compactSettings[@"speed"] doubleValue] : NAN;
+            BOOL playbackSpeedMatch = ICRPlaybackSpeed(settings, compactPlaybackSpeed) == snapshot.playbackSpeed;
+            BOOL settingsMatch = [settings isEqualToDictionary:snapshot.settings] && playbackSpeedMatch;
             dispatch_async(dispatch_get_main_queue(), ^{
                 ICRValidationLoading = NO;
                 if (!ICRAcceptGeneration(generation, ICRGeneration) || ICRCurrent != snapshot) return;

@@ -13,13 +13,22 @@ class CompactPane(unittest.TestCase):
           ('AlbumStyle','专辑样式独立设置'),('VideoBackground','灵动岛视频背景独立设置')]
   links=[x for x in home['items'] if x.get('cell')=='PSLinkCell']
   self.assertEqual([(x['detail'],x['label'],x['ICHomeIcon']) for x in links],
-                   [('IC'+name+'ListController',title,name) for name,title in routes])
+                   [('IC'+name+'ListController',title,name) for name,title in routes] +
+                   [('ICNotificationFlightListController','通知弹幕独立设置','NotificationFlight')])
   for name,title in routes:
    with self.subTest(page=name):self.assertEqual(page(name)['title'],title)
+  nf=(R/'prefs/ICNotificationFlightListController.m').read_text()
+  self.assertIn('self.title=@"通知弹幕独立设置"',nf)
+  visible_literals=__import__('re').findall(r'@"([^"]*)"',nf)
+  self.assertTrue(visible_literals)
+  self.assertFalse(any('saoqiang' in text.lower() for text in visible_literals))
+  self.assertIn('com.jsxl.islandcanvas.notificationflight',nf)
+  self.assertTrue((R/'prefs/Resources/NotificationFlight/ListIcon.png').is_file())
+  self.assertTrue((R/'prefs/Resources/NotificationFlight/avatar.png').is_file())
   self.assertFalse(any('ICSymbol' in x for x in home['items']))
-  self.assertEqual([(x['cell'],x['action']) for x in home['items'] if 'action' in x],
-                   [('PSButtonCell',name) for name in ('openCompactVideoLibrary','openExpandedVideoLibrary',
-                                                       'openSideVideoLibrary','chooseVideoBackgroundDirectory')])
+  self.assertFalse(any('action' in x for x in home['items']))
+  self.assertNotIn('视频背景素材库',str(home))
+  self.assertNotIn('Filza',str(home))
   self.assertNotIn('录屏与专辑独立设置',str(home))
   self.assertFalse((R/'prefs/Resources/Decorations.plist').exists())
   self.assertEqual(home['title'],'鹏的灵动岛跳舞')

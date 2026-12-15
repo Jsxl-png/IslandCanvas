@@ -4,7 +4,7 @@
 
 使用独立编写的 Objective-C 运行时和设置面板，在带原生灵动岛的设备上对右侧小型媒体附件进行保守适配；素材大小上限 30 MiB（31,457,280 字节），可导入格式见下文的系统解码及转码边界。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
 
-**本地 beta.19 候选（`fix/media-continuity`）：`0.1.0-beta.19` / Debian `0.1.0~beta19` / build `19`。** 详情见 [beta19 改动](docs/BETA19-CHANGES.md)，继承 [beta17 媒体连续性改动](docs/BETA17-CHANGES.md)。未在真机验证。
+**本地 beta.20 候选（`fix/media-continuity`）：`0.1.0-beta.20` / Debian `0.1.0~beta20` / build `20`。** 详情见 [beta20 改动](docs/BETA19-CHANGES.md)，继承 [beta17 媒体连续性改动](docs/BETA17-CHANGES.md)。未在真机验证。
 
 用户新 JSON 将此前的 `expanded-waveform-subtree-unverified` 定位为 `layer-nonpositive`，记录 `flags=29`、`depth=1`；own-cache `ready / pin=1`、桥 `acknowledged`、enabled／asset／playback 和几何／能力提示通过，不等于显示成功。新截图确已展开，仍是原生波形；诊断弹窗可能来自旧采样，不能归因为用户未展开或未安装。此样本无法证明当前设备上的失败图层满足空容器条件。经确认允许开发保守修复：仅对可证无自身绘制、无变换/动画/副作用的 plain 空 CALayer 中间容器，继续完整遍历子层；不是将整个容器子树 skip。精确 predicate 由冻结生产源码及对应回归约束，本文不猜测新的 mask 位数或 schema 常量。
 
@@ -40,15 +40,19 @@
 
 构建成功不等于全机型兼容，仍需按设备测试清单验收。
 
-## Beta 19 候选
+## Beta 20 候选
 
-详见 [beta19 变更和真机检查清单](docs/BETA19-CHANGES.md)。灵动岛视频背景支持共享或独立的缩小态、展开态和副岛图库。高负载视频在导入时生成较小的播放文件；锁屏按配置暂停，熄屏停止，低电量或热状态严重时显示静态帧。录屏点可跟随缩小态专辑播放速度。尚无真机帧率、功耗或温升结论。
+详见 [beta20 变更和真机检查清单](docs/BETA19-CHANGES.md)。灵动岛视频背景支持共享或独立的缩小态、展开态和副岛图库。高负载视频在导入时生成较小的播放文件；锁屏按配置暂停，熄屏停止，低电量或热状态严重时显示静态帧。录屏点可跟随缩小态专辑播放速度。尚无真机帧率、功耗或温升结论。
+
+## Beta 19 历史记录（[详情](docs/BETA19-CHANGES.md)）
+
+上一版视频背景素材库和温控策略见 [beta19 文档](docs/BETA19-CHANGES.md)。
 
 ## Beta 18 历史记录（[详情](docs/BETA18-CHANGES.md)）
 
 关闭播放器时短暂保留已替换右侧波形的隐藏状态，不延长播放。首页六个直达入口均使用自绘图标；展开态专辑、录屏点样式、专辑样式和视频背景各有独立启用开关。展开态专辑支持独立心跳、播放同步、偏移和 0.50–5.00 倍素材缩放。
 
-新增视频背景为用户选择的独立重写，不捆绑 DynamicFX 二进制；单独配置域和素材库，静音循环、透明度、速度、填充/适应及锁屏暂停。它不是既有左右波形素材库的视频模式。非视频库补齐单元格显示时的缩略图缓存绑定，并为损坏缓存安全读取原素材首帧。完整范围和设备验收边界见 [beta19 说明](docs/BETA19-CHANGES.md)。
+新增视频背景为用户选择的独立重写，不捆绑 DynamicFX 二进制；单独配置域和素材库，静音循环、透明度、速度、填充/适应及锁屏暂停。它不是既有左右波形素材库的视频模式。非视频库补齐单元格显示时的缩略图缓存绑定，并为损坏缓存安全读取原素材首帧。完整范围和设备验收边界见 [beta20 说明](docs/BETA20-CHANGES.md)。
 
 ## Beta 17 历史记录
 
@@ -100,15 +104,15 @@ python3 scripts/source-archive.py ../IslandCanvas-source.zip
 
 ## 候选发布门槛（不预填执行结果）
 
-仅手动触发 `.github/workflows/publish.yml`（当前分支门禁为 `fix/media-continuity`）：必须引用同仓库 `.github/workflows/build.yml` 在**同一精确 SHA** 上已 `completed / success` 的 push 或手动构建，检出后树干净，两种包均经静态检查。候选 tag 为 `v0.1.0-beta.19`；任何同名 tag 已存在即拒绝，不覆盖、补传或强推。`build.yml` 不监听 tag push，也不自动创建 Release；发布只由上述手动门禁完成。release 精确五资产：
+仅手动触发 `.github/workflows/publish.yml`（当前分支门禁为 `fix/media-continuity`）：必须引用同仓库 `.github/workflows/build.yml` 在**同一精确 SHA** 上已 `completed / success` 的 push 或手动构建，检出后树干净，两种包均经静态检查。候选 tag 为 `v0.1.0-beta.20`；任何同名 tag 已存在即拒绝，不覆盖、补传或强推。`build.yml` 不监听 tag push，也不自动创建 Release；发布只由上述手动门禁完成。release 精确五资产：
 
-1. `IslandCanvas-0.1.0-beta.19-rootless.deb`
-2. `IslandCanvas-0.1.0-beta.19-roothide.deb`
-3. `IslandCanvas-0.1.0-beta.19-source.zip`
+1. `IslandCanvas-0.1.0-beta.20-rootless.deb`
+2. `IslandCanvas-0.1.0-beta.20-roothide.deb`
+3. `IslandCanvas-0.1.0-beta.20-source.zip`
 4. `BUILD-SOURCE.txt`
 5. `SHA256SUMS.txt`
 
-源码 ZIP 的 `SOURCE-MANIFEST.json` 记录逐文件哈希；provenance 绑定构建 SHA／run，SHA256SUMS 覆盖两包、源码与 provenance。发布说明指向同一 SHA 的 [beta19 范围文档](docs/BETA19-CHANGES.md) 和 [beta15 历史记录](docs/BETA15-EMPTY-CONTAINERS.md)。这些是工作流门槛，不是已运行构建或已发布的声明。候选只在独立分支冻结；不改 main，不覆盖既有 tag，不删测试或放宽版本／安全契约。最终测试、对象编译、双方案包、提交、同 SHA CI／发布与下载复验结果统一记录外部最终交付报告，不在本文预填总数或成功。设备视觉与六播放器认证不能由静态门槛代替。
+源码 ZIP 的 `SOURCE-MANIFEST.json` 记录逐文件哈希；provenance 绑定构建 SHA／run，SHA256SUMS 覆盖两包、源码与 provenance。发布说明指向同一 SHA 的 [beta20 范围文档](docs/BETA19-CHANGES.md) 和 [beta15 历史记录](docs/BETA15-EMPTY-CONTAINERS.md)。这些是工作流门槛，不是已运行构建或已发布的声明。候选只在独立分支冻结；不改 main，不覆盖既有 tag，不删测试或放宽版本／安全契约。最终测试、对象编译、双方案包、提交、同 SHA CI／发布与下载复验结果统一记录外部最终交付报告，不在本文预填总数或成功。设备视觉与六播放器认证不能由静态门槛代替。
 
 ## 安装与验证
 

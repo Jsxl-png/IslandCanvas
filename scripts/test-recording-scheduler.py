@@ -33,7 +33,13 @@ for old, new in (
     ('uuid.length', '(uuid ? uuid->length : 0)'),
     ('[settings isEqual:finalSettings]', '(settings && settings == finalSettings)'),
     ('ICRFramesValid(asset.frames)', 'ICRFramesValid(asset ? asset->frames : 0)'),
-    ('[[ICRSnapshot alloc] initWithSettings:settings asset:asset]', 'snapshotFor(settings, asset)'),
+    ('NSDictionary *compactSettings = ICRNeedsCompactSpeed(settings) ? ICReadSettings() : nil;', ''),
+    ('double compactPlaybackSpeed = ICRNeedsCompactSpeed(settings) ?\n                [compactSettings[@"speed"] doubleValue] : NAN;', ''),
+    ('NSDictionary *finalCompactSettings = ICRNeedsCompactSpeed(settings) ? ICReadSettings() : nil;', ''),
+    ('BOOL compactSpeedStable = !ICRNeedsCompactSpeed(settings) ||\n                [compactSettings[@"speed"] isEqual:finalCompactSettings[@"speed"]];', 'bool compactSpeedStable = true;'),
+    ('BOOL playbackSpeedMatch = ICRPlaybackSpeed(settings, compactPlaybackSpeed) == snapshot.playbackSpeed;', 'bool playbackSpeedMatch = true;'),
+    ('[[ICRSnapshot alloc] initWithSettings:settings asset:asset playbackSpeed:playbackSpeed]', 'snapshotFor(settings, asset, playbackSpeed)'),
+    ('ICRPlaybackSpeed(settings, compactPlaybackSpeed)', '1.0'),
     ('[uuid isEqualToString:snapshot.settings[@"recordingSelectedID"]]',
      '(uuid && uuid == selection(snapshot->settings))'),
     ('settings[@"recordingSelectedID"]', 'selection(settings)'),
@@ -78,10 +84,10 @@ bool ICRIsActor() { return true; }
 NSDictionary *ICReadDecorations() { return config; }
 struct NSData {} bytesA, bytesB;
 struct ICDecorationAsset { int frames; NSData *data; } a{1,&bytesA}, b{1,&bytesB};
-struct ICRSnapshot { NSDictionary *settings; NSData *material; };
+struct ICRSnapshot { NSDictionary *settings; NSData *material; double playbackSpeed; };
 std::deque<ICRSnapshot> pool;
-ICRSnapshot *snapshotFor(NSDictionary *s, ICDecorationAsset *asset) {
-    pool.push_back({s,asset->data}); return &pool.back();
+ICRSnapshot *snapshotFor(NSDictionary *s, ICDecorationAsset *asset, double speed) {
+    pool.push_back({s,asset->data,speed}); return &pool.back();
 }
 bool available = true;
 int reads = 0, installs = 0, restores = 0;

@@ -6,6 +6,7 @@ import copy
 import importlib.util
 from pathlib import Path
 import plistlib
+import shutil
 import tempfile
 import unittest
 from xml.parsers.expat import ExpatError
@@ -114,12 +115,28 @@ class PlistResourceContracts(unittest.TestCase):
         self.assertIn("bundle / 'HomeBadge.png'",checker)
         self.assertIn('home_badge.read_bytes()',checker)
 
+    def test_notification_assets_match_packaged_identity_and_reject_mutation(self):
+        root = Path(self.tmp.name) / 'fixture'
+        (root / 'NotificationFlight').parent.mkdir(parents=True)
+        shutil.copytree(ROOT / 'prefs/Resources/NotificationFlight', root / 'NotificationFlight')
+        CHECKER.check_notification_assets(root, ROOT)
+        target = root / 'NotificationFlight' / 'custom-icon.png'
+        target.write_bytes(target.read_bytes() + b'changed')
+        with self.assertRaises(ValueError): CHECKER.check_notification_assets(root, ROOT)
+
+    def test_missing_notification_asset_is_rejected(self):
+        root = Path(self.tmp.name) / 'fixture'
+        (root / 'NotificationFlight').mkdir(parents=True)
+        with self.assertRaises(ValueError): CHECKER.check_notification_assets(root, ROOT)
+
     def test_package_loop_checks_all_seven_resources(self):
         source = (ROOT / 'scripts/check-package.py').read_text()
         self.assertIn("for name in ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist'):", source)
         self.assertIn("bundle / 'VideoBackground.plist'", source)
         self.assertIn("b'ICVideoBackgroundController'", source)
-        self.assertIn("('ICVideoBackgroundListController', 'VideoBackground')", source)
+        self.assertIn("'NotificationFlight'", source)
+        self.assertIn("b'ICNotificationFlightListController'", source)
+        self.assertIn('check_notification_assets(bundle, source_root)', source)
         self.assertIn("check_plist_resource(bundle / name, source_root / 'prefs/Resources' / name)", source)
         self.assertNotRegex(source, r'(?m)^\s*assert ')
 

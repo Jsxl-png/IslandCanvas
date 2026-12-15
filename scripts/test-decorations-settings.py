@@ -207,7 +207,7 @@ class DecorationsContracts(unittest.TestCase):
 
     def test_navigation_actions_and_privacy_copy(self):
         links = {item['detail'] for item in plistlib.loads((ROOT/'prefs/Resources/Root.plist').read_bytes())['items'] if item.get('cell') == 'PSLinkCell'}
-        self.assertEqual(links, {'ICRecordingStyleListController', 'ICAlbumStyleListController', 'ICExpandedAlbumStyleListController', 'ICCompactListController', 'ICExpandedListController', 'ICVideoBackgroundListController'})
+        self.assertEqual(links, {'ICRecordingStyleListController', 'ICAlbumStyleListController', 'ICExpandedAlbumStyleListController', 'ICCompactListController', 'ICExpandedListController', 'ICVideoBackgroundListController', 'ICNotificationFlightListController'})
         for name, page in PAGES.items():
             for item in page['items']:
                 if item.get('cell') == 'PSButtonCell':

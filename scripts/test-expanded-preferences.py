@@ -177,11 +177,10 @@ class ExpandedPreferencesContracts(unittest.TestCase):
     def test_root_keeps_old_library_and_diagnostics_actions(self):
         actions = [item['action'] for item in COMPACT_PLIST['items'] if 'action' in item]
         self.assertEqual(actions, ['openLibrary', 'showRuntimeStatus'])
-        video_actions = ['openCompactVideoLibrary', 'openExpandedVideoLibrary',
-                         'openSideVideoLibrary', 'chooseVideoBackgroundDirectory']
-        self.assertEqual([i['action'] for i in ROOT_PLIST['items'] if 'action' in i], video_actions)
-        for action in video_actions:
-            self.assertIn('- (void)' + action + ' {', PREFS)
+        self.assertEqual([i['action'] for i in ROOT_PLIST['items'] if 'action' in i], [])
+        for action in ('openCompactVideoLibrary', 'openExpandedVideoLibrary',
+                       'openSideVideoLibrary', 'chooseVideoBackgroundDirectory'):
+            self.assertNotIn('- (void)' + action + ' {', PREFS)
         for action in actions:
             self.assertIn('- (void)' + action + ' {', PREFS)
         old = method(PREFS, '- (void)openLibrary')

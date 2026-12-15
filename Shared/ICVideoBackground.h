@@ -14,7 +14,7 @@ typedef NS_ENUM(NSInteger, ICVideoBackgroundLibraryScope) {
     ICVideoBackgroundLibraryScopeExpanded = 2,
     ICVideoBackgroundLibraryScopeSide = 3,
 };
-/* Source-compatible aliases for callers using the shorter beta19 spelling. */
+/* Source-compatible aliases for callers using the shorter beta20 spelling. */
 typedef ICVideoBackgroundLibraryScope ICVideoBackgroundScope;
 #define ICVideoBackgroundScopeShared ICVideoBackgroundLibraryScopeShared
 #define ICVideoBackgroundScopeCompact ICVideoBackgroundLibraryScopeCompact
@@ -23,7 +23,7 @@ typedef ICVideoBackgroundLibraryScope ICVideoBackgroundScope;
 
 /* Canonical settings: sharedBackground=YES, selectedSharedID (also projected
  * as sharedSelectedID), compactSelectedID, expandedSelectedID, selectedSideID,
- * sideEnabled=NO, hideBlackPill=YES, hideNotificationBackground=NO. Legacy selectedID reads as
+ * sideEnabled=NO, hideBlackPill=YES. Legacy banner-background values are ignored. Legacy selectedID reads as
  * the shared selection. Obsolete speed is removed; playback is fixed at 1x. */
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *ICVideoBackgroundDefaults(void);
 FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable ICVideoBackgroundReadSettings(void);

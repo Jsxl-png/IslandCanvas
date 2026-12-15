@@ -49,16 +49,23 @@ require('../Shared/ICVideoBackground.m' in makefile)
 require('AVKit' in makefile)
 items = plist['items']
 keys = {item.get('key') for item in items if 'key' in item}
-require({'enabled', 'compactEnabled', 'expandedEnabled', 'fitMode'} <= keys)
+require({'enabled', 'compactEnabled', 'expandedEnabled'} <= keys)
+require('fitMode' not in keys and 'fitMode' in shared)
+require('AVLayerVideoGravityResizeAspectFill' in (ROOT/'src/ICVideoBackgroundRuntime.m').read_text())
+require('UIViewContentModeScaleAspectFill' in (ROOT/'src/ICVideoBackgroundRuntime.m').read_text())
+require('fitMode' not in (ROOT/'src/ICVideoBackgroundRuntime.m').read_text())
 require({'openCompactLibrary','openExpandedLibrary','openSideLibrary'} <= {item.get('action') for item in items})
 require(any(i.get('cellClass')=='ICVideoOpacitySliderCell' and i.get('key')=='opacity' for i in items))
 require('speed' not in keys and 'editSpeed' not in controller)
 require('ICVBUseProxy' in shared and 'AVAssetExportSession' in shared)
 require('ICVBOptimizeMovie' in shared and 'ICVBValidateVideo(output' in shared)
 require('ICVBListLocked' not in shared.split('static NSURL *ICVBURLForID(',1)[1].split('\n}',1)[0])
-for key in ('sideEnabled','sharedBackground','hideBlackPill','hideNotificationBackground'):
+for key in ('sideEnabled','sharedBackground','hideBlackPill'):
     expected = key in ('sharedBackground','hideBlackPill')
     require([i.get('default') for i in items if i.get('key') in ({key,'shareBackground'} if key=='sharedBackground' else {key})]==[expected],key)
+require('hideNotificationBackground' not in {i.get('key') for i in items})
+require('hideNotificationBackground' not in str(items))
+require('hideNotificationBackground' in shared and 'hideNotificationBackground' not in shared.split('NSDictionary<NSString *, id> *ICVideoBackgroundDefaults',1)[1].split('\n}',1)[0])
 locked = [item for item in items if item.get('key') == 'hideWhenLocked']
 require(len(locked) == 1 and locked[0]['default'] is True)
 require(locked[0]['defaults'] == 'com.jsxl.islandcanvas.videobackground')
