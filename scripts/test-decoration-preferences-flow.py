@@ -29,13 +29,13 @@ NUMBERS = dict(recordingPlaybackSpeed=(1,.25,4), recordingOpacity=(1,.25,1),
                albumExpandedRightScale=(1, .5, 5), albumExpandedHeartbeatSpeed=(1, .1, 3),
                albumSyncPlaybackSpeed=(1, .25, 4), albumHeartbeatSpeed=(1, .1, 3),
                albumExpandedOffsetX=(0, -5, 5), albumExpandedOffsetY=(0, -5, 5))
-BOOLS = dict(enabled=False, recordingEnabled=False, heartbeatEnabled=False,
+BOOLS = dict(enabled=False, recordingEnabled=False, recordingSyncCompactPlayback=False, heartbeatEnabled=False,
              albumModuleEnabled=False, albumEnabled=False, albumReplacementEnabled=False, albumExpandedEnabled=False, independentSwitches=False,
              albumExpandedReplacementEnabled=True, albumExpandedSyncPlayback=False, albumExpandedHeartbeatEnabled=False, albumHideBackdrop=False,
              albumSyncPlayback=False, albumHeartbeatEnabled=False, albumCircle=True, albumRotation=True,
              albumExpandedCircle=False, albumExpandedRotation=False, albumExpandedHideBackdrop=False)
 DIRECTIONS = dict(rotationDirection=1, albumRotationDirection=1, albumExpandedRotationDirection=1)
-STOPS = (set(BOOLS) - {'independentSwitches', 'albumCircle', 'albumExpandedCircle'}) | set(DIRECTIONS) | {'albumExpandedOpacity'}
+STOPS = (set(BOOLS) - {'recordingSyncCompactPlayback', 'independentSwitches', 'albumCircle', 'albumExpandedCircle'}) | set(DIRECTIONS) | {'albumExpandedOpacity'}
 DEFAULTS = dict(BOOLS, **{k: v[0] for k, v in NUMBERS.items()}, **DIRECTIONS,
                 recordingSelectedID='', albumSelectedID='', albumExpandedSelectedID='')
 
@@ -178,7 +178,7 @@ class UIResourceContracts(unittest.TestCase):
     def test_context_groups_and_no_auto_enable_or_migration(self):
         recording = {i['key'] for i in PAGES['RecordingStyle']['items'] if 'key' in i}
         album = {i['key'] for i in PAGES['AlbumStyle']['items'] if 'key' in i}
-        self.assertEqual(recording, {'recordingPlaybackSpeed', 'recordingOpacity', 'recordingEnabled', 'heartbeatEnabled', 'rotationDirection',
+        self.assertEqual(recording, {'recordingPlaybackSpeed', 'recordingOpacity', 'recordingEnabled', 'recordingSyncCompactPlayback', 'heartbeatEnabled', 'rotationDirection',
                                     'rotationSpeed', 'heartbeatSpeed', 'shortcutScale', 'shortcutOffset',
                                     'ccLeftScale', 'ccRightScale', 'ccOffset'})
         self.assertEqual(album, {'albumPlaybackSpeed', 'albumOpacity', 'albumHideBackdrop', 'albumModuleEnabled', 'albumEnabled', 'albumReplacementEnabled', 'albumCircle', 'albumRotation',

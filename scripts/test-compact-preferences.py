@@ -16,7 +16,10 @@ class CompactPane(unittest.TestCase):
                    [('IC'+name+'ListController',title,name) for name,title in routes])
   for name,title in routes:
    with self.subTest(page=name):self.assertEqual(page(name)['title'],title)
-  self.assertFalse(any('action' in x or 'ICSymbol' in x for x in home['items']))
+  self.assertFalse(any('ICSymbol' in x for x in home['items']))
+  self.assertEqual([(x['cell'],x['action']) for x in home['items'] if 'action' in x],
+                   [('PSButtonCell',name) for name in ('openCompactVideoLibrary','openExpandedVideoLibrary',
+                                                       'openSideVideoLibrary','chooseVideoBackgroundDirectory')])
   self.assertNotIn('录屏与专辑独立设置',str(home))
   self.assertFalse((R/'prefs/Resources/Decorations.plist').exists())
   self.assertEqual(home['title'],'鹏的灵动岛跳舞')

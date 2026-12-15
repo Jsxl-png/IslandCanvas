@@ -180,8 +180,10 @@ class StaticContracts(unittest.TestCase):
                     '@"albumExpandedEnabled":', '@"independentSwitches":'):
             self.assertNotIn(bad, PREFS)
         settings = section(PREFS, '- (void)refreshSelection {', '\n- (void)loadPreview:')
-        self.assertEqual(PREFS.count('ICReadSettings()'), 2)
-        self.assertEqual(settings.count('ICReadSettings()'), 2)
+        self.assertEqual(PREFS.count('ICReadSettings()'), 3)
+        self.assertEqual(settings.count('ICReadSettings()'), 3)
+        self.assertIn('[key isEqualToString:@"recordingSelectedID"] && [snapshot[@"recordingSyncCompactPlayback"] boolValue]', settings)
+        self.assertIn('ICReadSettings()[@"speed"] : snapshot[@"albumPlaybackSpeed"]', settings)
         worker, main = settings.split('dispatch_async(dispatch_get_main_queue(), ^{', 1)
         self.assertLess(worker.index('dispatch_async(ICDMMaterialQueue(), ^{'), worker.index('ICReadSettings()'))
         self.assertNotIn('ICReadSettings', main)

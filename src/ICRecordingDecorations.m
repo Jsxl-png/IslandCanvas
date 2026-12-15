@@ -127,6 +127,7 @@ static BOOL ICRValidationLoading;
 static NSMutableArray *ICRObservers;
 
 @interface ICRSnapshot : NSObject
+@property(nonatomic, readonly) double playbackSpeed;
 @property(nonatomic, readonly, copy) NSDictionary *settings;
 @property(nonatomic, readonly, strong) ICDecorationFrames *frames;
 @property(nonatomic, readonly, copy) NSData *material;
@@ -136,6 +137,14 @@ static NSMutableArray *ICRObservers;
 @implementation ICRSnapshot
 - (instancetype)initWithSettings:(NSDictionary *)settings asset:(ICDecorationAsset *)asset {
     if ((self = [super init])) {
+        // Snapshot construction is on ICRQueue, never a layout callback. Both
+        // settings domains already notify ICRReload; do not poll for speed.
+        _playbackSpeed = [settings[@"recordingPlaybackSpeed"] doubleValue];
+        if ([settings[@"recordingSyncCompactPlayback"] boolValue]) {
+            double compact = [settings[@"albumSyncPlayback"] boolValue] ?
+                [ICReadSettings()[@"speed"] doubleValue] : [settings[@"albumPlaybackSpeed"] doubleValue];
+            if (isfinite(compact) && compact >= .25 && compact <= 4) _playbackSpeed = compact;
+        }
         _settings = [settings copy]; _asset = asset; _frames = asset.frames; _material = asset.material;
     }
     return self;
@@ -144,6 +153,7 @@ static NSMutableArray *ICRObservers;
 static ICRSnapshot *ICRCurrent;
 @interface ICRBinding : NSObject
 @property(nonatomic, weak) UIView *host;
+@property(nonatomic) BOOL handingOver;
 @end
 @implementation ICRBinding @end
 @interface ICRPortal : NSObject
@@ -502,7 +512,7 @@ static UIView *ICRUniquePortal(UIView *host) {
         (self.role == ICRLeft ? ICROffset([settings[@"ccOffset"] doubleValue]) : 0);
     overlay.bounds = CGRectMake(0, 0, side, side);
     overlay.center = CGPointMake(CGRectGetMidX(host.bounds) + offset, CGRectGetMidY(host.bounds));
-    overlay.playbackSpeed = [settings[@"recordingPlaybackSpeed"] doubleValue];
+    if (overlay.playbackSpeed != expectedSnapshot.playbackSpeed) overlay.playbackSpeed = expectedSnapshot.playbackSpeed;
     overlay.alpha = MAX(.25, [settings[@"recordingOpacity"] doubleValue]);
     if (overlay.frames != ICRCurrent.frames) overlay.frames = ICRCurrent.frames;
     NSInteger direction = [settings[@"rotationDirection"] integerValue];
@@ -596,6 +606,34 @@ static void ICRBind(id element, id result, ICRRole role, const void *slot) {
         BOOL match = ICRMatches(element, scene) &&
             (scene ? ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView") :
                      [host isKindOfClass:UIImageView.class]);
+        // During a leading/minimal handoff the getter may briefly return nil.
+        // Keep only an already visible, verified replacement, never a bare hide.
+        // Any real rebind creates a new binding, invalidating this callback.
+        if (!result && old.host && ICRCurrent && ICRForeground && ICRMatches(element,scene)) {
+            ICRState *prior=objc_getAssociatedObject(old.host,&ICRStateKey);
+            BOOL owns=scene ? (prior.portal.ownsHidden && prior.portal.view.hidden &&
+                prior.portal.view.superview==old.host) : (prior.ownsImage && [old.host isKindOfClass:UIImageView.class] &&
+                ((UIImageView *)old.host).image==prior.transparent);
+            if (prior.element==element && prior.role==role && owns && prior.overlay.active &&
+                prior.overlay.superview==old.host && ICRVisible(prior.overlay)) {
+                if (old.handingOver) return;
+                old.handingOver=YES;
+                __weak id weakElement=element;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,140*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
+                    id current=weakElement;
+                    if (!current || objc_getAssociatedObject(current,slot)!=old) return;
+                    ICRAtomicNoActions(^{
+                        const void *other=slot==&ICRLeadingKey ? &ICRMinimalKey : &ICRLeadingKey;
+                        ICRBinding *successor=objc_getAssociatedObject(current,other);
+                        if (successor.host==old.host && !successor.handingOver) {
+                            objc_setAssociatedObject(current,slot,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                            [prior reconcile];
+                        } else ICRRetire(old.host,current);
+                    });
+                });
+                return;
+            }
+        }
         if (old.host && (old.host != host || !match)) ICRRetire(old.host, element);
         if (!match) {
             // A reused return value must lose its OLD identity, not just pixels.

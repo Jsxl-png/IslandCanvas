@@ -283,6 +283,12 @@ NowPlayingInfoAlbum
 showWhenPaused
 
 Invalidate
+ICXReleaseExit(); ICXInvalidateState()
+
+InvalidateForExit
+ICXHoldExit(signal); ICXInvalidateState()
+
+InvalidateState
 ++ICXHardEpoch
 ICXProbe = nil
 ICXInfo = nil
@@ -755,6 +761,28 @@ class Compact(unittest.TestCase):
         show_start = b.index(b'- (void)showIn:(UIView *)parent frame:(CGRect)frame {')
         show_end = b.index(b'- (void)suspend {', show_start)
         self.assertNotIn(b'[self clear];', b[show_start:show_end])
+        # beta19: strip only the exact reviewed dismissal additions, and
+        # preserve every original historical hash below. No Git needed at test time.
+        lines = b.decode().splitlines(True)
+        for start,end,digest,original in [
+            (1942, 1948, 'e8447660628b5e58132a12a55cb9a449578707b70c6fe4581c843a2ab049531e', ''),
+            (1552, 1553, 'b38c90ca69f7205fd881095bad819c169be3ae3302bf1afa960d744832c03964', ''),
+            (1535, 1536, '967a884427212b0eeb76e914be4ef7c20d979c7167f5d380a77b190ced3b855f', ''),
+            (1493, 1498, '24a94dfed55fb754da2c9cd98c7de3e628c68e41e4b354a7474080e9c6a27bc7', ''),
+            (1490, 1492, '4c821455786480156c5544c96d1f510d9615cc4a56ec9c001ff2f52d30cac29a', ''),
+            (1464, 1466, '7b19d9fe8cfa8543de5af6b4f0ca111f759f5fe6f6960576eb45e0ea6ee3d4ba', ''),
+            (1456, 1463, '8d838d8fb51bbdc7aac74f4cda45284673ef0cd7f0c2ce5dba73a2d08c5a3f6d', ''),
+            (1450, 1454, 'e29d4f623e167e7dd4023a1a88f1c79a358ad2535745ebec0aac03bbf787eec5', ''),
+            (1445, 1447, 'e23ecded2983b3b5e82a3bf103093d8a8c8c6dbc381b84e72cc769a7f07f4e77', '        old.compactRoot && old.compactWindow && old.compactRoot.window == old.compactWindow;\n'),
+            (1442, 1443, 'e21dffe644f2b90a9f67e9eec5f44e2263b136d119c4907fd0eeb4e38cbccee0', ''),
+            (359, 365, '80fcc87ca25dfa0dba8250bc562578bb6a362b5d3e35fbe79f978172e733174a', '        prior.records.firstObject.layer.hidden ? prior.records.firstObject : nil;\n'),
+            (341, 351, '1b8aa6fe16da07300c07205171ba53fbb1b5d3f650fae2cf06f53c236e15e958', ''),
+            (337, 339, 'c484fb3397ee5693b7448b7240556c50d2b8cbb4310cf74690167d59a6d7fccb', ''),
+            (60, 61, '68e4bb37ca8d16dff00c04f56a95768b992dd429507467ca17725ada97a6be63', ''),
+        ]:
+            self.assertEqual(hashlib.sha256(''.join(lines[start:end]).encode()).hexdigest(),digest)
+            lines[start:end] = original.splitlines(True)
+        b = ''.join(lines).encode()
         # beta18 adds a bounded exact-layer dismissal hold. Pin every new byte
         # before removing only those reviewed additions; keep the beta8 hash.
         additions = (

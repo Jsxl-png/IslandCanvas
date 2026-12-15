@@ -18,7 +18,7 @@ require('com.jsxl.islandcanvas.videobackground' in shared)
 for key in ('enabled', 'selectedID', 'opacity', 'speed', 'compactEnabled', 'expandedEnabled', 'fitMode', 'hideWhenLocked'):
     require(f'@"{key}"' in shared, key)
 require('@"enabled":@NO' in shared)
-require('@"opacity":@1.0' in shared and '@"speed":@1.0' in shared)
+require('@"opacity":@1.0' in shared and '@"speed":@1.0' not in shared)
 require('@"compactEnabled":@YES' in shared and '@"expandedEnabled":@YES' in shared)
 require('@"fitMode":@0' in shared and '@"hideWhenLocked":@YES' in shared)
 require('ICDecorationsCanAccessSource()' in shared)
@@ -50,9 +50,15 @@ require('AVKit' in makefile)
 items = plist['items']
 keys = {item.get('key') for item in items if 'key' in item}
 require({'enabled', 'compactEnabled', 'expandedEnabled', 'fitMode'} <= keys)
-require(any((item.get('action') == 'openLibrary' for item in items)))
-require(any((item.get('action') == 'editOpacity' for item in items)))
-require(any((item.get('action') == 'editSpeed' for item in items)))
+require({'openCompactLibrary','openExpandedLibrary','openSideLibrary'} <= {item.get('action') for item in items})
+require(any(i.get('cellClass')=='ICVideoOpacitySliderCell' and i.get('key')=='opacity' for i in items))
+require('speed' not in keys and 'editSpeed' not in controller)
+require('ICVBUseProxy' in shared and 'AVAssetExportSession' in shared)
+require('ICVBOptimizeMovie' in shared and 'ICVBValidateVideo(output' in shared)
+require('ICVBListLocked' not in shared.split('static NSURL *ICVBURLForID(',1)[1].split('\n}',1)[0])
+for key in ('sideEnabled','sharedBackground','hideBlackPill','hideNotificationBackground'):
+    expected = key in ('sharedBackground','hideBlackPill')
+    require([i.get('default') for i in items if i.get('key') in ({key,'shareBackground'} if key=='sharedBackground' else {key})]==[expected],key)
 locked = [item for item in items if item.get('key') == 'hideWhenLocked']
 require(len(locked) == 1 and locked[0]['default'] is True)
 require(locked[0]['defaults'] == 'com.jsxl.islandcanvas.videobackground')

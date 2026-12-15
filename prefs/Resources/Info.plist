@@ -11,6 +11,7 @@
 <key>CFBundleIconFile</key><string>IslandCanvas.png</string>
 <key>CFBundlePackageType</key><string>BNDL</string>
 <key>MinimumOSVersion</key><string>16.0</string>
-<key>CFBundleShortVersionString</key><string>0.1.0-beta.18</string>
-<key>CFBundleVersion</key><string>18</string>
+<key>LSApplicationQueriesSchemes</key><array><string>filza</string></array>
+<key>CFBundleShortVersionString</key><string>0.1.0-beta.19</string>
+<key>CFBundleVersion</key><string>19</string>
 </dict></plist>

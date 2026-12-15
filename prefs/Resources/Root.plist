@@ -89,10 +89,19 @@
 			<string>VideoBackground</string>
 		</dict>
 		<dict>
+			<key>cell</key><string>PSGroupCell</string>
+			<key>label</key><string>视频背景素材库</string>
+			<key>footerText</key><string>缩小态、展开态和副岛默认共享素材与选择。关闭“共享视频背景图库”后，各入口分别打开独立图库。目录菜单可单独打开四个文件夹；无法打开 Filza 时可复制路径。</string>
+		</dict>
+		<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>缩小态视频背景图库</string><key>action</key><string>openCompactVideoLibrary</string></dict>
+		<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>展开态视频背景图库</string><key>action</key><string>openExpandedVideoLibrary</string></dict>
+		<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>副岛视频背景图库</string><key>action</key><string>openSideVideoLibrary</string></dict>
+		<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>选择并在 Filza 打开视频素材目录…</string><key>action</key><string>chooseVideoBackgroundDirectory</string></dict>
+		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>0.1.0-beta.18  ·  Pgg  ·  MIT</string>
+			<string>0.1.0-beta.19  ·  Pgg  ·  MIT</string>
 		</dict>
 	</array>
 </dict>

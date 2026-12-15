@@ -48,6 +48,30 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>播放速度同步</string>
+			<key>footerText</key>
+			<string>开启后，录屏点 GIF/动画与缩小态专辑同速；关闭则使用本页录屏点播放速度。此开关不会启用录屏点模块。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>同步缩小态专辑播放速度</string>
+			<key>key</key>
+			<string>recordingSyncCompactPlayback</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSStaticTextCell</string>
 			<key>label</key>
 			<string>播放速度</string>

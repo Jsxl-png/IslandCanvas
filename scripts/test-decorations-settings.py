@@ -22,7 +22,7 @@ SOURCE = (ROOT / 'Shared/ICDecorations.m').read_text()
 PREFS = (ROOT / 'prefs/ICDecorationsListController.m').read_text()
 PAGES = {name: plistlib.loads((ROOT / ('prefs/Resources/' + name + '.plist')).read_bytes())
          for name in ('RecordingStyle', 'AlbumStyle', 'ExpandedAlbumStyle')}
-BOOLS = dict(enabled=False, recordingEnabled=False, heartbeatEnabled=False,
+BOOLS = dict(enabled=False, recordingEnabled=False, recordingSyncCompactPlayback=False, heartbeatEnabled=False,
              albumModuleEnabled=False, albumEnabled=False, albumReplacementEnabled=False, albumExpandedEnabled=False, independentSwitches=False,
              albumExpandedReplacementEnabled=True, albumExpandedSyncPlayback=False, albumExpandedHeartbeatEnabled=False, albumHideBackdrop=False,
              albumSyncPlayback=False, albumHeartbeatEnabled=False, albumCircle=True,
@@ -52,7 +52,7 @@ def fields(kind):
 class DecorationsContracts(unittest.TestCase):
     def test_closed_schema_and_exact_defaults(self):
         self.assertEqual({k: v == 'YES' for k, v in fields('BOOL')}, BOOLS)
-        self.assertEqual(sum(len(fields(kind)) for kind in ('BOOL', 'NUMBER', 'DIRECTION', 'SELECTION')), 50)
+        self.assertEqual(sum(len(fields(kind)) for kind in ('BOOL', 'NUMBER', 'DIRECTION', 'SELECTION')), 51)
         self.assertEqual({k: tuple(map(float, values))
                           for k, *values in fields('NUMBER')}, NUMBERS)
         self.assertEqual({k: int(v) for k, v in fields('DIRECTION')}, DIRECTIONS)

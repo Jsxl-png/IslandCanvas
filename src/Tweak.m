@@ -58,6 +58,7 @@
 #import "../Shared/ICBuildVersion.h"
 #import "ICMeasuredSignature.h"
 #import "ICWaveformExit.h"
+#import "ICBeta19Dismissal.h"
 
 #if defined(__APPLE__) && TARGET_OS_IOS
 /* Declaration only; never use [SAUIElementView class], which would link it. */
@@ -334,8 +335,20 @@ static NSUInteger ICLayoutEpoch;
 static CFTimeInterval ICNativeRetryAfter; /* Unstable UIKit updates retry at heartbeat rate, not queue speed. */
 static NSUInteger ICLayoutRestoreCount, ICLayoutReapplyCount, ICLayoutRejectCount;
 static ICLayerSnapshot *ICExitCandidate, *ICExitHeld;
+static __weak ICHostState *ICExitCandidateOwner, *ICExitOwner;
+static ICBeta19ExitLease ICExitLease;
 static CFTimeInterval ICExitLost, ICExitSignalAt;
 static int ICExitSignal;
+static BOOL ICExitApplied(ICLayerSnapshot *record) {
+    if (!record || !ICExitOwner || !record.layer || !record.originalParent || !record.compactRoot ||
+        !record.compactWindow || record.hidden || !record.layer.hidden ||
+        record.layer.superlayer != record.originalParent || record.compactRoot.window != record.compactWindow)
+        return NO;
+    CALayer *ancestor = record.layer.superlayer;
+    for (NSUInteger n = 0; ancestor && n < 24; ++n, ancestor = ancestor.superlayer)
+        if (ancestor == record.compactRoot.layer) return YES;
+    return NO;
+}
 static BOOL ICBeginNativeUpdate(void) {
     if (ICLayoutBatchActive) return NO;
     [CATransaction begin];
@@ -344,7 +357,12 @@ static BOOL ICBeginNativeUpdate(void) {
     // original layout. The original still receives its own unmodified layer.
     ICHostState *prior = ICChosenHost;
     ICExitCandidate = prior.media.contentVisible && prior.records.count == 1 &&
-        prior.records.firstObject.layer.hidden ? prior.records.firstObject : nil;
+        prior.records.firstObject.layer.hidden && !prior.records.firstObject.hidden &&
+        prior.records.firstObject.originalParent == prior.records.firstObject.layer.superlayer &&
+        prior.records.firstObject.compactRoot == prior.container &&
+        prior.records.firstObject.compactWindow == prior.container.window ?
+        prior.records.firstObject : nil;
+    ICExitCandidateOwner = ICExitCandidate ? prior : nil;
     ICLayoutDeferredRefresh = ICLayoutNeedsRevalidate = ICLayoutBatchFailed = NO;
     return YES;
 }
@@ -1422,15 +1440,30 @@ static void ICAbandonNativeUpdate(void) {
 // Matching a different host, switching modes or resuming releases it first.
 static void ICReleaseExit(void) {
     ICLayerSnapshot *old = ICExitHeld;
+    ICHostState *owner = ICExitOwner;
     ICExitHeld = nil;
     BOOL sameOwner = old && old.originalParent && old.layer.superlayer == old.originalParent &&
-        old.compactRoot && old.compactWindow && old.compactRoot.window == old.compactWindow;
+        old.compactRoot && old.compactWindow && old.compactRoot.window == old.compactWindow &&
+        owner.container == old.compactRoot && ICExitApplied(old) && !ICRecordFor(owner, old.layer);
     BOOL inside = NO;
     for (CALayer *parent = old.layer.superlayer; parent; parent = parent.superlayer)
         if (parent == old.compactRoot.layer) { inside = YES; break; }
+    ICExitOwner = nil;
+    ICBeta19ExitRelease(&ICExitLease);
+    /* A reparented/reused layer is never written back. If the exact owner still
+     * records it, its newer lease wins and this old dismissal owns nothing. */
     if (sameOwner && inside && old.layer.hidden && !ICRecordFor(ICChosenHost, old.layer)) ICRestoreSnapshots(@[old]);
 }
+static BOOL ICExitStillOwns(void) {
+    return ICExitHeld && ICBeta19ExitOwns(&ICExitLease,
+        (__bridge const void *)ICExitOwner,
+        (__bridge const void *)ICExitHeld.originalParent,
+        (__bridge const void *)ICExitHeld.layer,
+        ICExitApplied(ICExitHeld), CACurrentMediaTime());
+}
 static void ICSettleExit(BOOL valid) {
+    /* Host/parent/attachment changes revoke the lease before any new hide. */
+    if (ICExitHeld && !ICExitStillOwns()) { ICReleaseExit(); return; }
     ICLayerSnapshot *target = ICExitHeld ?: ICExitCandidate;
     if (!target) return;
     UIView *root = target.compactRoot;
@@ -1455,7 +1488,14 @@ static void ICSettleExit(BOOL valid) {
     if (remaining <= 0) { ICReleaseExit(); return; }
     if (!ICExitHeld) {
         if (layer.hidden) return; // The original implementation now owns this hide.
+        ICHostState *prior = ICExitCandidateOwner;
+        if (!prior || prior.container != root || ICRecordFor(prior, layer)) return;
         ICExitHeld = target;
+        ICExitOwner = prior;
+        int leaseSignal = ICExitSignal == ICExitNone ? ICExitStop : ICExitSignal;
+        if (!ICBeta19ExitStart(&ICExitLease, (__bridge const void *)ICExitOwner,
+            (__bridge const void *)target.originalParent, (__bridge const void *)target.layer,
+            ICExitLost, leaseSignal, shrinking)) { ICReleaseExit(); return; }
         CFTimeInterval start = ICExitLost;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(fmax(0, .52 - (now - ICExitLost)) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (ICExitHeld && ICExitLost == start) ICReleaseExit();
@@ -1493,6 +1533,7 @@ static void ICFinishNativeUpdate(BOOL settle) {
         @try { ICSettleExit(settle && !ICLayoutBatchFailed && !ICLayoutDeferredRefresh && !ICLayoutNeedsRevalidate); }
         @catch (__unused NSException *error) { ICReleaseExit(); }
         ICExitCandidate = nil;
+        ICExitCandidateOwner = nil;
         ICLayoutSuspendedHost = nil;
         ICLayoutDeferredRefresh = ICLayoutNeedsRevalidate = ICLayoutBatchFailed = NO;
         ICLayoutBatchActive = NO;
@@ -1509,6 +1550,7 @@ static void ICPerformLayout(id object, SEL selector, IMP original, IMP hook) {
     for (ICLayoutCall *call = ICLayoutStack; call; call = call->previous)
         if (call->object == identity && call->hook == hook) return;
     BOOL main = NSThread.isMainThread;
+    if (main && ICExitHeld && !ICExitStillOwns()) ICReleaseExit();
     BOOL ownsBatch = main && ICBeginNativeUpdate();
     BOOL originalReturned = NO;
     ICLayoutCall call = { identity, hook, ICLayoutStack };
@@ -1898,6 +1940,12 @@ static void ICStart(void) {
     for (NSNotificationName name in events) {
         id token = [NSNotificationCenter.defaultCenter addObserverForName:name object:nil
             queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                if (ICExitHeld &&
+                    ([note.name isEqualToString:UIApplicationWillResignActiveNotification] ||
+                     [note.name isEqualToString:UIApplicationDidEnterBackgroundNotification] ||
+                     [note.name isEqualToString:UISceneWillDeactivateNotification] ||
+                     [note.name isEqualToString:UISceneDidEnterBackgroundNotification]))
+                    ICReleaseExit();
                 ICUpdateLockState();
                 if ([note.name isEqualToString:UIApplicationDidReceiveMemoryWarningNotification]) {
                     ICPurgeNativeCache();

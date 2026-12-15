@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #import "ICRootListController.h"
 #import "ICLibraryController.h"
+#import "ICVideoBackgroundController.h"
 #import "../Shared/ICShared.h"
 #import "../Shared/ICDecorations.h"
 #import "../Shared/ICBuildVersion.h"
@@ -325,7 +326,7 @@ static UIImage *ICHomeIcon(NSString *name) {
         @"music-identity-unverified":@"宿主缺少足够的音乐身份或结构证据",
         @"no-native-match":@"原生几何匹配未通过", @"exception":@"运行时遇到异常，已保留系统界面"
     };
-    NSString *message = @"没有运行状态文件。此页面来自 beta 18，但设置版本不能确认 SpringBoard 或 MediaRemoteUI 已加载 beta 18。请使用越狱工具/包管理器的正常重载方式，再分别检查紧凑快照和展开态请求端/读取端实时心跳。";
+    NSString *message = @"没有运行状态文件。此页面来自 beta 19，但设置版本不能确认 SpringBoard 或 MediaRemoteUI 已加载 beta 19。请使用越狱工具/包管理器的正常重载方式，再分别检查紧凑快照和展开态请求端/读取端实时心跳。";
     if (status) {
         id stamp = status[@"timestamp"];
         NSDate *date = [stamp isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[stamp doubleValue]] : nil;
@@ -369,7 +370,7 @@ static UIImage *ICHomeIcon(NSString *name) {
         if (details.length > 2200) break;
     }
     if (details.length) message = [message stringByAppendingString:details];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"鹏的灵动岛跳舞 beta 18 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"鹏的灵动岛跳舞 beta 19 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
     if (status) [alert addAction:[UIAlertAction actionWithTitle:@"复制完整诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         NSData *json = [NSJSONSerialization dataWithJSONObject:status options:NSJSONWritingPrettyPrinted error:NULL];
         NSString *text = json.length <= 32768 ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
@@ -377,6 +378,30 @@ static UIImage *ICHomeIcon(NSString *name) {
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)openCompactVideoLibrary {
+    ICVideoBackgroundLibraryController *library=[[ICVideoBackgroundLibraryController alloc]initWithScope:ICVideoBackgroundLibraryScopeCompact];
+    [self.navigationController pushViewController:library animated:YES];
+}
+- (void)openExpandedVideoLibrary {
+    ICVideoBackgroundLibraryController *library=[[ICVideoBackgroundLibraryController alloc]initWithScope:ICVideoBackgroundLibraryScopeExpanded];
+    [self.navigationController pushViewController:library animated:YES];
+}
+- (void)openSideVideoLibrary {
+    ICVideoBackgroundLibraryController *library=[[ICVideoBackgroundLibraryController alloc]initWithScope:ICVideoBackgroundLibraryScopeSide];
+    [self.navigationController pushViewController:library animated:YES];
+}
+- (void)chooseVideoBackgroundDirectory {
+    if (!self.viewIfLoaded.window || self.presentedViewController || self.navigationController.topViewController != self) return;
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"选择视频素材目录" message:@"尝试在 Filza 打开图库文件夹；若无法打开，将显示并可复制实际路径。" preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray *options=@[@[@"共享素材库",@(ICVideoBackgroundLibraryScopeShared)],@[@"缩小态素材库",@(ICVideoBackgroundLibraryScopeCompact)],@[@"展开态素材库",@(ICVideoBackgroundLibraryScopeExpanded)],@[@"副岛素材库",@(ICVideoBackgroundLibraryScopeSide)]];
+    for(NSArray *option in options){NSString *title=option[0];ICVideoBackgroundLibraryScope scope=[option[1] integerValue];[menu addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action){[ICVideoBackgroundLibraryController openDirectoryForScope:scope presentingFrom:self];}]];}
+    [menu addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    if(menu.popoverPresentationController){menu.popoverPresentationController.sourceView=self.view;menu.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(self.view.bounds),CGRectGetMaxY(self.view.bounds)-30,1,1);}
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)openSharedVideoBackgroundDirectory {
+    [ICVideoBackgroundLibraryController openDirectoryForScope:ICVideoBackgroundLibraryScopeShared presentingFrom:self];
 }
 - (void)openLibrary {
     ICLibraryController *library = [[ICLibraryController alloc] initWithStyle:UITableViewStyleInsetGrouped];

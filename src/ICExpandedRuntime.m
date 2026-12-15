@@ -23,6 +23,7 @@
 #import "../Shared/ICWaveformDiagnostics.h"
 #import "ICExpandedCapabilities.h"
 #import "ICEmptyContainer.h"
+#import "ICBeta19Dismissal.h"
 
 static Class ICXRootClass, ICXWaveClass, ICXControllerClass;
 static IMP ICXOriginalRootLayout, ICXOriginalRootMove, ICXOriginalWaveLayout;
@@ -94,12 +95,37 @@ static BOOL ICXBooleanGetter(id object, NSString *name, BOOL *output) {
 @property(nonatomic, copy) NSDictionary *loadedAsset;
 @property(nonatomic, strong) CALayer *originalLayer;
 @property(nonatomic) BOOL originalHidden;
+@property(nonatomic, weak) UIView *exitRootParent;
+@property(nonatomic, weak) CALayer *exitParent;
+@property(nonatomic, weak) UIWindow *exitWindow;
+@property(nonatomic) BOOL exitHeld;
 - (void)restoreLayer;
+- (void)releaseExitLayer;
+- (BOOL)exitOwnershipValid;
 - (void)clear;
 @end
 @implementation ICExpandedState
+- (BOOL)exitOwnershipValid {
+    CALayer *layer = self.originalLayer;
+    return self.exitHeld && layer && !self.originalHidden && layer.hidden &&
+        self.exitParent && self.exitRootParent && self.exitWindow && self.wave.layer == layer &&
+        layer.superlayer == self.exitParent && self.root && self.root.window == self.exitWindow &&
+        self.root.superview == self.exitRootParent;
+}
+- (void)releaseExitLayer {
+    CALayer *layer = self.originalLayer;
+    BOOL owned = [self exitOwnershipValid];
+    if (owned) layer.hidden = self.originalHidden;
+    self.exitHeld = NO; self.exitRootParent = nil; self.exitParent = nil; self.exitWindow = nil;
+    self.originalLayer = nil;
+}
 - (void)restoreLayer {
     self.media.contentVisible = NO;
+    /* During a verified dismissal lease, clearing plugin content must not
+     * expose native waveform artwork. Reparent/host changes revoke first and
+     * never write to the reused layer. */
+    if (self.exitHeld && [self exitOwnershipValid]) return;
+    if (self.exitHeld) { [self releaseExitLayer]; return; }
     CALayer *layer = self.originalLayer;
     if (layer) layer.hidden = self.originalHidden;
     self.originalLayer = nil;
@@ -112,7 +138,7 @@ static BOOL ICXBooleanGetter(id object, NSString *name, BOOL *output) {
     BOOL loaded = self.loadedAsset != nil;
     self.loadedAsset = nil;
     if (loaded) [self.media loadAsset:nil];
-    self.wave = nil;
+    if (!self.exitHeld) self.wave = nil;
 }
 - (void)dealloc {
     ICMediaView *media = _media;
@@ -135,6 +161,38 @@ static BOOL ICXBooleanGetter(id object, NSString *name, BOOL *output) {
 static char ICXStateKey;
 static __weak ICExpandedState *ICXChosen, *ICXContinuity;
 static __weak UIWindow *ICXContinuityWindow;
+static ICExpandedState *ICXExitHeldState;
+static ICBeta19ExitLease ICXExitLease;
+static void ICXReleaseExit(void) {
+    ICExpandedState *state = ICXExitHeldState;
+    if (state) [state releaseExitLayer];
+    ICXExitHeldState = nil;
+    ICBeta19ExitRelease(&ICXExitLease);
+}
+static void ICXCheckExitOwnership(void) {
+    if (ICXExitHeldState && ![ICXExitHeldState exitOwnershipValid]) ICXReleaseExit();
+}
+static void ICXHoldExit(int signal) {
+    ICExpandedState *state = ICXChosen;
+    if (ICXExitHeldState) { ICXCheckExitOwnership(); return; }
+    CALayer *layer = state.originalLayer;
+    if (!state || !state.media.contentVisible || !layer || state.originalHidden ||
+        !layer.hidden || layer.superlayer == nil || layer != state.wave.layer ||
+        !state.root.window || state.root.superview == nil) return;
+    state.exitHeld = YES; state.exitRootParent = state.root.superview;
+    state.exitParent = layer.superlayer; state.exitWindow = state.root.window;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!ICBeta19ExitStart(&ICXExitLease, (__bridge const void *)state,
+            (__bridge const void *)state.exitParent, (__bridge const void *)layer,
+            now, signal, NO)) { state.exitHeld = NO; return; }
+    ICXExitHeldState = state;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(ICBeta19ExitDuration(signal, NO) * NSEC_PER_SEC)),
+        dispatch_get_main_queue(), ^{
+            if (ICXExitHeldState == state && ICBeta19ExitExpired(&ICXExitLease, CACurrentMediaTime())) {
+                ICXReleaseExit(); ICXRefresh();
+            }
+        });
+}
 
 #pragma mark - Independent, fresh audio authorization
 
@@ -192,12 +250,18 @@ static BOOL ICXPlaybackAllowed(void) {
         return ([rate doubleValue] == 0 || (ICXPlayingKnown && !ICXPlaying)) ? keep : YES;
     return ICXPlayingKnown && (ICXPlaying || keep);
 }
-static void ICXInvalidate(void) {
+static void ICXInvalidateState(void) {
     ++ICXHardEpoch; ++ICXDeadlineToken;
     ICXInfo = nil; ICXSampleTime = ICXDeadline = 0;
     ICXPlayingKnown = ICXPlaying = NO;
     ICXProbe = nil; ICXFollowup = NO;
     ICXContinuity = nil; ICXContinuityWindow = nil;
+}
+static void ICXInvalidate(void) {
+    ICXReleaseExit(); ICXInvalidateState();
+}
+static void ICXInvalidateForExit(int signal) {
+    ICXHoldExit(signal); ICXInvalidateState();
 }
 static void ICXComplete(ICExpandedProbe *probe, BOOL timeout) {
     if (ICXProbe != probe || probe.epoch != ICXHardEpoch) return;
@@ -301,7 +365,8 @@ static void ICXMediaRemoteStart(void) {
                 id value = note.userInfo[ICXMRKey("kMRMediaRemoteNowPlayingApplicationIsPlayingUserInfoKey")];
                 if (kind == 1 && [value isKindOfClass:NSNumber.class] && isfinite([value doubleValue]) &&
                     [value doubleValue] > 0 && ICXPlaybackAllowed()) { ICXSoftEvent(); return; }
-                ICXInvalidate(); ICXRefresh(); ICXPoll(YES);
+                ICXInvalidateForExit(kind == 2 ? ICBeta19ExitClose : ICBeta19ExitStop);
+                ICXRefresh(); ICXPoll(YES);
             }];
         [ICXObservers addObject:token];
     }
@@ -625,10 +690,13 @@ static void ICXRefresh(void) {
     if (!NSThread.isMainThread) { ICXQueueRefresh(); return; }
     if (ICXRefreshing || ICXLayoutDepth) return;
     ICXRefreshing = YES;
+    ICXCheckExitOwnership();
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
         BOOL enabled = [ICXSettings[@"enabled"] boolValue] && ICXAsset && !ICXLocked &&
             ICXBridgeFresh() && [ICXSettings[@"opacity"] doubleValue] > 0 && ICXPlaybackAllowed();
+        if (ICXExitHeldState && (enabled || ICXLocked || ![ICXSettings[@"enabled"] boolValue] ||
+            !ICXBridgeFresh() || !ICXAsset || [ICXSettings[@"opacity"] doubleValue] <= 0)) ICXReleaseExit();
         ICExpandedState *selected = nil; UIView *target = nil;
         NSUInteger epoch = ICXLayoutEpoch;
         ICXMatchReason = @"no-expanded-host";
@@ -698,6 +766,7 @@ static void ICXLayout(id object, SEL selector, IMP original, IMP hook) {
         if (original && original != hook) ((void (*)(id,SEL))original)(object,selector);
         return;
     }
+    ICXCheckExitOwnership();
     ICXCall call = {identity,hook,ICXStack}; ICXStack = &call;
     BOOL outer = ICXLayoutDepth++ == 0;
     BOOL ownsTransaction = outer && !ICXRefreshing, returned = NO;

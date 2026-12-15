@@ -502,6 +502,9 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
             if ([settings[@"expandedEnabled"] boolValue] &&
                 [ICSelectedExpandedAsset()[@"id"] isEqualToString:settings[@"expandedSelectedID"]])
                 syncedSpeed = settings[@"expandedSpeed"];
+        } else if ([key isEqualToString:@"recordingSelectedID"] && [snapshot[@"recordingSyncCompactPlayback"] boolValue]) {
+            syncedSpeed = [snapshot[@"albumSyncPlayback"] boolValue] ?
+                ICReadSettings()[@"speed"] : snapshot[@"albumPlaybackSpeed"];
         } else if ([key isEqualToString:@"albumSelectedID"] && [snapshot[@"albumSyncPlayback"] boolValue]) {
             syncedSpeed = ICReadSettings()[@"speed"] ?: @1.0;
         }

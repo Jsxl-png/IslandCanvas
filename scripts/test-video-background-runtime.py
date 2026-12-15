@@ -11,7 +11,7 @@ def function(source,signature):
     return source[start:] if end<0 else source[start:end]
 class VideoRuntime(unittest.TestCase):
     def test_stat_only_cache_hit_precedes_snapshot(self):
-        read=function(S,'static void ICVBRead(void) {')
+        read=function(S,'static ICVBMedia *ICVBLoad(') + function(S,'static void ICVBRead(void) {')
         self.assertLess(read.index('ICVBMetadataRevision(url,&metadataRevision)'),read.index('ICVBCopySnapshot(url,&revision)'))
         hit=read[read.index('if ([oldRevision isEqualToString:metadataRevision])'):read.index('} else {')]
         self.assertIn('revision = metadataRevision',hit)
@@ -27,7 +27,7 @@ class VideoRuntime(unittest.TestCase):
         self.assertIn('O_NOFOLLOW_ANY',metadata)
         self.assertIn('close(input)',metadata)
     def test_three_paths_agree_on_single_silent_video_track(self):
-        self.assertIn('videoTrackCount!=1',D)
+        self.assertIn('count!=1||!asset.playable',D)
         for source,signature,guard in [(S,'static AVAsset *ICVBPrepareVideo(', 'tracks.count != 1'),
                 (P,'static AVAsset *ICVBVideoOnlyPreviewAsset(', 'tracks.count!=1')]:
             body=function(source,signature)
@@ -41,7 +41,7 @@ class VideoRuntime(unittest.TestCase):
             self.assertNotIn('setActive:',source)
         self.assertNotIn('playerWithURL:',P)
         self.assertIn('player.muted=YES',P);self.assertIn('player.volume=0',P)
-        self.assertIn('state.player.muted = YES',S)
+        self.assertIn('media.player.muted = YES',S)
     def test_host_and_owned_resource_lifecycle(self):
         self.assertIn('object_getClass(host) != ICVBHostClass',S)
         self.assertIn('ICVBRefreshing || !NSThread.isMainThread',S)
@@ -51,10 +51,25 @@ class VideoRuntime(unittest.TestCase):
         self.assertIn('[self.looper disableLooping]',S)
         self.assertIn('[self.player removeAllItems]',S)
         self.assertIn('[self.surface removeFromSuperview]',S)
-        self.assertIn('!ICVBLocked || ![ICVBConfig[@"hideWhenLocked"] boolValue]',S)
-        self.assertIn('ICVBLocked && [ICVBConfig[@"hideWhenLocked"] boolValue]',S)
+        self.assertIn('ICVBPowerMode(ICVBDisplayOff,ICVBLocked,[ICVBConfig[@"hideWhenLocked"] boolValue]',S)
+        self.assertIn('if (!ICVBMode ||',S)
         self.assertIn('com.apple.springboard',S)
         self.assertIn('ICStartupTargetSupported',S)
+    def test_low_overhead_layout_and_shared_decoder(self):
+        layout=function(S,'static void ICVBObserve(')
+        self.assertIn('CGRectEqualToRect(state.previousBounds,host.bounds)',layout)
+        self.assertIn('ICVBRequestRefresh();',layout)
+        for expensive in ('ICVBRefresh();','ICVBRead();','ICVBScan(', 'dispatch_sync', 'ICVBLoad('):
+            self.assertNotIn(expensive,layout)
+        self.assertIn('if (ICVBRefreshQueued) return;',S)
+        self.assertIn('if (media.player) return YES;',S)
+        self.assertEqual(S.count('[AVQueuePlayer queuePlayerWithItems:'),1)
+        self.assertNotIn('CADisplayLink',S)
+        self.assertIn('if (!wanted.count) { [ICVBWatchdog invalidate]',S)
+        self.assertIn('NSProcessInfoThermalStateDidChangeNotification',S)
+        self.assertIn('NSProcessInfoPowerStateDidChangeNotification',S)
+        self.assertIn('com.apple.iokit.hid.displayStatus',S)
+        self.assertNotIn('AVAssetExportSession',S)
     def test_extracted_production_fd_gate(self):
         body=function(S,'static BOOL ICVBMetadataRevision(')
         expression=re.search(r'BOOL valid = (.*?);',body,re.S).group(1)
