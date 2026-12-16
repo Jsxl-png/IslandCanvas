@@ -636,7 +636,8 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
                             r'ICWriteSettings\(|dispatch_async|dispatch_after|NSUserDefaults')
         locked_reader = block(DECORATIONS_SOURCE, 'static NSDictionary *ICReadDecorationsLocked(')
         self.assertIn('if (!ICDecorationSynchronize()) return nil;', locked_reader)
-        self.assertIn('CFPreferencesCopyMultiple(NULL, ICDecorationApplicationID(),', locked_reader)
+        self.assertIn('ICDecorationCopyDomain((__bridge CFArrayRef)schemaKeys)', locked_reader)
+        self.assertIn('CFPreferencesCopyMultiple(NULL, ICDecorationApplicationID(),', DECORATIONS_SOURCE)
         self.assertIn('return ICNormalizeDecorations(raw);', locked_reader)
 
     def test_beta15_decoration_clear_mutates_only_current_matching_ids_not_switches(self):

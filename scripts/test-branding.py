@@ -23,7 +23,7 @@ def plist(path):
 class BrandingContracts(unittest.TestCase):
     def test_upgrade_identity_and_dependencies_stay_stable(self):
         self.assertEqual(CONTROL['Package'], 'com.jsxl.islandcanvas')
-        self.assertEqual(CONTROL['Version'], '0.1.0~beta16')
+        self.assertEqual(CONTROL['Version'], '0.1.0~beta16+fix1')
         for dependency in ('firmware (>= 16.0)', 'firmware (<= 17.3.1)', 'mobilesubstrate', 'preferenceloader'):
             self.assertIn(dependency, CONTROL['Depends'])
 
@@ -97,11 +97,11 @@ class BrandingContracts(unittest.TestCase):
         self.assertIn(NAME + ' beta 16 运行状态', controller)
         readme = (ROOT / 'README.md').read_text()
         self.assertIn('0.1.0-beta.16', readme)
-        self.assertIn('branch%3Abeta16-album-artwork', readme)
+        self.assertIn('branch%3Afix%2Fbeta16-decoration-config-read', readme)
         self.assertIn('docs/BETA11-LIVE-DIAGNOSTICS.md', readme)
         self.assertTrue((ROOT / 'docs/BETA11-LIVE-DIAGNOSTICS.md').is_file())
         checker = (ROOT / 'scripts/check-package.py').read_text()
-        self.assertIn("version == '0.1.0~beta16'", checker)
+        self.assertIn("version == '0.1.0~beta16+fix1'", checker)
         self.assertIn("info['CFBundleShortVersionString'] == '0.1.0-beta.16'", checker)
         self.assertIn("info['CFBundleVersion'] == '16'", checker)
 

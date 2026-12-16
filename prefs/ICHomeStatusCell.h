@@ -41,7 +41,7 @@ static UILabel *ICHomeText(NSString *text, CGFloat size, CGFloat weight) {
     UIStackView *intro=[[UIStackView alloc] initWithArrangedSubviews:@[icon,copyStack]];
     intro.alignment=UIStackViewAlignmentCenter; intro.spacing=12;
     NSMutableArray *chips=[NSMutableArray array];
-    for (NSString *name in @[@"缩小态",@"展开态",@"录屏点",@"专辑"]) {
+    for (NSString *name in @[@"缩小态",@"录屏点",@"专辑"]) {
         UILabel *chip=ICHomeText(name,13,UIFontWeightMedium);
         chip.textAlignment=NSTextAlignmentCenter; chip.accessibilityLabel=name;
         chip.backgroundColor=[UIColor colorWithWhite:1 alpha:.1];
@@ -76,14 +76,14 @@ static UILabel *ICHomeText(NSString *text, CGFloat size, CGFloat weight) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
         NSDictionary *settings=ICReadSettings(), *d=ICReadDecorations();
         BOOL enabled=[d[@"enabled"] boolValue];
-        NSArray *values=@[settings[@"enabled"] ?: @NO, settings[@"expandedEnabled"] ?: @NO,
+        NSArray *values=@[settings[@"enabled"] ?: @NO,
             @(enabled && [d[@"recordingEnabled"] boolValue]),
             @(enabled && ([d[@"albumEnabled"] boolValue] || [d[@"albumExpandedEnabled"] boolValue] || [d[@"albumReplacementEnabled"] boolValue]))];
         dispatch_async(dispatch_get_main_queue(), ^{
             ICHomeStatusCell *cell=weakSelf; if (!cell || token!=cell.generation) return;
             NSUInteger i=0;
             for (UILabel *chip in cell.chips) {
-                BOOL known=i<2 ? settings!=nil : d!=nil;
+                BOOL known=i==0 ? settings!=nil : d!=nil;
                 BOOL on=[values[i++] boolValue];
                 NSString *name=chip.accessibilityLabel;
                 NSMutableAttributedString *text=[[NSMutableAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@  %@",known?@"●":@"?",name]];

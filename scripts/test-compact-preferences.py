@@ -9,7 +9,7 @@ class CompactPane(unittest.TestCase):
  def test_home_is_navigation_without_compact_keys(self):
   home=page('Root'); self.assertFalse(any('key' in x for x in home['items']))
   links={x['detail']:x['label'] for x in home['items'] if x.get('cell')=='PSLinkCell'}
-  self.assertEqual(links,{'ICCompactListController':'缩小态独立设置','ICExpandedListController':'展开态独立设置','ICDecorationsListController':'录屏与专辑独立设置'})
+  self.assertEqual(links,{'ICCompactListController':'缩小态独立设置','ICDecorationsListController':'录屏与专辑独立设置'})
   self.assertEqual(home['title'],'鹏的灵动岛跳舞')
  def test_page_uses_old_keys_without_migration_or_auto_enable(self):
   p=page('Compact');self.assertEqual(p['title'],'缩小态独立设置')

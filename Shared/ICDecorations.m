@@ -133,12 +133,28 @@ static BOOL ICDecorationSynchronize(void) {
     return CFPreferencesSynchronize(ICDecorationApplicationID(),
         kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
 }
-// Caller owns the mutex and has passed the actor gate. Missing domain is an
-// empty dictionary; NULL/error is not treated as permission to replace data.
-static NSDictionary *ICReadDecorationsLocked(void) {
-    if (!ICDecorationSynchronize()) return nil;
+// BEGIN PORTABLE DECORATION DOMAIN COPY (executed with mocked CF in tests)
+static CFDictionaryRef ICDecorationCopyDomain(CFArrayRef schemaKeys) {
+    // Apple's all-keys implementation may return NULL for an EMPTY domain.
+    // An explicit key array instead produces an allocated empty dictionary.
+    // Keep full-domain validation for existing data; do not blindly map NULL
+    // (which can also be an API failure) to defaults or write any defaults.
     CFDictionaryRef values = CFPreferencesCopyMultiple(NULL, ICDecorationApplicationID(),
         kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    if (values) return values;
+    if (!schemaKeys || CFArrayGetCount(schemaKeys) == 0) return NULL;
+    return CFPreferencesCopyMultiple(schemaKeys, ICDecorationApplicationID(),
+        kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+}
+// END PORTABLE DECORATION DOMAIN COPY
+
+// Caller owns the mutex and has passed the actor gate. Sync/copy failure and
+// malformed non-empty data remain failures. Only a real empty CF dictionary
+// normalizes to defaults, without changing storage until an explicit patch.
+static NSDictionary *ICReadDecorationsLocked(void) {
+    if (!ICDecorationSynchronize()) return nil;
+    NSArray *schemaKeys = ICDecorationDefaults().allKeys;
+    CFDictionaryRef values = ICDecorationCopyDomain((__bridge CFArrayRef)schemaKeys);
     if (!values) return nil;
     NSDictionary *raw = CFBridgingRelease(values);
     return ICNormalizeDecorations(raw);

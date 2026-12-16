@@ -40,22 +40,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>单独设置展开后的右侧动画。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>label</key>
-			<string>展开态独立设置</string>
-			<key>detail</key>
-			<string>ICExpandedListController</string>
-			<key>ICSymbol</key>
-			<string>viewfinder</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
 			<string>自定义录屏点和专辑封面的样式。</string>
 		</dict>
 		<dict>

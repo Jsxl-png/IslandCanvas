@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Beta16 fix1: execute the exact C-compatible CF copy helper with mocks.
+These are transport mocks, NOT Foundation/CFPreferences/iOS device execution.
+"""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = (ROOT/'Shared/ICDecorations.m').read_text()
+HELPER = SOURCE.split('// BEGIN PORTABLE DECORATION DOMAIN COPY',1)[1].split('\n',1)[1].split('// END PORTABLE DECORATION DOMAIN COPY',1)[0]
+PRELUDE = r'''
+#include <stddef.h>
+#include <stdint.h>
+typedef const void *CFArrayRef;
+typedef const void *CFDictionaryRef;
+typedef const void *CFStringRef;
+static CFStringRef kCFPreferencesCurrentUser = (void *)11;
+static CFStringRef kCFPreferencesAnyHost = (void *)12;
+static int mode, calls, badScope;
+static CFStringRef ICDecorationApplicationID(void) { return (void *)13; }
+static long CFArrayGetCount(CFArrayRef keys) { return keys == (void *)22 ? 30 : 0; }
+static CFDictionaryRef CFPreferencesCopyMultiple(CFArrayRef keys, CFStringRef app, CFStringRef user, CFStringRef host) {
+    calls++;
+    if (app != (void *)13 || user != (void *)11 || host != (void *)12) badScope = 1;
+    if (mode == 1 && !keys) return (void *)31; /* Existing full domain. */
+    if (mode == 2) return NULL; /* Both APIs fail. Never defaults. */
+    if (!keys) return NULL; /* Apple's empty-domain all-key behavior. */
+    return mode == 3 ? (void *)33 : (void *)32; /* A real copied dictionary. */
+}
+'''
+MAIN = r'''
+static int check(int m, CFArrayRef keys, CFDictionaryRef expected, int n) {
+    mode=m; calls=badScope=0;
+    return ICDecorationCopyDomain(keys) == expected && calls == n && !badScope;
+}
+int main(void) {
+    if (!check(0,(void *)22,(void *)32,2)) return 1; /* Empty first use. */
+    if (!check(1,(void *)22,(void *)31,1)) return 2; /* Full raw snapshot retained. */
+    if (!check(2,(void *)22,NULL,2)) return 3; /* No nil-to-defaults. */
+    if (!check(3,(void *)22,(void *)33,2)) return 4; /* Explicit existing known keys. */
+    if (!check(0,NULL,NULL,1)) return 5; /* Missing schema cannot authorize init. */
+    if (!check(0,(void *)23,NULL,1)) return 6; /* Empty schema also rejected. */
+    return 0;
+}
+'''
+
+class ConfigReadFix(unittest.TestCase):
+    def test_locked_reader_preserves_sync_and_error_gates(self):
+        body=SOURCE.split('static NSDictionary *ICReadDecorationsLocked(void)',1)[1].split('\n}',1)[0]
+        self.assertLess(body.index('if (!ICDecorationSynchronize()) return nil;'),body.index('ICDecorationCopyDomain'))
+        self.assertIn('NSArray *schemaKeys = ICDecorationDefaults().allKeys;',body)
+        self.assertIn('if (!values) return nil;',body)
+        self.assertIn('return ICNormalizeDecorations(raw);',body)
+        self.assertNotIn('return ICDecorationDefaults()',body)
+        self.assertNotIn('CFPreferencesSet',body)
+        write=SOURCE.split('BOOL ICWriteDecorations(',1)[1].split('BOOL ICClearDecorationSelections',1)[0]
+        self.assertLess(write.index('if (!current)'),write.index('CFPreferencesSetMultiple'))
+        self.assertIn('CFPreferencesSetMultiple((__bridge CFDictionaryRef)changes, NULL',write)
+        self.assertNotIn('CFPreferencesSetMultiple((__bridge CFDictionaryRef)normalized',write)
+        self.assertNotRegex(SOURCE,r'\b(?:unlink|remove|chmod|chown)\(')
+
+    def test_exact_production_copy_helper_O0_O2_and_negative_mutations(self):
+        compiler=shutil.which('cc') or shutil.which('clang')
+        self.assertIsNotNone(compiler,'C compiler required')
+        mutations=[
+            HELPER.replace('return CFPreferencesCopyMultiple(schemaKeys, ICDecorationApplicationID(),\n        kCFPreferencesCurrentUser, kCFPreferencesAnyHost);','return NULL;'),
+            HELPER.replace('if (values) return values;','if (values) { (void)values; }'),
+            HELPER.replace('return CFPreferencesCopyMultiple(schemaKeys, ICDecorationApplicationID(),\n        kCFPreferencesCurrentUser, kCFPreferencesAnyHost);','(void)CFPreferencesCopyMultiple(schemaKeys, ICDecorationApplicationID(), kCFPreferencesCurrentUser, kCFPreferencesAnyHost); return (void *)32;')]
+        for mutant in mutations: self.assertNotEqual(mutant,HELPER)
+        with tempfile.TemporaryDirectory(prefix='ic-beta16-config-') as tmp:
+            for opt in ('-O0','-O2'):
+                for index,helper in enumerate([HELPER]+mutations):
+                    with self.subTest(opt=opt,variant=index):
+                        source=Path(tmp)/'probe.c'; binary=Path(tmp)/'probe'
+                        source.write_text(PRELUDE+helper+MAIN)
+                        built=subprocess.run([compiler,'-std=c11','-Wall','-Wextra','-Werror',opt,str(source),'-o',str(binary)],capture_output=True,text=True,timeout=60)
+                        self.assertEqual(built.returncode,0,built.stdout+built.stderr)
+                        ran=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
+                        if index: self.assertNotEqual(ran.returncode,0,'broken read policy survived')
+                        else: self.assertEqual(ran.returncode,0,ran.stdout+ran.stderr)
+
+if __name__=='__main__': unittest.main(verbosity=2)

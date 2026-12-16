@@ -102,7 +102,7 @@ def check(scheme, deb):
         subprocess.run(['dpkg-deb', '-x', str(deb), str(root)], check=True)
         arch = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Architecture'], text=True).strip()
         version = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip()
-        require(version == '0.1.0~beta16', ('Wrong Debian version', version))
+        require(version == '0.1.0~beta16+fix1', ('Wrong Debian version', version))
         require(arch == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), arch)
         source_root = pathlib.Path(__file__).resolve().parents[1]
         control_root = root / '_control'
@@ -118,25 +118,29 @@ def check(scheme, deb):
         entry_icon = library / 'PreferenceLoader/Preferences/IslandCanvas.png'
         bundle_icon = bundle / 'IslandCanvas.png'
         home_badge = bundle / 'HomeBadge.png'
-        for file in (dylib, prefs, bundle / 'Root.plist', bundle / 'Expanded.plist', bundle / 'Info.plist', bundle_icon, home_badge, entry_icon,
+        for file in (dylib, prefs, bundle / 'Root.plist', bundle / 'Info.plist', bundle_icon, home_badge, entry_icon,
                      library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist',
                      library / 'PreferenceLoader/Preferences/IslandCanvas.plist'):
             require(file.is_file() and file.stat().st_size > 0, str(file))
+        # beta16 fix1 fully retires the expanded-right-waveform settings module.
+        # Historical source/configuration is retained; the active package ships neither.
+        require(not (bundle / 'Expanded.plist').exists(), 'Retired expanded settings resource is packaged')
         info = plistlib.loads((bundle / 'Info.plist').read_bytes())
         require(info['NSPrincipalClass'] == 'ICRootListController', 'Package contract failed')
         require(info['CFBundleExecutable'] == 'IslandCanvasPrefs', 'Package contract failed')
-        plistlib.loads((bundle / 'Root.plist').read_bytes())
-        expanded = plistlib.loads((bundle / 'Expanded.plist').read_bytes())
-        keys = {item['key'] for item in expanded['items'] if 'key' in item}
-        require('expandedEnabled' in keys and 'expandedMode' not in keys and all(k.startswith('expanded') for k in keys), 'Expanded keys not isolated')
+        root_plist = plistlib.loads((bundle / 'Root.plist').read_bytes())
+        require('ICExpandedListController' not in str(root_plist) and '展开态独立设置' not in str(root_plist),
+                'Retired expanded settings entry remains in package')
         entry_filter = plistlib.loads((library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist').read_bytes())
         require(set(entry_filter['Filter']['Bundles']) == {'com.apple.springboard', 'com.apple.MediaRemoteUI'}, 'Incorrect process filter')
         require(info['CFBundleShortVersionString'] == '0.1.0-beta.16', 'Wrong Preferences display version')
         require(info['CFBundleVersion'] == '16', 'Wrong Preferences build')
-        for marker in (b'ICExpandedState', b'ICExpandedMediaView', b'MRUActivityNowPlayingView', b'bridge-request.plist'):
-            for binary in macho_slices(dylib.read_bytes()):
-                require(marker in binary, ('Expanded integration missing in slice', marker))
-        require(b'ICExpandedListController' in prefs.read_bytes(), 'Expanded preferences class missing')
+        # The retired expanded waveform runtime/controller must not be present.
+        for binary in macho_slices(dylib.read_bytes()):
+            for marker in (b'ICExpandedState', b'ICExpandedMediaView', b'ICExpandedBridgeStart',
+                           b'ICExpandedRequestMirror', b'ICExpandedReadMirror', b'ICExpandedWriteRuntimeStatus'):
+                require(marker not in binary, ('Retired expanded runtime remains in slice', marker))
+        require(b'ICExpandedListController' not in prefs.read_bytes(), 'Retired expanded preferences class is packaged')
         # Independent decorations must survive staging in both package schemes.
         for name in ('Decorations.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'Compact.plist'):
             check_plist_resource(bundle / name, source_root / 'prefs/Resources' / name)

@@ -4,11 +4,11 @@
 
 使用独立编写的 Objective-C 运行时和设置面板，在带原生灵动岛的设备上对右侧小型媒体附件进行保守适配；素材大小上限 30 MiB（31,457,280 字节），可导入格式见下文的系统解码及转码边界。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
 
-**本地 beta.16 候选：`0.1.0-beta.16` / `beta16-album-artwork`。** 延续 beta15 的展开波形保守门槛，新增展开左侧专辑素材开关、专辑底层遮罩开关、录屏点／专辑独立 GIF 速度与透明度、四库按内容识别并有界转码图片，以及首页状态卡。全部未做真机验收，也未发布；完整范围和边界见 [beta16 本地候选说明](docs/BETA16-CHANGES.md)。
+**beta16 fix1 本地候选：应用版本系列 `0.1.0-beta.16`，Debian 修订 `0.1.0~beta16+fix1`。** 修复独立配置空域首次读取；只处理 Rootless／RootHide 双方案 beta16 包。删除“展开态独立设置”右侧波形替换入口与运行时，保留缩小态、录屏点、专辑样式及专辑展开态左侧封面。分支构建与验包尚待 CI；不覆盖旧包/tag，不发布 Release，也未真机验收。完整范围见 [beta16 修复说明](docs/BETA16-CHANGES.md)。
 
 用户新 JSON 将此前的 `expanded-waveform-subtree-unverified` 定位为 `layer-nonpositive`，记录 `flags=29`、`depth=1`；own-cache `ready / pin=1`、桥 `acknowledged`、enabled／asset／playback 和几何／能力提示通过，不等于显示成功。新截图确已展开，仍是原生波形；诊断弹窗可能来自旧采样，不能归因为用户未展开或未安装。此样本无法证明当前设备上的失败图层满足空容器条件。经确认允许开发保守修复：仅对可证无自身绘制、无变换/动画/副作用的 plain 空 CALayer 中间容器，继续完整遍历子层；不是将整个容器子树 skip。精确 predicate 由冻结生产源码及对应回归约束，本文不猜测新的 mask 位数或 schema 常量。
 
-本轮还处理录屏点／专辑调参时的重复装载与动画重建、两个素材库的按需加载／导入／重命名／确认删除／取消当前素材，并将原紧凑态整组参数收进“缩小态独立设置”，页内总开关为“启用缩小态替换”，与展开态入口并列。素材库采用 metadata 优先和按需缩略图／预览；Beta15 历史：Photos 保留 PNG/GIF，静态 JPEG/HEIC/HEIF 转 PNG，Files 仅接收静态 PNG/GIF；beta16 以新导入说明为准。优化目标是避免全库解码和重复动画安装，不代表设备上已证明零卡顿或零闪现。详见 [素材库范围与边界](docs/BETA15-MATERIAL-LIBRARY.md)。
+本轮还处理录屏点／专辑调参时的重复装载与动画重建、两个素材库的按需加载／导入／重命名／确认删除／取消当前素材，并将原紧凑态整组参数收进“缩小态独立设置”。beta16 fix1 移除“展开态独立设置”右侧波形替换入口与运行时，专辑样式自己的展开态左侧封面开关保留。素材库采用 metadata 优先和按需缩略图／预览；Beta15 历史：Photos 保留 PNG/GIF，静态 JPEG/HEIC/HEIF 转 PNG，Files 仅接收静态 PNG/GIF；beta16 以新导入说明为准。优化目标是避免全库解码和重复动画安装，不代表设备上已证明零卡顿或零闪现。详见 [素材库范围与边界](docs/BETA15-MATERIAL-LIBRARY.md)。
 
 继承的封闭拒绝词表包括 `control`、`view-budget`、`layer-nonfinite`、`layer-nonpositive`、`layer-outside`、`layer-depth`、`layer-budget`；有界 scalar 与可能新增的 bounded container masks 仅经已有异步快照传递。UIControl／protected views、视图与图层预算、深度、几何和 ack／六秒租期保持，不能因空容器、诊断提示或 `acknowledged` 就放宽其他资格。不宣称已修复设备视觉或认证六播放器。范围与验收边界见 [Beta 15 空容器候选](docs/BETA15-EMPTY-CONTAINERS.md)、[Beta 14 历史定位证据](docs/BETA14-SUBTREE-DIAGNOSTICS.md) 及 [构建报告](docs/BUILD-REPORT.md)。
 
@@ -36,7 +36,7 @@
 - [Beta 4 样本分析、实现范围与测试边界](docs/BETA4-ANALYSIS.md)
 - [已发布的 beta 5](https://github.com/Jsxl-png/IslandCanvas/releases/tag/v0.1.0-beta.5)
 - [当前 beta 15 检查范围与历史构建记录](docs/BUILD-REPORT.md)
-- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Abeta16-album-artwork)
+- [本分支 CI](https://github.com/Jsxl-png/IslandCanvas/actions?query=branch%3Afix%2Fbeta16-decoration-config-read)
 
 构建成功不等于全机型兼容，仍需按设备测试清单验收。
 
@@ -58,10 +58,10 @@
 
 - **独立录屏点与专辑装饰（beta 12）**：独立总开关、录屏／专辑开关与各自素材选择，默认不启用；只接受有界 PNG／GIF，不复用紧凑／展开选择。录屏点支持旋转方向、速度、透明度双脉冲心跳、左右大小与偏移；专辑支持圆形、前后层旋转、左右大小、左偏移及独立封面替换。精确数值输入与动画预览不会自动启用功能。仅在明确录屏／专辑私有宿主匹配时应用；失配、离窗、停用或租期失效撤销自有修改。此实现未做真机视觉验证，不控制录屏启停，不隐藏麦克风／摄像头等其他隐私指示，也不根据播放／暂停状态驱动专辑。原包设备 ID／授权白名单及二进制均未引入。
 - [录屏点实现与恢复边界](docs/RECORDING-DECORATIONS.md) · [专辑装饰与独立桥](docs/ALBUM-DECORATIONS.md)
-- **四组设置独立**：紧凑态、展开态、录屏点、专辑各自选材并调整参数；导入／选用不会自动启用。录屏点与专辑额外受独立装饰总开关约束；它不控制紧凑态或展开态。
+- **三组设置独立**：紧凑态、录屏点、专辑各自选材并调整参数；导入／选用不会自动启用。展开态右侧波形替换已从 beta16 fix1 中完整移除；专辑自己的展开态左侧封面仍属于独立专辑设置。录屏点与专辑额外受独立装饰总开关约束；它不控制紧凑态。
 - 设置总开关默认关闭；选择素材后手动启用。
-- **展开态独立设置**：独立开关、素材与速度／大小／偏移／透明度／裁切／旋转／暂停显示。素材共用库但选择互不联动；删除共用素材会清空引用它的选择项，不改开关或其他参数。
-- 展开仅在可确认的原生音乐活动中精确替换波形，私有语义接口、窗口或镜像不满足时保持原生；不向无岛设备提供展开浮窗。
+- **展开态右侧波形替换**：已在 beta16 fix1 中移除设置页与运行时，不再响应历史保存的展开态开关；不会触碰原生右侧波形。专辑样式自己的展开态左侧封面是另一项功能，仍可独立设置。
+- 已选中的展开音乐岛右侧内容不由此包替换；播放速度等通用素材限制依然适用于紧凑态库、录屏与专辑相关功能。
 - 播放速度 0.25×–4×、大小、位置偏移、透明度、等比适应／裁切铺满。
 - Photos／Files 导入；仅静态图片／GIF，单文件最多 30 MiB（31,457,280 字节；31457280 bytes）。不接受视频，历史视频素材不会加载。紧凑／展开库支持当前系统 ImageIO 可解码的静态图片及 GIF；四库导入支持系统可解码的静态图片和 GIF，保存为 PNG／GIF，详见 beta16 说明。尺寸、帧数与解码预算仍受限，文件小于上限不代表一定可解码。
 - 素材目录 `/var/mobile/Library/IslandCanvas`；原子写入和 Darwin 通知实现动态重载。
@@ -88,7 +88,14 @@ GitHub Actions 为两种环境独立安装工具链、编译链接并打包，�
 python3 scripts/source-archive.py ../IslandCanvas-source.zip
 ```
 
+## beta16 fix1 提交范围与 CI 构建门槛
+
+本修订仅针对 beta16，应用版本系列仍显示 `0.1.0-beta.16`、Build 16；Debian 版本升为 `0.1.0~beta16+fix1` 以支持覆盖升级。新分支 `fix/beta16-decoration-config-read` 仅构建 Rootless 与 RootHide 包；workflow 不由标签触发、不含 Release job。任何 beta16 tag/release、既有 beta16 双包及 beta17+版本均不修改。实际 push 与 CI 构建只在用户明确授权后执行；设备安装/验证仍另行处理。
+
+旧用户独立配置、素材目录、包标识均不迁移或删除。`expandedEnabled` 等旧展开波形键将被新包忽略，但源配置原样保留；专辑自身 `albumExpandedEnabled` 继续生效。
+
 ## 候选发布门槛（不预填执行结果）
+
 
 仅手动触发 `.github/workflows/publish.yml`：必须引用同仓库 `.github/workflows/build.yml` 在**同一精确 SHA** 上已 `completed / success` 的 push 或手动构建，检出后树干净，两种包均经静态检查。候选 tag 为 `v0.1.0-beta.16`；任何同名 tag 已存在即拒绝，不覆盖、补传或强推。release 精确五资产：
 
@@ -102,7 +109,7 @@ python3 scripts/source-archive.py ../IslandCanvas-source.zip
 
 ## 安装与验证
 
-安装匹配环境的 `.deb`；`configure` 会对上述三固定宿主各尝试一次 TERM。若日志提示无法刷新，使用越狱工具／包管理器提供的正常重载，再检查两个宿主各自的实时版本／时间；不要把 Settings 版本、旧文件或通知提示当作加载成功证明。然后打开 **设置 → 鹏的灵动岛跳舞 → 素材库**。先导入并选用小型 PNG，再开启总开关。首次测试使用仅原生显示；匹配失败应保留系统界面，不承诺兼容浮窗回退。展开效果需进入 **展开态独立设置 → 素材库** 单独选用并开启展开开关；播放音乐后长按系统音乐岛检查，不会因为启用小岛而自动启用展开。完整排查和安全模式卸载步骤见 [设备测试清单](docs/DEVICE-TESTS.md)。
+安装匹配环境的 `.deb`；`configure` 会对上述三固定宿主各尝试一次 TERM。若日志提示无法刷新，使用越狱工具／包管理器提供的正常重载，再检查两个宿主各自的实时版本／时间；不要把 Settings 版本、旧文件或通知提示当作加载成功证明。然后打开 **设置 → 鹏的灵动岛跳舞 → 缩小态独立设置**。先导入并选用小型 PNG，再开启总开关。beta16 fix1 不再有展开态右侧波形替换；专辑样式里的展开态左侧封面仍可单独设置。详细排查和安全模式卸载步骤见 [设备测试清单](docs/DEVICE-TESTS.md)。
 
 [界面预览](preview.html) 是设计示意，**不是真机截图**。
 

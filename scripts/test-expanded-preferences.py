@@ -183,20 +183,18 @@ class ExpandedPreferencesContracts(unittest.TestCase):
         self.assertIn('library.expandedSelection = NO;', old)
         self.assertNotIn('= YES', old)
 
-    def test_new_link_is_independent_and_does_not_reorder_old_actions(self):
-        links = [item for item in ROOT_PLIST['items']
-                 if item.get('detail') == 'ICExpandedListController']
-        self.assertEqual(len(links), 1)
-        self.assertEqual(links[0]['cell'], 'PSLinkCell')
-        self.assertEqual(links[0]['label'], '展开态独立设置')
-        self.assertNotIn('key', links[0])
-        self.assertNotIn('enabled', links[0])
+    def test_retired_link_is_absent_without_reordering_remaining_entries(self):
+        links = [item['detail'] for item in ROOT_PLIST['items']
+                 if item.get('cell') == 'PSLinkCell']
+        self.assertEqual(links, ['ICCompactListController', 'ICDecorationsListController'])
+        self.assertNotIn('展开态独立设置', str(ROOT_PLIST))
+        self.assertNotIn('单独设置展开后的右侧动画。', str(ROOT_PLIST))
         self.assertIn('选择小岛素材', str(ROOT_PLIST))
 
-    def test_subclass_and_bundle_include_only_one_new_controller(self):
+    def test_historical_subclass_is_retained_but_not_built(self):
         self.assertIn('ICExpandedListController : ICRootListController', EXPANDED_H)
         build = text('prefs/Makefile')
-        self.assertEqual(build.count('ICExpandedListController.m'), 1)
+        self.assertNotIn('ICExpandedListController.m', build)
         self.assertIn('ICRootListController.m', build)
         self.assertIn('ICLibraryController.m', build)
         self.assertNotIn('@implementation ICSliderCell', EXPANDED)
