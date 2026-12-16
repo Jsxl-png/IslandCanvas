@@ -14,13 +14,17 @@ effective UID, and iOS 16+ are required before installing hooks.
 the returned object is an image view and the element identifier contains
 `ScreenReplayRecording` case-insensitively.
 - The scene-element getters require the exact
-`systemApertureElementIdentifierScreenRecording` identifier. Their getter source
-marks leading/left and minimal/right; no coordinate guessing is used.
+`systemApertureElementIdentifierScreenRecording` identifier. Normally their
+getter source maps leading/left and minimal/right. If both getters return the
+same accessory view instance, that host has one binding slot: leading is
+preferred; minimal takes ownership only after an explicit nil-leading handoff.
+This avoids treating one native view as two simultaneous island roles.
 - The fifth hook is only the exact accessory host's `layoutSubviews`, used to
 reconcile its one unique, direct, exact-class recording portal child.
 - Camera, microphone and every non-recording identifier are out of scope. The
 original getters and layout methods remain callable; method encodings are
-checked before hooks are installed.
+checked before hooks are installed. The same recorded material snapshot feeds
+both accepted scene roles; no per-island material selection is introduced.
 
 A selected PNG/GIF is rendered in a noninteractive 20-point square scaled from
 0.5 to 5, centered in the host. Shortcut and control-center leading offset are
@@ -32,31 +36,50 @@ animation's opacity double pulse, not audio-reactive movement.
 
 Native image, clipping and portal hidden values are tracked independently from
 the overlay animation. Setter observation records later system writes. Restore
-is compare-and-restore and only relinquishes values the runtime still owns;
-resign-active/background, disabled settings, invalid/deleted material, changed
-identity, host reuse, ambiguous portal, detachment and observer/view cleanup
-remove the overlay and restore owned native changes. The overlay never treats
-its own `active = NO` as proof that native state was restored. No global
-`UIView` swizzle or broad hierarchy search is used.
+is compare-and-restore and only relinquishes values the runtime still owns.
+Actual background entry, disabled or unreadable settings, invalid material,
+changed identity, ambiguous portal, detachment and observer cleanup restore
+owned changes. Resign-active alone does not stop a still-visible attachment.
+The overlay never treats its own `active = NO` as proof of restoration. There
+is no global `UIView` swizzle or broad hierarchy search.
 
-Repeated reconciliation excludes the currently-owned transparent placeholder
-from native-image sampling; disabling restores the saved native image instead
-of an earlier placeholder. A non-recording getter result retires the old host
-identity and both getter bindings, not just the overlay. Native suppression is
-rechecked after UIKit insertion in case it re-entered a getter and retired or
-rebound the host. Restore requests during mutation are retained as a pending
-revoke and fulfilled after the final native setter/animation activation, before
-returning, so a setter-triggered reuse cannot strand suppressed native content.
+Repeated reconciliation excludes our transparent placeholder from native-image
+sampling. A non-recording getter result retires the old host identity and both
+bindings. Native suppression is checked again after insertion and after the
+last setter; reentrant restores are retained through `pendingRestore`.
 
-Both independent settings and shared-library notifications revoke the snapshot
-and increment the decode generation before scheduling I/O. Library events are
-material invalidations, not decoration configuration. Becoming active reloads
-rather than briefly reusing stale frames. While foreground and holding a valid
-snapshot, a non-overlapping two-second background check rereads the bounded
-encoded material and compares bytes; unchanged material does not redecode or
-restart the animation. A mismatch or missing file revokes and reloads. This is
-a bounded best-effort detection fallback, not instantaneous deletion detection
-or a fresh per-frame file authorization.
+The same native host reused by a different element first retires its old owner
+and clears the old element's slots, before any new binding is installed. Only
+the same verified element may retain an already-visible overlay during a role
+change. The delayed nil-handoff callback checks the exact binding object before
+acting; a newer binding or cleared slot invalidates it.
+
+Independent-settings and shared-library notifications increment the decode
+generation and schedule reloads without eagerly clearing the still-authorized
+snapshot. A separate serial authorization lane handles stops without waiting
+for GIF decoding. The candidate's settings and effective playback speed are
+rechecked after preparation; only the accepted generation commits frames to
+all registered hosts. Invalid candidates restore native content. The two-second
+fallback rechecks current authorization, selection, settings, speed and material
+bytes off the main thread. It is best-effort recovery, not instantaneous file
+revocation, an atomic cross-process transaction or a fixed completion deadline.
+
+## Candidate shared-host repair
+
+The former scene gate rejected `leading.host == minimal.host` unconditionally,
+while getter callbacks could assign both slots and alternate the single host's
+role. That source-level reuse case repeatedly restored the native dot. The
+candidate uses one authoritative slot instead: leading wins duplicate results;
+an explicit nil-leading handoff permits minimal to take over atomically. Both
+roles still render the same `recordingSelectedID`/`ICRCurrent.frames` snapshot.
+
+This repairs a provable source path, not a device-confirmed diagnosis of the
+2026-12-16 video. That video shows the native red dot in the long left island
+while music remains in the small right island, but does not reveal the actual
+getter, element identifier, native host class or portal on iOS 16.3. Leading
+priority is a binding policy, not evidence of physical position. No speculative
+identity, generic descendant renderer or new `trailingView`/`detachedMinimalView`
+binding was added; unfinished diagnostic probes were removed.
 
 ## Verification and limits
 
@@ -65,11 +88,23 @@ python3 scripts/test-recording-decorations.py
 python3 -O scripts/test-recording-decorations.py
 ```
 
-The portable C helpers compile and execute at `-O0` and `-O2`; eighteen source
-contracts check process gating, identifier matching, bounded settings,
-reversibility and narrow hooks. The C harness exercises the production capture
-and generation predicates in repeat-layout/deletion models; it does not execute
-Objective-C host bindings or UIKit lifecycles. No device test has
-confirmed the private SpringBoard classes, portal layout, visible rendering or
-OS-version compatibility. The feature does not control whether screen
-recording starts/stops and does not suppress Apple's other privacy indicators.
+The portable production helpers compile and run at `-O0` and `-O2`, including
+slot ownership, both getter orders, duplicate minimal returns and nil-leading
+handoff. Thirty-nine source contracts and eleven in-memory mutation cases cover
+authorization, reload ordering, exact identity, cross-element retirement,
+slot clearing, same-owner retention and stale-callback fencing. Python `-O`
+does not disable these checks. C assertions remain enabled in both builds.
+
+These are not Objective-C/UIKit executions. In particular, source guards do not
+execute native setters, portal leases or the delayed blocks. Independent static
+review found no additional mandatory runtime defect in the recorded patch;
+that is not hardware acceptance.
+
+Device retest must include: play music, suppress the shortcut-recording activity,
+start ordinary system recording, toggle the recording-style setting and change
+its selected material; repeat with the recording attachment on either island,
+same-host role reuse, new-host replacement and rapid start/stop. Confirm native
+restoration on disable, loss of eligibility or missing/ambiguous portal. If the
+left dot still remains native, capture the actual bounded getter/host trace
+before extending binding coverage. This feature does not control recording
+start/stop, the third-party suppression setting, or other privacy indicators.

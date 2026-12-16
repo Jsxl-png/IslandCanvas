@@ -8,9 +8,15 @@
 - (id)readPreferenceValue:(PSSpecifier *)specifier;
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier;
 - (void)openLibrary;
+- (void)openMainLibrary;
 - (void)openCompactLibrary;
 - (void)openExpandedLibrary;
 - (void)openSideLibrary;
+- (void)openLockScreenLibrary;
+- (void)openAppPicker;
+- (void)openMainMaterialDirectory;
+- (void)openLockScreenMaterialDirectory;
+- (void)reloadConfiguration;
 - (void)openSharedMaterialDirectory;
 - (void)openCompactMaterialDirectory;
 - (void)openExpandedMaterialDirectory;

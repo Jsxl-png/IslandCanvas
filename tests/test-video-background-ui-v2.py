@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static regression checks for beta19 video preference UI v2."""
+"""Static regression contracts for the native video preference UI."""
 from pathlib import Path
 import plistlib
 import re
@@ -14,6 +14,10 @@ ROOT_PLIST = plistlib.loads((PREFS / "Resources/Root.plist").read_bytes())
 INFO = plistlib.loads((PREFS / "Resources/Info.plist").read_bytes())
 RECORDING = plistlib.loads((PREFS / "Resources/RecordingStyle.plist").read_bytes())
 
+def require(condition, message="video-background UI v2 contract failed"):
+    if not condition:
+        raise AssertionError(message)
+
 video_items = VIDEO_PLIST["items"]
 video_keys = {item.get("key") for item in video_items}
 video_actions = {item.get("action") for item in video_items}
@@ -21,58 +25,65 @@ root_actions = {item.get("action") for item in ROOT_PLIST["items"]}
 recording_items = RECORDING["items"]
 recording_switch = next(item for item in recording_items if item.get("key") == "recordingSyncCompactPlayback")
 
-required_keys = {
-    "enabled", "compactEnabled", "expandedEnabled", "sideEnabled", "hideWhenLocked",
-    "sharedBackground", "opacity", "hideBlackPill",
-}
-assert required_keys <= video_keys, f"missing video preference keys: {required_keys - video_keys}"
-assert "ICVideoBackgroundSelectionKeyForScope" in VIDEO
-assert "fitMode" not in video_keys
-assert "speed" not in video_keys and "speed" not in VIDEO and "editSpeed" not in HEADER
-assert "fitMode" not in (ROOT / "src/ICVideoBackgroundRuntime.m").read_text()
-assert any(item.get("cellClass") == "ICVideoOpacitySliderCell" and item.get("key") == "opacity"
-           and item.get("min") == 0.0 and item.get("max") == 1.0 for item in video_items)
-assert {"openCompactLibrary", "openExpandedLibrary", "openSideLibrary"} <= video_actions
-assert not (root_actions - {None}), f"homepage actions should be empty: {root_actions}"
-assert "openCompactVideoLibrary" not in ROOT_M and "chooseVideoBackgroundDirectory" not in ROOT_M
-assert "ICVideoBackgroundLibraryScopeCompact" in VIDEO and "ICVideoBackgroundLibraryScopeExpanded" in VIDEO
-assert "ICVideoBackgroundLibraryScopeSide" in VIDEO and "ICVideoBackgroundLibraryScopeShared" in VIDEO
-assert "ICVideoBackgroundListMaterials(scope)" in VIDEO
-assert "ICVideoBackgroundImportURL(stableURL,scope" in VIDEO
-assert "ICVideoBackgroundImportURL(url,scope" in VIDEO
-assert "ICVideoBackgroundDeleteMaterial(scope,identifier" in VIDEO
-assert "ICVideoBackgroundMaterialURL(scope," in VIDEO
-assert "ICVideoBackgroundDirectoryPathForScope(scope)" in VIDEO
-assert "UICollectionViewFlowLayout" in VIDEO and "(width-24-10)/2" in VIDEO
-assert "NSCache<NSString *,UIImage *>" in VIDEO and "thumbnailQueue" in VIDEO
-assert "UILongPressGestureRecognizer" in VIDEO and "minus.circle.fill" in VIDEO
-assert "finishEditing" in VIDEO and "confirmDeleteItem" in VIDEO
-assert "PHPickerViewControllerDelegate" in VIDEO and "PHPickerFilter.imagesFilter" in VIDEO
-assert "PHPickerFilter.videosFilter" in VIDEO and "UIDocumentPickerViewController" in VIDEO
+require({"enabled", "mainEnabled", "compactEnabled", "expandedEnabled", "sideEnabled", "hideWhenLocked",
+         "notificationEnabled", "lockScreenEnabled", "triggerMode", "opacity", "hideBlackPill",
+         "glassEnabled", "loopEnabled", "diagnosticLogging"} <= video_keys)
+require("ICVideoBackgroundSelectionKeyForScope" in VIDEO)
+require("fitMode" not in video_keys and "speed" not in video_keys and "speed" not in VIDEO and "editSpeed" not in HEADER)
+require("fitMode" not in (ROOT / "src/ICVideoBackgroundRuntime.m").read_text())
+require("triggerMode" in video_keys and "selectedApps" not in video_keys)
+require(next(item for item in video_items if item.get("key") == "triggerMode").get("validValues") == [0, 1, 2])
+require({"openMainLibrary", "openSideLibrary", "openLockScreenLibrary", "openAppPicker"} <= video_actions)
+require("ICVideoBackgroundIndependentSelectionKeyForScope(scope)" in VIDEO)
+require("ICVideoBackgroundSelectedIDForIndependentScope(self.settings,scope)" in VIDEO)
+require(not (root_actions - {None}), f"homepage actions should be empty: {root_actions}")
+require("openCompactVideoLibrary" not in ROOT_M and "chooseVideoBackgroundDirectory" not in ROOT_M)
+require("ICVideoBackgroundLibraryScopeCompact" in VIDEO and "ICVideoBackgroundLibraryScopeExpanded" in VIDEO)
+require("ICVideoBackgroundLibraryScopeSide" in VIDEO and "ICVideoBackgroundLibraryScopeShared" in VIDEO)
+require("ICVideoBackgroundListMaterials(scope)" in VIDEO)
+require("ICVideoBackgroundImportURL(stableURL,scope" in VIDEO)
+require("ICVideoBackgroundImportURL(url,scope" in VIDEO)
+require("ICVideoBackgroundDeleteMaterial(scope,identifier" in VIDEO)
+require("ICVideoBackgroundMaterialURL(scope," in VIDEO)
+require("ICVideoBackgroundDirectoryPathForScope(scope)" in VIDEO)
+require("UICollectionViewFlowLayout" in VIDEO and "(width-24-10)/2" in VIDEO)
+require("NSCache<NSString *,UIImage *>" in VIDEO and "thumbnailQueue" in VIDEO)
+require("UILongPressGestureRecognizer" in VIDEO and "minus.circle.fill" in VIDEO)
+require("finishEditing" in VIDEO and "confirmDeleteItem" in VIDEO)
+require("PHPickerViewControllerDelegate" in VIDEO and "PHPickerFilter.imagesFilter" in VIDEO)
+require("PHPickerFilter.videosFilter" in VIDEO and "UIDocumentPickerViewController" in VIDEO)
 provider = VIDEO.index("loadFileRepresentationForTypeIdentifier:type completionHandler:")
 copy = VIDEO.index("ICVBStablePhotoCopy(temporaryURL,type", provider)
 import_call = VIDEO.index("[self importStableURL:stableURL scope:scope]", copy)
-assert provider < copy < import_call, "Photo provider URL must be copied before deferred import"
-assert "NSFilePosixPermissions:@0700" in VIDEO
-assert "[self writeSelection:self.materials" in VIDEO
+require(provider < copy < import_call, "photo provider URL must be copied before deferred import")
+require("NSFilePosixPermissions:@0700" in VIDEO)
+require("[self writeSelection:self.materials" in VIDEO)
 write_selection = VIDEO[VIDEO.index("- (void)writeSelection:"):VIDEO.index("- (void)confirmDeleteItem:")]
-assert "enabled" not in write_selection, "selecting media must not enable the module"
-assert "canOpenURL:url" in VIDEO and "openURL:url" in VIDEO
-assert "filza://view/" in VIDEO and "stringByAddingPercentEncodingWithAllowedCharacters:unreserved" in VIDEO
-assert "复制路径" in VIDEO and "UIPasteboard.generalPasteboard.string=path" in VIDEO
-assert "LSApplicationQueriesSchemes" in INFO and "filza" in INFO["LSApplicationQueriesSchemes"]
-assert "hideNotificationBackground" not in video_keys
-assert "hideBlackPill" in video_keys
-assert any(item.get("label", "").startswith("实际隐藏灵动岛黑色药丸") and item.get("key") == "hideBlackPill"
-           for item in video_items)
-assert "hideNotificationBackground" not in (ROOT / "src/ICVideoBackgroundRuntime.m").read_text()
-assert "ICVBInstallBanner" not in (ROOT / "src/ICVideoBackgroundRuntime.m").read_text()
-assert recording_switch["default"] is False
-assert recording_switch.get("get") == "readPreferenceValue:"
-assert recording_switch.get("set") == "setPreferenceValue:specifier:"
-assert "录屏点 GIF/动画与缩小态专辑同速" in recording_switch.get("footerText", "") or \
-       "录屏点 GIF/动画与缩小态专辑同速" in next(item.get("footerText", "") for item in recording_items
-           if item.get("label") == "播放速度同步")
-assert "此开关不会启用录屏点模块" in next(item.get("footerText", "") for item in recording_items
-       if item.get("label") == "播放速度同步")
+require("enabled" not in write_selection, "selecting media must not enable the module")
+require("canOpenURL:url" in VIDEO and "openURL:url" in VIDEO)
+require("filza://view/" in VIDEO and "stringByAddingPercentEncodingWithAllowedCharacters:unreserved" in VIDEO)
+require("复制路径" in VIDEO and "UIPasteboard.generalPasteboard.string=path" in VIDEO)
+require("LSApplicationQueriesSchemes" in INFO and "filza" in INFO["LSApplicationQueriesSchemes"])
+require("hideNotificationBackground" not in video_keys)
+require("hideBlackPill" in video_keys)
+require(any(item.get("label") == "隐藏黑色药丸" and item.get("key") == "hideBlackPill" for item in video_items))
+require("hideNotificationBackground" not in (ROOT / "src/ICVideoBackgroundRuntime.m").read_text())
+require("ICVBInstallBanner" not in (ROOT / "src/ICVideoBackgroundRuntime.m").read_text())
+require(recording_switch["default"] is False)
+require(recording_switch.get("get") == "readPreferenceValue:")
+require(recording_switch.get("set") == "setPreferenceValue:specifier:")
+require("录屏点 GIF/动画与缩小态专辑同速" in recording_switch.get("footerText", "") or
+        "录屏点 GIF/动画与缩小态专辑同速" in next(item.get("footerText", "") for item in recording_items
+           if item.get("label") == "播放速度同步"))
+require("此开关不会启用录屏点模块" in next(item.get("footerText", "") for item in recording_items
+       if item.get("label") == "播放速度同步"))
+require("ICVBInstalledApplications" in VIDEO and "ICVBMethodHasShape" in VIDEO)
+require("applicationIdentifier" in VIDEO and "localizedName" in VIDEO)
+require("openAppPicker" in HEADER and "最多选择 128 个" in VIDEO)
+require("ICVideoBackgroundWriteSettings(@{@\"selectedApps\":selected},&error)" in VIDEO)
+require("不会清除已保存的允许列表" in VIDEO)
+require("legacyCompatibility" not in VIDEO and "legacyCompatibility" not in str(VIDEO_PLIST))
+require("defaults" in VIDEO_PLIST["items"][1])
+require(all(item.get("defaults") == "com.jsxl.islandcanvas.videobackground"
+            for item in video_items if item.get("key")))
 print("video-background-ui-v2: OK")

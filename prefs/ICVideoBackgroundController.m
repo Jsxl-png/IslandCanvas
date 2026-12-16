@@ -9,6 +9,9 @@
 #import <AVFoundation/AVFoundation.h>
 #import <ImageIO/ImageIO.h>
 #import <math.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <string.h>
 
 static dispatch_queue_t ICVBPreferencesQueue(void) {
     static dispatch_queue_t queue; static dispatch_once_t once;
@@ -28,6 +31,78 @@ static void ICVBPresentError(UIViewController *controller, NSString *message) {
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"视频背景" message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [controller presentViewController:alert animated:YES completion:nil];
+}
+
+static BOOL ICVBBundleIdentifierIsValid(id candidate) {
+    if (![candidate isKindOfClass:NSString.class]) return NO;
+    NSString *identifier=(NSString *)candidate;
+    NSData *bytes=[identifier dataUsingEncoding:NSASCIIStringEncoding allowLossyConversion:NO];
+    if (!bytes || bytes.length<3 || bytes.length>255) return NO;
+    const unsigned char *s=bytes.bytes; size_t label=0; unsigned int labels=0; unsigned char previous=0;
+    for (NSUInteger i=0;i<bytes.length;i++) {
+        unsigned char c=s[i];
+        if (c=='.') { if (!label || previous=='-') return NO; labels++; label=0; previous=c; continue; }
+        BOOL alnum=(c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9');
+        if (!alnum && c!='-') return NO;
+        if (!label && c=='-') return NO;
+        if (++label>63) return NO;
+        previous=c;
+    }
+    return labels>0 && label>0 && previous!='-';
+}
+static BOOL ICVBMethodHasShape(Method method, NSUInteger argumentCount) {
+    if (!method) return NO;
+    NSMethodSignature *signature=[NSMethodSignature signatureWithObjCTypes:method_getTypeEncoding(method)];
+    return signature && signature.numberOfArguments==argumentCount &&
+        signature.methodReturnType && signature.methodReturnType[0]=='@';
+}
+static id ICVBCallObject0(id receiver, SEL selector) {
+    return ((id(*)(id,SEL))objc_msgSend)(receiver,selector);
+}
+static NSArray<NSDictionary *> *ICVBInstalledApplications(NSString **failure) {
+    NSMutableArray<NSDictionary *> *entries=[NSMutableArray array]; NSMutableSet<NSString *> *seen=[NSMutableSet set];
+    @try {
+        Class workspaceClass=objc_getClass("LSApplicationWorkspace");
+        Class proxyClass=objc_getClass("LSApplicationProxy");
+        SEL defaultSelector=NSSelectorFromString(@"defaultWorkspace");
+        SEL listSelector=NSSelectorFromString(@"allApplications");
+        Method defaultMethod=workspaceClass?class_getClassMethod(workspaceClass,defaultSelector):NULL;
+        if (!workspaceClass || !proxyClass || !ICVBMethodHasShape(defaultMethod,2)) {
+            if (failure) *failure=@"系统应用列表接口不可用或签名不匹配。"; return nil;
+        }
+        id workspace=ICVBCallObject0((id)workspaceClass,defaultSelector);
+        if (![workspace isKindOfClass:workspaceClass] ||
+            !ICVBMethodHasShape(class_getInstanceMethod(workspaceClass,listSelector),2)) {
+            if (failure) *failure=@"系统应用列表服务返回异常。"; return nil;
+        }
+        id raw=ICVBCallObject0(workspace,listSelector);
+        if (![raw isKindOfClass:NSArray.class]) {
+            if (failure) *failure=@"系统应用列表结果不可用。"; return nil;
+        }
+        SEL identifierSelector=NSSelectorFromString(@"applicationIdentifier");
+        SEL nameSelector=NSSelectorFromString(@"localizedName");
+        if (!ICVBMethodHasShape(class_getInstanceMethod(proxyClass,identifierSelector),2) ||
+            !ICVBMethodHasShape(class_getInstanceMethod(proxyClass,nameSelector),2)) {
+            if (failure) *failure=@"系统应用信息接口签名不匹配。"; return nil;
+        }
+        NSUInteger inspected=0;
+        for (id app in (NSArray *)raw) {
+            if (inspected++>=2048) break;
+            if (![app isKindOfClass:proxyClass]) continue;
+            id identifier=ICVBCallObject0(app,identifierSelector);
+            if (!ICVBBundleIdentifierIsValid(identifier) || [seen containsObject:identifier]) continue;
+            id name=ICVBCallObject0(app,nameSelector);
+            [seen addObject:identifier];
+            [entries addObject:@{@"identifier":identifier,
+                @"name":([name isKindOfClass:NSString.class]&&[name length])?name:identifier}];
+        }
+    } @catch (__unused NSException *exception) {
+        if (failure) *failure=@"读取系统应用列表时发生异常；已保留原有选择。"; return nil;
+    }
+    [entries sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]];
+    }];
+    return [entries copy];
 }
 
 @interface ICVideoOpacitySliderCell : PSTableCell
@@ -79,17 +154,156 @@ static void ICVBPresentError(UIViewController *controller, NSString *message) {
 }
 @end
 
+@interface ICVBInstalledAppPickerController : UITableViewController <UISearchResultsUpdating>
+- (instancetype)initWithSelectedApps:(NSArray<NSString *> *)selectedApps;
+@end
+
+@interface ICVBInstalledAppPickerController ()
+@property(nonatomic,strong) NSMutableOrderedSet<NSString *> *selection;
+@property(nonatomic,copy) NSArray<NSDictionary *> *applications;
+@property(nonatomic,copy) NSArray<NSDictionary *> *filteredApplications;
+@property(nonatomic,strong) UISearchController *searchController;
+@property(nonatomic,strong) UILabel *statusLabel;
+@property(nonatomic,copy) NSString *loadError;
+@property(nonatomic) BOOL loadFinished;
+@property(nonatomic) NSUInteger loadGeneration;
+@end
+@implementation ICVBInstalledAppPickerController
+- (instancetype)initWithSelectedApps:(NSArray<NSString *> *)selectedApps {
+    if ((self=[super initWithStyle:UITableViewStyleInsetGrouped])) {
+        _selection=[NSMutableOrderedSet orderedSet];
+        for (id identifier in selectedApps) if (ICVBBundleIdentifierIsValid(identifier)) [_selection addObject:identifier];
+        _applications=@[]; _filteredApplications=@[];
+    }
+    return self;
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    if (self.isMovingFromParentViewController || self.isBeingDismissed) ++self.loadGeneration;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad]; self.title=@"选择来源 App"; self.tableView.rowHeight=54;
+    self.searchController=[[UISearchController alloc]initWithSearchResultsController:nil];
+    self.searchController.searchResultsUpdater=self; self.searchController.obscuresBackgroundDuringPresentation=NO;
+    self.navigationItem.searchController=self.searchController; self.navigationItem.hidesSearchBarWhenScrolling=NO;
+    UIBarButtonItem *done=[[UIBarButtonItem alloc]initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(saveSelection)];
+    self.navigationItem.rightBarButtonItem=done;
+    self.statusLabel=[UILabel new]; self.statusLabel.numberOfLines=0; self.statusLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    self.statusLabel.textColor=UIColor.secondaryLabelColor; self.statusLabel.textAlignment=NSTextAlignmentCenter;
+    self.statusLabel.frame=CGRectMake(0,0,CGRectGetWidth(self.tableView.bounds),100); self.tableView.tableFooterView=self.statusLabel;
+    self.definesPresentationContext=YES;
+    NSUInteger generation=++self.loadGeneration; __weak typeof(self) weakSelf=self;
+    dispatch_async(ICVBPreferencesQueue(), ^{
+        NSString *error=nil; NSArray *apps=ICVBInstalledApplications(&error);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) self=weakSelf;
+            if (!self || generation!=self.loadGeneration || !self.isViewLoaded || self.isBeingDismissed) return;
+            self.loadFinished=YES; self.loadError=error;
+            NSMutableArray *rows=[NSMutableArray arrayWithArray:apps?:@[]]; NSMutableSet *seen=[NSMutableSet set];
+            for (NSDictionary *app in rows) [seen addObject:app[@"identifier"]];
+            for (NSString *identifier in self.selection.array) if (![seen containsObject:identifier])
+                [rows addObject:@{@"identifier":identifier,@"name":[NSString stringWithFormat:@"%@ · 不在系统应用列表中",identifier]}];
+            self.applications=[rows copy]; self.filteredApplications=self.applications;
+            if (error) {
+                self.statusLabel.text=[NSString stringWithFormat:@"%@\n不会清除已保存的允许列表。可手动添加 ASCII bundle ID。",error];
+                self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc]initWithTitle:@"手动添加" style:UIBarButtonItemStylePlain target:self action:@selector(addBundleIdentifiers)];
+            } else {
+                self.statusLabel.text=@"仅列出运行时可验证的已安装应用。来源匹配使用 bundle ID，不依据前台应用猜测。最多选择 128 个。";
+            }
+            [self.tableView reloadData];
+        });
+    });
+}
+- (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
+    NSString *query=searchController.searchBar.text?:@"";
+    if (!query.length) self.filteredApplications=self.applications;
+    else self.filteredApplications=[self.applications filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *entry, __unused NSDictionary *bindings) {
+        NSString *name=entry[@"name"], *identifier=entry[@"identifier"];
+        return [name rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound ||
+            [identifier rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound;
+    }]];
+    [self.tableView reloadData];
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return self.filteredApplications.count; }
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *reuse=@"installed-video-source"; UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:reuse];
+    if (!cell) cell=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:reuse];
+    NSDictionary *entry=self.filteredApplications[(NSUInteger)indexPath.row]; NSString *identifier=entry[@"identifier"];
+    cell.textLabel.text=entry[@"name"]; cell.detailTextLabel.text=identifier;
+    cell.accessoryType=[self.selection containsObject:identifier]?UITableViewCellAccessoryCheckmark:UITableViewCellAccessoryNone;
+    cell.accessibilityLabel=[NSString stringWithFormat:@"%@, %@",entry[@"name"],identifier];
+    cell.accessibilityTraits=UIAccessibilityTraitButton|( [self.selection containsObject:identifier]?UIAccessibilityTraitSelected:0);
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSString *identifier=self.filteredApplications[(NSUInteger)indexPath.row][@"identifier"];
+    if ([self.selection containsObject:identifier]) [self.selection removeObject:identifier];
+    else if (self.selection.count>=128) { ICVBPresentError(self,@"最多允许选择 128 个来源 App。"); return; }
+    else [self.selection addObject:identifier];
+    [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+}
+- (void)addBundleIdentifiers {
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"手动添加 bundle ID" message:@"仅在系统应用列表不可用时使用。可用逗号或换行分隔多个 ASCII 标识。" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field){field.placeholder=@"com.example.app";field.autocapitalizationType=UITextAutocapitalizationTypeNone;field.autocorrectionType=UITextAutocorrectionTypeNo;field.keyboardType=UIKeyboardTypeASCIICapable;}];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf=self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"添加" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action){
+        typeof(self) self=weakSelf; if (!self) return;
+        NSString *text=alert.textFields.firstObject.text?:@"";
+        NSArray *parts=[text componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@",; \n\r\t"]];
+        NSMutableArray *valid=[NSMutableArray array];
+        for (NSString *part in parts) { if (!part.length) continue; if (!ICVBBundleIdentifierIsValid(part)) { ICVBPresentError(self,@"标识格式无效；只接受 ASCII bundle ID，如 com.example.app。原有选择未更改。"); return; } [valid addObject:part]; }
+        if (!valid.count) { ICVBPresentError(self,@"没有输入有效的 bundle ID。"); return; }
+        NSMutableOrderedSet *combined=[self.selection mutableCopy]; for (NSString *identifier in valid) [combined addObject:identifier];
+        if (combined.count>128) { ICVBPresentError(self,@"允许列表最多 128 个；原有选择未更改。"); return; }
+        self.selection=combined;
+        NSMutableArray *rows=[self.applications mutableCopy]; NSMutableSet *seen=[NSMutableSet set]; for (NSDictionary *row in rows) [seen addObject:row[@"identifier"]];
+        for (NSString *identifier in valid) if (![seen containsObject:identifier]) [rows addObject:@{@"identifier":identifier,@"name":[NSString stringWithFormat:@"%@ · 手动标识",identifier]}];
+        self.applications=[rows copy]; [self updateSearchResultsForSearchController:self.searchController];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)saveSelection {
+    if (!self.loadFinished) { ICVBPresentError(self,@"仍在检查系统应用列表，请稍后保存。"); return; }
+    if (self.selection.count>128) { ICVBPresentError(self,@"允许列表最多 128 个。"); return; }
+    NSArray *selected=self.selection.array; for (NSString *identifier in selected) if (!ICVBBundleIdentifierIsValid(identifier)) { ICVBPresentError(self,@"列表包含无效标识；原有设置未更改。"); return; }
+    NSUInteger generation=++self.loadGeneration; __weak typeof(self) weakSelf=self;
+    dispatch_async(ICVBPreferencesQueue(), ^{
+        NSError *error=nil; BOOL ok=ICVideoBackgroundWriteSettings(@{@"selectedApps":selected},&error);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) self=weakSelf;
+            if (!self || generation!=self.loadGeneration || !ICVBVisible(self)) return;
+            if (ok) [self.navigationController popViewControllerAnimated:YES];
+            else ICVBPresentError(self,error.localizedDescription?:@"保存允许列表失败；原设置保持不变，请重试。");
+        });
+    });
+}
+@end
+
 @interface ICVideoBackgroundController ()
+@property(nonatomic,strong) NSArray<PSSpecifier *> *allVideoSpecifiers;
 @property(nonatomic,copy) NSDictionary *videoSnapshot;
 @property(nonatomic) NSUInteger videoRevision;
 @property(nonatomic) BOOL videoLoaded;
 @end
 @implementation ICVideoBackgroundController
-- (NSMutableArray *)specifiers { if(!_specifiers)_specifiers=[self loadSpecifiersFromPlistName:@"VideoBackground" target:self]; return _specifiers; }
+- (NSMutableArray *)specifiers {
+    if(!self.allVideoSpecifiers)self.allVideoSpecifiers=[self loadSpecifiersFromPlistName:@"VideoBackground" target:self];
+    _specifiers=[self.allVideoSpecifiers mutableCopy];
+    return _specifiers;
+}
 - (void)viewDidLoad {
     self.videoSnapshot=ICVideoBackgroundDefaults();
     [super viewDidLoad];
-    self.title=@"灵动岛视频背景独立设置";
+    self.title=@"灵动岛视频背景";
+    NSString *version=[NSBundle bundleForClass:self.class].infoDictionary[@"CFBundleShortVersionString"];
+    for(PSSpecifier *specifier in self.allVideoSpecifiers){
+        if([specifier.name isEqualToString:@"关于"]){
+            [specifier setProperty:[NSString stringWithFormat:@"IslandCanvas · %@",version.length?version:@"版本未知"] forKey:@"footerText"];
+            break;
+        }
+    }
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
@@ -114,28 +328,44 @@ static void ICVBPresentError(UIViewController *controller, NSString *message) {
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     NSString *key=[specifier propertyForKey:@"key"];
     if (!key.length) return nil;
-    if ([key isEqualToString:@"sharedBackground"]) return @(ICVBSharedBackground(self.videoSnapshot));
-    if (!self.videoLoaded && [key isEqualToString:@"sideEnabled"]) return @NO;
     return self.videoSnapshot[key] ?: [specifier propertyForKey:@"default"];
 }
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     NSString *key=[specifier propertyForKey:@"key"]; if(!key.length||!value)return;
+    if([key isEqualToString:@"selectedApps"]){ICVBPresentError(self,@"来源 App 仅能通过应用选择器保存。");return;}
     if(!self.videoLoaded){ICVBPresentError(self,@"独立设置尚未读取完成，请稍后重试。");[self reloadSpecifiers];return;}
     if([key isEqualToString:@"opacity"]){double n=[value doubleValue];if(!isfinite(n))return;value=@(fmin(1,fmax(0,n)));}
+    if([key isEqualToString:@"triggerMode"]){if(![value isKindOfClass:NSNumber.class]||CFGetTypeID((__bridge CFTypeRef)value)==CFBooleanGetTypeID()||CFNumberIsFloatType((__bridge CFNumberRef)value)||[value integerValue]<0||[value integerValue]>2){ICVBPresentError(self,@"触发模式无效，原设置未更改。");return;} value=@([value integerValue]);}
     NSMutableDictionary *optimistic=[self.videoSnapshot mutableCopy]; optimistic[key]=value; self.videoSnapshot=optimistic;
     NSUInteger revision=++self.videoRevision; NSDictionary *patch=@{key:value}; __weak typeof(self) weakSelf=self;
     dispatch_async(ICVBPreferencesQueue(), ^{ NSError *error=nil; BOOL ok=ICVideoBackgroundWriteSettings(patch,&error); NSDictionary *snapshot=ICVideoBackgroundReadSettings(); dispatch_async(dispatch_get_main_queue(), ^{
         typeof(self) self=weakSelf;if(!self)return;if(revision==self.videoRevision){self.videoSnapshot=snapshot?:ICVideoBackgroundDefaults();self.videoLoaded=snapshot!=nil;[self reloadSpecifiers];}
         if(!ok)ICVBPresentError(self,error.localizedDescription?:@"保存失败；请重新读取设置。"); }); });
 }
-- (void)openLibrary { [self openCompactLibrary]; }
+- (void)openLibrary { [self openMainLibrary]; }
+- (void)openMainLibrary { [self.navigationController pushViewController:[[ICVideoBackgroundLibraryController alloc]initWithScope:ICVideoBackgroundLibraryScopeMain] animated:YES]; }
 - (void)openCompactLibrary { [self.navigationController pushViewController:[[ICVideoBackgroundLibraryController alloc]initWithScope:ICVideoBackgroundLibraryScopeCompact] animated:YES]; }
 - (void)openExpandedLibrary { [self.navigationController pushViewController:[[ICVideoBackgroundLibraryController alloc]initWithScope:ICVideoBackgroundLibraryScopeExpanded] animated:YES]; }
 - (void)openSideLibrary { [self.navigationController pushViewController:[[ICVideoBackgroundLibraryController alloc]initWithScope:ICVideoBackgroundLibraryScopeSide] animated:YES]; }
+- (void)openLockScreenLibrary { [self.navigationController pushViewController:[[ICVideoBackgroundLibraryController alloc]initWithScope:ICVideoBackgroundLibraryScopeLockScreen] animated:YES]; }
+- (void)openAppPicker {
+    if (!self.videoLoaded) { ICVBPresentError(self,@"独立设置尚未读取完成，无法编辑来源 App。"); return; }
+    id stored=self.videoSnapshot[@"selectedApps"]?:@[];
+    if (![stored isKindOfClass:NSArray.class] || [stored count]>128) { ICVBPresentError(self,@"已保存的来源列表无效；为避免覆盖，未打开编辑器。"); return; }
+    for (id identifier in stored) if (!ICVBBundleIdentifierIsValid(identifier)) { ICVBPresentError(self,@"已保存的来源标识无效；为避免覆盖，未打开编辑器。"); return; }
+    [self.navigationController pushViewController:[[ICVBInstalledAppPickerController alloc]initWithSelectedApps:stored] animated:YES];
+}
+- (void)openMainMaterialDirectory { [ICVideoBackgroundLibraryController openDirectoryForScope:ICVideoBackgroundLibraryScopeMain presentingFrom:self]; }
+- (void)openLockScreenMaterialDirectory { [ICVideoBackgroundLibraryController openDirectoryForScope:ICVideoBackgroundLibraryScopeLockScreen presentingFrom:self]; }
 - (void)openSharedMaterialDirectory { [ICVideoBackgroundLibraryController openDirectoryForScope:ICVideoBackgroundLibraryScopeShared presentingFrom:self]; }
 - (void)openCompactMaterialDirectory { [ICVideoBackgroundLibraryController openDirectoryForScope:ICVideoBackgroundLibraryScopeCompact presentingFrom:self]; }
 - (void)openExpandedMaterialDirectory { [ICVideoBackgroundLibraryController openDirectoryForScope:ICVideoBackgroundLibraryScopeExpanded presentingFrom:self]; }
 - (void)openSideMaterialDirectory { [ICVideoBackgroundLibraryController openDirectoryForScope:ICVideoBackgroundLibraryScopeSide presentingFrom:self]; }
+- (void)reloadConfiguration {
+    if(!self.videoLoaded){[self viewWillAppear:NO];return;}
+    NSUInteger revision=++self.videoRevision; __weak typeof(self) weakSelf=self;
+    dispatch_async(ICVBPreferencesQueue(),^{NSDictionary *snapshot=ICVideoBackgroundReadSettings();dispatch_async(dispatch_get_main_queue(),^{typeof(self) self=weakSelf;if(!self||revision!=self.videoRevision)return;self.videoSnapshot=snapshot?:ICVideoBackgroundDefaults();self.videoLoaded=snapshot!=nil;[self reloadSpecifiers];if(!snapshot)ICVBPresentError(self,@"无法安全重新读取独立配置；没有更改其他功能。");});});
+}
 @end
 
 // Root.plist resolves this class by name at runtime.
@@ -285,6 +515,8 @@ static NSURL *ICVBStablePhotoCopy(NSURL *source,NSString *typeIdentifier,NSError
     [self.thumbnailQueue cancelAllOperations];
 }
 - (NSString *)selectedKeyForScope:(ICVideoBackgroundLibraryScope)scope {
+    if(scope==ICVideoBackgroundLibraryScopeMain||scope==ICVideoBackgroundLibraryScopeSide||scope==ICVideoBackgroundLibraryScopeLockScreen)
+        return ICVideoBackgroundIndependentSelectionKeyForScope(scope);
     return ICVideoBackgroundSelectionKeyForScope(scope,scope==ICVideoBackgroundLibraryScopeShared);
 }
 - (void)refreshMaterials {
@@ -296,13 +528,28 @@ static NSURL *ICVBStablePhotoCopy(NSURL *source,NSString *typeIdentifier,NSError
     __weak typeof(self) weakSelf=self;
     dispatch_async(ICVBPreferencesQueue(), ^{
         NSDictionary *settings=ICVideoBackgroundReadSettings();
-        ICVideoBackgroundLibraryScope scope=ICVBSharedBackground(settings)?ICVideoBackgroundLibraryScopeShared:requestedScope;
+        ICVideoBackgroundLibraryScope scope=requestedScope;
+        /* New video UI owns Main/Side/LockScreen scopes. Legacy sharedBackground
+         * remapping remains only for the old compact/expanded compatibility entry. */
+        if (requestedScope!=ICVideoBackgroundLibraryScopeMain &&
+            requestedScope!=ICVideoBackgroundLibraryScopeSide &&
+            requestedScope!=ICVideoBackgroundLibraryScopeLockScreen &&
+            ICVBSharedBackground(settings)) scope=ICVideoBackgroundLibraryScopeShared;
         NSArray *items=settings?ICVideoBackgroundListMaterials(scope):nil;
         dispatch_async(dispatch_get_main_queue(), ^{ typeof(self) self=weakSelf; if(!self||generation!=self.generation)return;
             if (scope!=self.activeScope || !items.count) self.editingMaterials=NO;
             self.settings=items?settings:nil; self.activeScope=scope; self.materials=items?:@[];
-            self.selectedID=self.settings[[self selectedKeyForScope:scope]]?:@"";
-            self.title=scope==ICVideoBackgroundLibraryScopeShared?@"共享视频背景素材":(scope==ICVideoBackgroundLibraryScopeCompact?@"缩小态视频背景素材":(scope==ICVideoBackgroundLibraryScopeExpanded?@"展开态视频背景素材":@"副岛视频背景素材"));
+            if(scope==ICVideoBackgroundLibraryScopeMain||scope==ICVideoBackgroundLibraryScopeSide||scope==ICVideoBackgroundLibraryScopeLockScreen)
+                self.selectedID=ICVideoBackgroundSelectedIDForIndependentScope(self.settings,scope)?:@"";
+            else self.selectedID=self.settings[[self selectedKeyForScope:scope]]?:@"";
+            switch(scope){
+                case ICVideoBackgroundLibraryScopeMain:self.title=@"主岛视频素材";break;
+                case ICVideoBackgroundLibraryScopeSide:self.title=@"副岛视频素材";break;
+                case ICVideoBackgroundLibraryScopeLockScreen:self.title=@"锁屏通知背景素材";break;
+                case ICVideoBackgroundLibraryScopeCompact:self.title=@"缩小态视频素材";break;
+                case ICVideoBackgroundLibraryScopeExpanded:self.title=@"展开态视频素材";break;
+                default:self.title=@"共享视频背景素材";break;
+            }
             self.grid.backgroundView.hidden=self.materials.count>0; [self.grid reloadData]; [self updateNavigation];
             if(!settings||!items)ICVBPresentError(self,@"无法读取视频背景配置或素材库。");
         });

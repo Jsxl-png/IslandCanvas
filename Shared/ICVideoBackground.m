@@ -36,16 +36,145 @@ static NSError *ICVBError(NSInteger code, NSString *message) {
 }
 NSDictionary<NSString *, id> *ICVideoBackgroundDefaults(void) {
     return @{@"enabled":@NO, @"selectedID":@"", @"selectedSharedID":@"", @"sharedSelectedID":@"",
-        @"compactSelectedID":@"", @"expandedSelectedID":@"", @"selectedSideID":@"", @"sideEnabled":@NO,
-        @"sharedBackground":@YES, @"shareBackground":@YES, @"opacity":@1.0,
+        @"mainSelectedID":@"", @"compactSelectedID":@"", @"expandedSelectedID":@"", @"selectedSideID":@"", @"lockScreenSelectedID":@"",
+        @"sideEnabled":@NO, @"sharedBackground":@YES, @"shareBackground":@YES, @"opacity":@1.0,
         @"compactEnabled":@YES, @"expandedEnabled":@YES, @"fitMode":@0,
-        @"hideWhenLocked":@YES, @"hideBlackPill":@YES};
+        @"hideWhenLocked":@YES, @"hideBlackPill":@YES,
+        @"mainEnabled":@YES, @"notificationEnabled":@NO, @"lockScreenEnabled":@NO,
+        @"glassEnabled":@NO, @"loopEnabled":@YES, @"diagnosticLogging":@NO,
+        @"triggerMode":@0, @"selectedApps":@[]};
+}
+// Deliberately plain C so identifier grammar and byte bounds can be exercised
+// directly by the storage contract test on hosts without Foundation.
+static int ICVBValidBundleIDBytes(const unsigned char *s, size_t n) {
+    if (!s || n < 3 || n > 255) return 0;
+    size_t labelLength = 0;
+    unsigned int labels = 0;
+    unsigned char previous = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = s[i];
+        if (c == '.') {
+            if (!labelLength || previous == '-') return 0;
+            labels++;
+            labelLength = 0;
+            previous = c;
+            continue;
+        }
+        int alphanumeric = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        if (!alphanumeric && c != '-') return 0;
+        if (!labelLength && c == '-') return 0;
+        if (++labelLength > 63) return 0;
+        previous = c;
+    }
+    return labels > 0 && labelLength > 0 && previous != '-';
+}
+static int ICVBKnownScope(long long scope) { return scope >= 0 && scope <= 5; }
+static int ICVBShouldUseLegacyMainSelection(int mainSelectionPresent) { return !mainSelectionPresent; }
+static const char *ICVBChildFolderForScope(long long scope) {
+    switch (scope) {
+        case 0: case 4: return "";
+        case 1: return "Compact";
+        case 2: return "Expanded";
+        case 3: return "Side";
+        case 5: return "LockScreen";
+        default: return NULL;
+    }
+}
+static int ICVBBytesEqual(const char *left, const char *right) {
+    return left && right && strcmp(left,right) == 0;
+}
+enum {
+    ICVBDeleteMainSelection = 0,
+    ICVBDeleteSelectedSharedID = 1,
+    ICVBDeleteSharedSelectedID = 2,
+    ICVBDeleteSelectedID = 3,
+    ICVBDeleteCompactSelection = 4,
+    ICVBDeleteExpandedSelection = 5,
+    ICVBDeleteSideSelection = 6,
+    ICVBDeleteLockScreenSelection = 7,
+    ICVBDeletePlanCount = 8
+};
+static void ICVBDeletedSelectionPlan(long long scope, const char *identifier,
+    int mainPresent, const char *mainID,
+    int selectedSharedPresent, const char *selectedSharedID,
+    int sharedSelectedPresent, const char *sharedSelectedID,
+    int selectedIDPresent, const char *selectedID,
+    const char *compactID, const char *expandedID, const char *sideID,
+    const char *lockScreenID, unsigned char *clear) {
+    if (!clear) return;
+    memset(clear,0,ICVBDeletePlanCount);
+    if (!ICVBKnownScope(scope) || !identifier) return;
+    if (scope == 0 || scope == 4) {
+        const char *legacyID = selectedSharedPresent ? selectedSharedID :
+            (sharedSelectedPresent ? sharedSelectedID : (selectedIDPresent ? selectedID : NULL));
+        clear[ICVBDeleteMainSelection] = mainPresent ? ICVBBytesEqual(mainID,identifier) :
+            ICVBBytesEqual(legacyID,identifier);
+        clear[ICVBDeleteSelectedSharedID] = ICVBBytesEqual(selectedSharedID,identifier);
+        clear[ICVBDeleteSharedSelectedID] = ICVBBytesEqual(sharedSelectedID,identifier);
+        clear[ICVBDeleteSelectedID] = ICVBBytesEqual(selectedID,identifier);
+    } else if (scope == 1) {
+        clear[ICVBDeleteCompactSelection] = ICVBBytesEqual(compactID,identifier);
+    } else if (scope == 2) {
+        clear[ICVBDeleteExpandedSelection] = ICVBBytesEqual(expandedID,identifier);
+    } else if (scope == 3) {
+        clear[ICVBDeleteSideSelection] = ICVBBytesEqual(sideID,identifier);
+    } else if (scope == 5) {
+        clear[ICVBDeleteLockScreenSelection] = ICVBBytesEqual(lockScreenID,identifier);
+    }
+}
+static int ICVBIntegerWithinRange(int isNumber, int isBoolean, int isFloating,
+    double value, int minimum, int maximum, int *result) {
+    if (!isNumber || isBoolean || isFloating || !isfinite(value) ||
+        value < minimum || value > maximum || value != floor(value)) return 0;
+    if (result) *result = (int)value;
+    return 1;
+}
+static int ICVBValidSwitchNumber(int isNumber, int isBoolean, int isFloating, double value) {
+    return (isBoolean || (isNumber && !isFloating)) && isfinite(value) &&
+        (value == 0.0 || value == 1.0);
+}
+static BOOL ICVBValidSelectedApps(id raw) {
+    if (![raw isKindOfClass:NSArray.class] || [raw count] > 128) return NO;
+    NSMutableSet<NSString *> *seen = [NSMutableSet setWithCapacity:[raw count]];
+    for (id item in (NSArray *)raw) {
+        if (![item isKindOfClass:NSString.class] || [(NSString *)item length] > 255) return NO;
+        NSData *ascii = [(NSString *)item dataUsingEncoding:NSASCIIStringEncoding allowLossyConversion:NO];
+        if (!ascii || !ICVBValidBundleIDBytes(ascii.bytes, ascii.length)) return NO;
+        if ([seen containsObject:item]) return NO;
+        [seen addObject:item];
+    }
+    return YES;
+}
+static BOOL ICVBStrictInteger(id value, NSInteger minimum, NSInteger maximum, NSInteger *result) {
+    if (![value isKindOfClass:NSNumber.class]) return NO;
+    CFTypeID type = CFGetTypeID((__bridge CFTypeRef)value);
+    BOOL isNumber = type == CFNumberGetTypeID();
+    BOOL isBoolean = type == CFBooleanGetTypeID();
+    BOOL isFloating = isNumber && CFNumberIsFloatType((__bridge CFNumberRef)value);
+    int integer = 0;
+    if (!ICVBIntegerWithinRange(isNumber,isBoolean,isFloating,[value doubleValue],
+        (int)minimum,(int)maximum,&integer)) return NO;
+    if (result) *result = integer;
+    return YES;
+}
+static BOOL ICVBStrictSwitch(id value, BOOL *result) {
+    if (![value isKindOfClass:NSNumber.class]) return NO;
+    CFTypeID type = CFGetTypeID((__bridge CFTypeRef)value);
+    BOOL isBoolean = type == CFBooleanGetTypeID();
+    BOOL isNumber = type == CFNumberGetTypeID();
+    BOOL isFloating = isNumber && CFNumberIsFloatType((__bridge CFNumberRef)value);
+    double number = [value doubleValue];
+    if (!ICVBValidSwitchNumber(isNumber,isBoolean,isFloating,number)) return NO;
+    if (result) *result = (number != 0.0);
+    return YES;
 }
 static NSSet *ICVBSettingKeys(void) {
     static NSSet *keys; static dispatch_once_t once;
     dispatch_once(&once, ^{ keys = [NSSet setWithArray:@[@"enabled",@"selectedID",@"selectedSharedID",@"sharedSelectedID",
-        @"compactSelectedID",@"expandedSelectedID",@"selectedSideID",@"sideEnabled",@"sharedBackground",@"shareBackground",@"opacity",@"compactEnabled",
-        @"expandedEnabled",@"fitMode",@"hideWhenLocked",@"hideBlackPill",@"hideNotificationBackground"]]; });
+        @"compactSelectedID",@"expandedSelectedID",@"selectedSideID",@"mainSelectedID",@"lockScreenSelectedID",@"sideEnabled",
+        @"sharedBackground",@"shareBackground",@"opacity",@"compactEnabled",@"expandedEnabled",@"fitMode",
+        @"hideWhenLocked",@"hideBlackPill",@"hideNotificationBackground",@"mainEnabled",@"notificationEnabled",
+        @"lockScreenEnabled",@"glassEnabled",@"loopEnabled",@"diagnosticLogging",@"triggerMode",@"selectedApps"]]; });
     return keys;
 }
 static NSString *ICVBCanonicalID(id raw, BOOL emptyAllowed) {
@@ -57,30 +186,50 @@ static NSString *ICVBCanonicalID(id raw, BOOL emptyAllowed) {
 }
 static NSDictionary *ICVBNormalize(NSDictionary *raw) {
     if (![raw isKindOfClass:NSDictionary.class]) return nil;
-    for (id key in raw) if (![key isKindOfClass:NSString.class] ||
-        (![ICVBSettingKeys() containsObject:key] && ![key isEqual:@"speed"])) return nil;
     NSDictionary *defaults = ICVideoBackgroundDefaults();
     NSMutableDictionary *result = [defaults mutableCopy];
     for (NSString *key in @[@"enabled",@"compactEnabled",@"expandedEnabled",@"sideEnabled",@"hideWhenLocked",
-        @"hideBlackPill"]) {
+        @"hideBlackPill",@"mainEnabled",@"notificationEnabled",@"lockScreenEnabled",@"glassEnabled",
+        @"loopEnabled",@"diagnosticLogging"]) {
         id value = raw[key]; if (value) {
-            if (![value isKindOfClass:NSNumber.class] || ([value doubleValue] != 0 && [value doubleValue] != 1)) return nil;
-            result[key] = @([value boolValue]);
+            BOOL enabled = NO;
+            if (!ICVBStrictSwitch(value,&enabled)) return nil;
+            result[key] = @(enabled);
         }
+    }
+    // Validate even shadowed aliases: precedence is not a schema bypass.
+    for (NSString *key in @[@"sharedBackground",@"shareBackground"]) {
+        if (raw[key] && !ICVBStrictSwitch(raw[key],NULL)) return nil;
+    }
+    for (NSString *key in @[@"selectedSharedID",@"sharedSelectedID",@"selectedID"]) {
+        if (raw[key] && !ICVBCanonicalID(raw[key],YES)) return nil;
     }
     id sharing = raw[@"sharedBackground"] ?: raw[@"shareBackground"];
     if (sharing) {
-        if (![sharing isKindOfClass:NSNumber.class] || ([sharing doubleValue] != 0 && [sharing doubleValue] != 1)) return nil;
-        result[@"sharedBackground"] = @([sharing boolValue]);
+        BOOL enabled = NO;
+        if (!ICVBStrictSwitch(sharing,&enabled)) return nil;
+        result[@"sharedBackground"] = @(enabled);
     }
     result[@"shareBackground"] = result[@"sharedBackground"];
-    for (NSString *key in @[@"compactSelectedID",@"expandedSelectedID",@"selectedSideID"]) {
+    for (NSString *key in @[@"compactSelectedID",@"expandedSelectedID",@"selectedSideID",@"mainSelectedID",@"lockScreenSelectedID"]) {
         id value = raw[key]; if (value) { NSString *uuid = ICVBCanonicalID(value,YES); if (!uuid) return nil; result[key] = uuid; }
     }
     id selectedShared = raw[@"selectedSharedID"] ?: raw[@"sharedSelectedID"] ?: raw[@"selectedID"];
     if (selectedShared) { NSString *uuid = ICVBCanonicalID(selectedShared,YES); if (!uuid) return nil; result[@"selectedSharedID"] = uuid; }
     result[@"sharedSelectedID"] = result[@"selectedSharedID"];
     result[@"selectedID"] = result[@"selectedSharedID"];
+    if (ICVBShouldUseLegacyMainSelection(raw[@"mainSelectedID"] != nil)) result[@"mainSelectedID"] = result[@"selectedSharedID"];
+    id selectedApps = raw[@"selectedApps"];
+    if (selectedApps) {
+        if (!ICVBValidSelectedApps(selectedApps)) return nil;
+        result[@"selectedApps"] = [selectedApps copy];
+    }
+    id triggerMode = raw[@"triggerMode"];
+    if (triggerMode) {
+        NSInteger mode = 0;
+        if (!ICVBStrictInteger(triggerMode,0,2,&mode)) return nil;
+        result[@"triggerMode"] = @(mode);
+    }
     id opacity = raw[@"opacity"];
     if (opacity) {
         if (![opacity isKindOfClass:NSNumber.class] || !isfinite([opacity doubleValue])) return nil;
@@ -88,9 +237,9 @@ static NSDictionary *ICVBNormalize(NSDictionary *raw) {
     }
     id fit = raw[@"fitMode"];
     if (fit) {
-        double n = [fit isKindOfClass:NSNumber.class] ? [fit doubleValue] : NAN;
-        if (!isfinite(n) || (n != 0 && n != 1)) return nil;
-        result[@"fitMode"] = @(n);
+        NSInteger mode = 0;
+        if (!ICVBStrictInteger(fit,0,1,&mode)) return nil;
+        result[@"fitMode"] = @(mode);
     }
     result[@"selectedID"] = result[@"sharedSelectedID"];
     return [result copy];
@@ -100,15 +249,40 @@ static BOOL ICVBSync(void) {
     return CFPreferencesSynchronize((__bridge CFStringRef)ICVideoBackgroundDomain,
         kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
 }
-static NSDictionary *ICVBReadLocked(void) {
+static NSDictionary *ICVBReadRawLocked(void) {
     if (!ICVBSync()) return nil;
     CFDictionaryRef copied = CFPreferencesCopyMultiple(NULL,(__bridge CFStringRef)ICVideoBackgroundDomain,
         kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
-    if (!copied) return ICVideoBackgroundDefaults();
-    NSDictionary *raw = CFBridgingRelease(copied);
+    // An empty domain is an empty dictionary, not a failed copy. Never turn
+    // a failed preferences read into defaults that a later write can overwrite.
+    return copied ? CFBridgingRelease(copied) : nil;
+}
+// Caller holds ICVBSettingsLock across read, commit and any rollback. A failed
+// synchronize may leave dirty values in the process cache; restore only touched
+// raw keys so a later successful read cannot silently commit the failed edit.
+static BOOL ICVBApplySettingsLocked(NSDictionary *raw, NSDictionary *changes, NSArray *remove) {
+    CFPreferencesSetMultiple((__bridge CFDictionaryRef)changes,(__bridge CFArrayRef)remove,
+        (__bridge CFStringRef)ICVideoBackgroundDomain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
+    if (ICVBSync()) return YES;
+    NSMutableSet *touched = [NSMutableSet setWithArray:changes.allKeys];
+    [touched addObjectsFromArray:remove];
+    NSMutableDictionary *restore = [NSMutableDictionary dictionary];
+    NSMutableArray *absent = [NSMutableArray array];
+    for (NSString *key in touched) {
+        if (raw[key]) restore[key] = raw[key]; else [absent addObject:key];
+    }
+    CFPreferencesSetMultiple((__bridge CFDictionaryRef)restore,(__bridge CFArrayRef)absent,
+        (__bridge CFStringRef)ICVideoBackgroundDomain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
+    (void)ICVBSync(); // Best effort disk rollback; never claim the failed edit succeeded.
+    return NO;
+}
+static NSDictionary *ICVBReadLocked(void) {
+    NSDictionary *raw = ICVBReadRawLocked();
+    if (!raw) return nil;
     NSDictionary *normal = ICVBNormalize(raw);
     if (!normal) return nil;
-    // Reads are side-effect free; the next explicit write drops legacy speed.
+    // Reads are side-effect free; unsupported raw keys are ignored and legacy
+    // speed is removed only by a later explicit write.
     return normal;
 }
 NSDictionary *ICVideoBackgroundReadSettings(void) {
@@ -124,35 +298,110 @@ BOOL ICVideoBackgroundWriteSettings(NSDictionary *patch, NSError **error) {
         if (error) *error = ICVBError(1,@"视频背景设置仅允许 mobile 身份的 Preferences/SpringBoard 在后台读写。"); return NO;
     }
     if (![patch isKindOfClass:NSDictionary.class]) { if(error)*error=ICVBError(2,@"设置补丁类型无效。"); return NO; }
+    for (id key in patch) if (![key isKindOfClass:NSString.class] ||
+        (![ICVBSettingKeys() containsObject:key] && ![key isEqual:@"speed"])) {
+        if(error)*error=ICVBError(2,@"配置字段、UUID 或值类型无效。"); return NO;
+    }
     NSDictionary *valid = ICVBNormalize(patch);
     if (!valid) { if(error)*error=ICVBError(2,@"配置字段、UUID 或值类型无效。"); return NO; }
     NSMutableDictionary *changes = [NSMutableDictionary dictionary];
     for (NSString *key in patch) {
-        if ([key isEqual:@"speed"]) continue;
+        // Legacy beta20 values are accepted on input but are not persisted; in
+        // particular, never pass an absent normalized value (or NSNull) on.
+        if ([key isEqual:@"speed"] || [key isEqual:@"hideNotificationBackground"]) continue;
         if ([key isEqual:@"selectedID"] || [key isEqual:@"sharedSelectedID"])
             changes[@"selectedSharedID"] = valid[@"selectedSharedID"];
         else if ([key isEqual:@"shareBackground"])
             changes[@"sharedBackground"] = valid[@"sharedBackground"];
-        else changes[key] = valid[key];
+        else if (valid[key]) changes[key] = valid[key];
     }
     if (!changes.count) return YES;
     pthread_mutex_lock(&ICVBSettingsLock);
-    NSDictionary *current = ICVBReadLocked();
+    NSDictionary *currentRaw = ICVBReadRawLocked();
+    NSDictionary *current = currentRaw ? ICVBNormalize(currentRaw) : nil;
     if (!current) { pthread_mutex_unlock(&ICVBSettingsLock); if(error)*error=ICVBError(3,@"无法读取现有配置；已取消以避免覆盖。"); return NO; }
     BOOL different = NO;
-    for (NSString *key in changes) if (![current[key] isEqual:changes[key]]) { different = YES; break; }
+    for (NSString *key in changes) {
+        // Persist explicit choices (including empty/default values) against raw
+        // storage, not a default or legacy-alias projection. This also migrates a
+        // legacy alias without treating the missing canonical key as a no-op.
+        if (![currentRaw[key] isEqual:changes[key]]) { different = YES; break; }
+    }
     if (!different) { pthread_mutex_unlock(&ICVBSettingsLock); return YES; }
-    CFPreferencesSetMultiple((__bridge CFDictionaryRef)changes,(__bridge CFArrayRef)@[@"speed"],
-        (__bridge CFStringRef)ICVideoBackgroundDomain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
-    BOOL ok = ICVBSync();
+    BOOL ok = ICVBApplySettingsLocked(currentRaw,changes,@[@"speed"]);
     pthread_mutex_unlock(&ICVBSettingsLock);
     if (!ok) { if(error)*error=ICVBError(4,@"视频背景配置同步失败。"); return NO; }
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         (__bridge CFStringRef)ICVideoBackgroundChangedNotification,NULL,NULL,true);
     return YES;
 }
+static const char *ICVBRawStringBytes(NSDictionary *raw, NSString *key) {
+    id value = raw[key];
+    return [value isKindOfClass:NSString.class] ? [(NSString *)value UTF8String] : NULL;
+}
+static BOOL ICVBClearSelectionForDeletedMaterial(ICVideoBackgroundLibraryScope scope,
+    NSString *identifier, NSError **error) {
+    if (!ICVBKnownScope(scope) || !ICVBCanonicalID(identifier,NO)) return NO;
+    pthread_mutex_lock(&ICVBSettingsLock);
+    NSDictionary *raw = ICVBReadRawLocked();
+    if (!raw) {
+        pthread_mutex_unlock(&ICVBSettingsLock);
+        if (error) *error = ICVBError(25,@"文件已删除，但无法读取选择设置；重新选择不会影响其他设置。");
+        return NO;
+    }
+    unsigned char clear[ICVBDeletePlanCount] = {0};
+    ICVBDeletedSelectionPlan((long long)scope,identifier.UTF8String,
+        raw[@"mainSelectedID"] != nil,ICVBRawStringBytes(raw,@"mainSelectedID"),
+        raw[@"selectedSharedID"] != nil,ICVBRawStringBytes(raw,@"selectedSharedID"),
+        raw[@"sharedSelectedID"] != nil,ICVBRawStringBytes(raw,@"sharedSelectedID"),
+        raw[@"selectedID"] != nil,ICVBRawStringBytes(raw,@"selectedID"),
+        ICVBRawStringBytes(raw,@"compactSelectedID"),ICVBRawStringBytes(raw,@"expandedSelectedID"),
+        ICVBRawStringBytes(raw,@"selectedSideID"),ICVBRawStringBytes(raw,@"lockScreenSelectedID"),clear);
+    NSMutableDictionary *changes = [NSMutableDictionary dictionary];
+    NSMutableArray *remove = [NSMutableArray array];
+    if (clear[ICVBDeleteMainSelection]) changes[@"mainSelectedID"] = @"";
+    if (clear[ICVBDeleteSelectedSharedID]) changes[@"selectedSharedID"] = @"";
+    if (clear[ICVBDeleteSharedSelectedID]) [remove addObject:@"sharedSelectedID"];
+    if (clear[ICVBDeleteSelectedID]) [remove addObject:@"selectedID"];
+    if (clear[ICVBDeleteCompactSelection]) changes[@"compactSelectedID"] = @"";
+    if (clear[ICVBDeleteExpandedSelection]) changes[@"expandedSelectedID"] = @"";
+    if (clear[ICVBDeleteSideSelection]) changes[@"selectedSideID"] = @"";
+    if (clear[ICVBDeleteLockScreenSelection]) changes[@"lockScreenSelectedID"] = @"";
+    if (!changes.count && !remove.count) {
+        pthread_mutex_unlock(&ICVBSettingsLock);
+        return YES;
+    }
+    BOOL ok = ICVBApplySettingsLocked(raw,changes,remove);
+    pthread_mutex_unlock(&ICVBSettingsLock);
+    if (!ok) {
+        if (error) *error = ICVBError(25,@"文件已删除，但当前选择未能清除；重新选择不会影响其他设置。");
+        return NO;
+    }
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+        (__bridge CFStringRef)ICVideoBackgroundChangedNotification,NULL,NULL,true);
+    return YES;
+}
+NSString *ICVideoBackgroundIndependentSelectionKeyForScope(ICVideoBackgroundLibraryScope scope) {
+    switch (scope) {
+        case ICVideoBackgroundLibraryScopeMain: return @"mainSelectedID";
+        case ICVideoBackgroundLibraryScopeSide: return @"selectedSideID";
+        case ICVideoBackgroundLibraryScopeLockScreen: return @"lockScreenSelectedID";
+        default: return @"";
+    }
+}
+NSString *ICVideoBackgroundSelectedIDForIndependentScope(NSDictionary<NSString *,id> *settings, ICVideoBackgroundLibraryScope scope) {
+    if (![settings isKindOfClass:NSDictionary.class]) return nil;
+    NSString *key = ICVideoBackgroundIndependentSelectionKeyForScope(scope);
+    if (!key.length) return nil;
+    id value = settings[key];
+    if (!value && scope == ICVideoBackgroundLibraryScopeMain)
+        value = settings[@"selectedSharedID"] ?: settings[@"sharedSelectedID"] ?: settings[@"selectedID"];
+    return ICVBCanonicalID(value,YES);
+}
 NSString *ICVideoBackgroundSelectionKeyForScope(ICVideoBackgroundScope scope, BOOL shared) {
-    if (scope < ICVideoBackgroundLibraryScopeShared || scope > ICVideoBackgroundLibraryScopeSide) return @"";
+    if (!ICVBKnownScope(scope)) return @"";
+    if (scope == ICVideoBackgroundLibraryScopeMain || scope == ICVideoBackgroundLibraryScopeLockScreen)
+        return ICVideoBackgroundIndependentSelectionKeyForScope(scope);
     if (shared || scope == ICVideoBackgroundLibraryScopeShared) return @"selectedSharedID";
     switch (scope) {
         case ICVideoBackgroundLibraryScopeCompact: return @"compactSelectedID";
@@ -162,9 +411,12 @@ NSString *ICVideoBackgroundSelectionKeyForScope(ICVideoBackgroundScope scope, BO
     }
 }
 NSString *ICVideoBackgroundSelectedIDForScope(NSDictionary<NSString *,id> *settings, ICVideoBackgroundScope scope) {
-    if (![settings isKindOfClass:NSDictionary.class] || scope < ICVideoBackgroundLibraryScopeShared || scope > ICVideoBackgroundLibraryScopeSide) return nil;
+    if (![settings isKindOfClass:NSDictionary.class] || !ICVBKnownScope(scope)) return nil;
     NSString *key = ICVideoBackgroundSelectionKeyForScope(scope,[settings[@"sharedBackground"] boolValue]);
-    id value = settings[key]; return [value isKindOfClass:NSString.class] ? value : nil;
+    id value = settings[key];
+    if (!value && scope == ICVideoBackgroundLibraryScopeMain)
+        value = settings[@"selectedSharedID"] ?: settings[@"sharedSelectedID"] ?: settings[@"selectedID"];
+    return [value isKindOfClass:NSString.class] ? value : nil;
 }
 
 NSString *ICVideoBackgroundDirectoryPath(void) {
@@ -174,13 +426,13 @@ NSString *ICVideoBackgroundDirectoryPath(void) {
     return [[library stringByAppendingPathComponent:@"Application Support"] stringByAppendingPathComponent:@"IslandCanvas/VideoBackground"];
 }
 static NSString *ICVBPathForScope(ICVideoBackgroundScope scope) {
-    if (scope < ICVideoBackgroundLibraryScopeShared || scope > ICVideoBackgroundLibraryScopeSide) return nil;
-    ICVideoBackgroundLibraryScope actual = scope;
+    if (!ICVBKnownScope(scope)) return nil;
     NSString *base = ICVideoBackgroundDirectoryPath();
-    if (!base || actual == ICVideoBackgroundLibraryScopeShared) return base;
-    NSString *folder = actual == ICVideoBackgroundLibraryScopeCompact ? @"Compact" :
-        (actual == ICVideoBackgroundLibraryScopeExpanded ? @"Expanded" : @"Side");
-    return [base stringByAppendingPathComponent:folder];
+    if (!base) return nil;
+    const char *folder = ICVBChildFolderForScope(scope);
+    if (!folder) return nil;
+    if (!folder[0]) return base;
+    return [base stringByAppendingPathComponent:[NSString stringWithUTF8String:folder]];
 }
 static NSString *ICVBPhysical(NSString *p) { return [p hasPrefix:@"/var/"] ? [@"/private" stringByAppendingString:p] : p; }
 static int ICVBOpenOwnedChild(int parent, const char *name, BOOL create, BOOL privateMode) {
@@ -194,7 +446,7 @@ static int ICVBOpenOwnedChild(int parent, const char *name, BOOL create, BOOL pr
 }
 static BOOL ICVBOpenRoot(ICVideoBackgroundScope scope, int *fdOut, NSError **error, BOOL create) {
     NSString *path = ICVideoBackgroundDirectoryPath();
-    if (!path || !ICVBAllowedActor() || scope < ICVideoBackgroundLibraryScopeShared || scope > ICVideoBackgroundLibraryScopeSide) {
+    if (!path || !ICVBAllowedActor() || !ICVBKnownScope(scope)) {
         if(error)*error=ICVBError(5,@"视频背景目录不可访问或当前进程无授权。"); return NO;
     }
     int library = open("/private/var/mobile/Library",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW_ANY);
@@ -207,9 +459,9 @@ static BOOL ICVBOpenRoot(ICVideoBackgroundScope scope, int *fdOut, NSError **err
     if(support>=0)close(support);
     int root = island < 0 ? -1 : ICVBOpenOwnedChild(island,"VideoBackground",create,YES);
     if(island>=0)close(island);
-    if(root>=0 && scope != ICVideoBackgroundScopeShared) {
-        const char *child = scope == ICVideoBackgroundLibraryScopeCompact ? "Compact" :
-            (scope == ICVideoBackgroundLibraryScopeExpanded ? "Expanded" : "Side");
+    const char *child = ICVBChildFolderForScope(scope);
+    if (root >= 0 && !child) { close(root); root = -1; }
+    else if (root >= 0 && child[0]) {
         int scoped = ICVBOpenOwnedChild(root,child,create,YES); close(root); root=scoped;
     }
     if(root<0){if(error)*error=ICVBError(7,@"无法创建或验证 mobile 私有视频目录。");return NO;}
@@ -390,6 +642,7 @@ static BOOL ICVBExtensionAllowed(NSString *ext) {
     return [@[@"png",@"jpg",@"jpeg",@"heic",@"heif",@"webp",@"tiff",@"tif",@"bmp",@"gif",@"mp4",@"mov",@"m4v"] containsObject:ext];
 }
 static NSString *ICVBImportStaged(NSURL *source,ICVideoBackgroundScope scope,NSError **error) {
+    if (!ICVBKnownScope(scope)) { if(error)*error=ICVBError(17,@"素材范围无效。"); return nil; }
     if(NSThread.isMainThread||!ICVBAllowedActor()){if(error)*error=ICVBError(17,@"导入仅允许授权的后台进程。");return nil;}
     NSString *ext=source.pathExtension.lowercaseString;if(!ICVBExtensionAllowed(ext)){if(error)*error=ICVBError(17,@"文件扩展名不在支持列表内。");return nil;}
     int root=-1;
@@ -429,7 +682,13 @@ static NSString *ICVBImportStaged(NSURL *source,ICVideoBackgroundScope scope,NSE
     close(root);return result;
 }
 void ICVideoBackgroundImportURL(NSURL *url,ICVideoBackgroundLibraryScope scope,ICVideoBackgroundImportCompletion completion) {
-    BOOL scoped=[url startAccessingSecurityScopedResource];NSURL *stable=[url copy];ICVideoBackgroundImportCompletion callback=[completion copy];
+    ICVideoBackgroundImportCompletion callback=[completion copy];
+    if (!ICVBKnownScope(scope)) {
+        NSError *error=ICVBError(17,@"素材范围无效。");
+        dispatch_async(dispatch_get_main_queue(),^{if(callback)callback(nil,error);});
+        return;
+    }
+    BOOL scoped=[url startAccessingSecurityScopedResource];NSURL *stable=[url copy];
     dispatch_async(ICVBQueue(),^{@autoreleasepool{NSError *error=nil;NSString *identifier=ICVBImportStaged(stable,scope,&error);if(scoped)[stable stopAccessingSecurityScopedResource];dispatch_async(dispatch_get_main_queue(),^{if(callback)callback(identifier,error);});}});
 }
 BOOL ICVideoBackgroundDeleteMaterial(ICVideoBackgroundLibraryScope scope,NSString *identifier,NSError **error) {
@@ -440,9 +699,14 @@ BOOL ICVideoBackgroundDeleteMaterial(ICVideoBackgroundLibraryScope scope,NSStrin
     if(!url){close(root);if(error)*error=ICVBError(23,@"素材不存在或ID无效。");return NO;}
     NSString *name=url.lastPathComponent;struct stat st;int fd=openat(root,name.fileSystemRepresentation,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
     BOOL safe=fd>=0&&ICVBFileOK(fd,&st);if(fd>=0)close(fd);
-    if(!safe||unlinkat(root,name.fileSystemRepresentation,0)||fsync(root)){close(root);if(error)*error=ICVBError(24,@"素材删除失败或安全校验不通过。");return NO;}close(root);
-    NSDictionary *settings=ICVideoBackgroundReadSettings();
-    NSString *key=ICVideoBackgroundSelectionKeyForScope(scope,NO);
-    if(settings&&[settings[key] isEqual:identifier]){NSError *e=nil;if(!ICVideoBackgroundWriteSettings(@{key:@""},&e)){if(error)*error=ICVBError(25,@"文件已删除，但当前选择未能清除；重新选择不会影响其他设置。");return NO;}}
-    return YES;
+    if(!safe||unlinkat(root,name.fileSystemRepresentation,0)){close(root);if(error)*error=ICVBError(24,@"素材删除失败或安全校验不通过。");return NO;}
+    BOOL durable = fsync(root) == 0; close(root);
+    // unlink already succeeded: even if directory durability fails, clear any
+    // matching choices so neither Main nor a legacy alias can resurrect the ID.
+    BOOL cleared = ICVBClearSelectionForDeletedMaterial(scope,identifier,error);
+    if (!durable) {
+        if (error && !*error) *error=ICVBError(24,@"素材已移除，但目录同步失败；请重新读取素材库。");
+        return NO;
+    }
+    return cleared;
 }

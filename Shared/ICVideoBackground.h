@@ -7,12 +7,16 @@ FOUNDATION_EXPORT NSString * const ICVideoBackgroundDomain;
 FOUNDATION_EXPORT NSString * const ICVideoBackgroundChangedNotification;
 
 /* Shared is the beta18 flat-root compatibility library. Compact/Expanded/Side use
- * independent roots unless sharedBackground is enabled. */
+ * independent roots unless sharedBackground is enabled. Main shares the physical
+ * Shared root but has independent selection; deleting a shared-root asset clears
+ * only matching Main/legacy Shared selection values. */
 typedef NS_ENUM(NSInteger, ICVideoBackgroundLibraryScope) {
     ICVideoBackgroundLibraryScopeShared = 0,
     ICVideoBackgroundLibraryScopeCompact = 1,
     ICVideoBackgroundLibraryScopeExpanded = 2,
     ICVideoBackgroundLibraryScopeSide = 3,
+    ICVideoBackgroundLibraryScopeMain = 4,
+    ICVideoBackgroundLibraryScopeLockScreen = 5,
 };
 /* Source-compatible aliases for callers using the shorter beta20 spelling. */
 typedef ICVideoBackgroundLibraryScope ICVideoBackgroundScope;
@@ -20,11 +24,23 @@ typedef ICVideoBackgroundLibraryScope ICVideoBackgroundScope;
 #define ICVideoBackgroundScopeCompact ICVideoBackgroundLibraryScopeCompact
 #define ICVideoBackgroundScopeExpanded ICVideoBackgroundLibraryScopeExpanded
 #define ICVideoBackgroundScopeSide ICVideoBackgroundLibraryScopeSide
+#define ICVideoBackgroundScopeMain ICVideoBackgroundLibraryScopeMain
+#define ICVideoBackgroundScopeLockScreen ICVideoBackgroundLibraryScopeLockScreen
+/* Main uses the legacy Shared files under an independent mainSelectedID key;
+ * Side and LockScreen keep their own roots/selection keys. */
 
-/* Canonical settings: sharedBackground=YES, selectedSharedID (also projected
- * as sharedSelectedID), compactSelectedID, expandedSelectedID, selectedSideID,
- * sideEnabled=NO, hideBlackPill=YES. Legacy banner-background values are ignored. Legacy selectedID reads as
- * the shared selection. Obsolete speed is removed; playback is fixed at 1x. */
+/* Canonical settings: sharedBackground=YES, selectedSharedID (also projected as
+ * sharedSelectedID and selectedID), mainSelectedID (falls back to the legacy
+ * shared selection only when its own stored key is absent), compactSelectedID,
+ * expandedSelectedID, selectedSideID, lockScreenSelectedID, sideEnabled=NO,
+ * hideBlackPill=YES. Main shares the existing Shared directory while storing
+ * an independent selection. Side and LockScreen use independent selection
+ * keys; LockScreen always uses its own fixed directory. Shared-root deletion
+ * clears only selection aliases matching that deleted ID. Video policy defaults:
+ * mainEnabled=YES, notificationEnabled=NO, lockScreenEnabled=NO, glassEnabled=NO,
+ * loopEnabled=YES, diagnosticLogging=NO, triggerMode=0, selectedApps=[]. Legacy
+ * banner-background values are ignored. Obsolete speed is removed; playback is
+ * fixed at 1x. */
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *ICVideoBackgroundDefaults(void);
 FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable ICVideoBackgroundReadSettings(void);
 FOUNDATION_EXPORT BOOL ICVideoBackgroundWriteSettings(NSDictionary *patch,
@@ -32,6 +48,12 @@ FOUNDATION_EXPORT BOOL ICVideoBackgroundWriteSettings(NSDictionary *patch,
 FOUNDATION_EXPORT NSString *ICVideoBackgroundSelectionKeyForScope(ICVideoBackgroundLibraryScope scope,
     BOOL sharedBackground);
 FOUNDATION_EXPORT NSString * _Nullable ICVideoBackgroundSelectedIDForScope(
+    NSDictionary<NSString *, id> *settings, ICVideoBackgroundLibraryScope scope);
+/* New UI/runtime callers use these for Main/Side/LockScreen, bypassing the
+ * legacy sharedBackground projection. Unsupported scopes return nil/empty. */
+FOUNDATION_EXPORT NSString *ICVideoBackgroundIndependentSelectionKeyForScope(
+    ICVideoBackgroundLibraryScope scope);
+FOUNDATION_EXPORT NSString * _Nullable ICVideoBackgroundSelectedIDForIndependentScope(
     NSDictionary<NSString *, id> *settings, ICVideoBackgroundLibraryScope scope);
 /* Synchronous settings, library enumeration, path and deletion APIs MUST be
  * called off-main. Access retains the existing exact Preferences/SpringBoard

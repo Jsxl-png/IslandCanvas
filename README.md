@@ -4,7 +4,7 @@
 
 使用独立编写的 Objective-C 运行时和设置面板，在带原生灵动岛的设备上对右侧小型媒体附件进行保守适配；素材大小上限 30 MiB（31,457,280 字节），可导入格式见下文的系统解码及转码边界。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
 
-**本地 beta.20 候选（`fix/media-continuity`）：`0.1.0-beta.20` / Debian `0.1.0~beta20` / build `20`。** 详情见 [beta20 改动](docs/BETA19-CHANGES.md)，继承 [beta17 媒体连续性改动](docs/BETA17-CHANGES.md)。未在真机验证。
+**本地 Beta 21 双包候选（`feature/video-background-rebuild`）：`0.1.0-beta.21` / Debian `0.1.0~beta21` / build `21`。** 新视频背景范围见 [Beta 21 变更说明](docs/BETA21-CHANGES.md)；Beta 20 记录保留为历史：[Beta 20 变更](docs/BETA20-CHANGES.md)。候选未在设备验收，静态测试不证明私有宿主兼容、真实显示、性能或温控效果。以下关于波形诊断、录屏/专辑和旧素材边界的说明是继承背景，具体 Beta 21 视频重做范围以新文档为准。
 
 用户新 JSON 将此前的 `expanded-waveform-subtree-unverified` 定位为 `layer-nonpositive`，记录 `flags=29`、`depth=1`；own-cache `ready / pin=1`、桥 `acknowledged`、enabled／asset／playback 和几何／能力提示通过，不等于显示成功。新截图确已展开，仍是原生波形；诊断弹窗可能来自旧采样，不能归因为用户未展开或未安装。此样本无法证明当前设备上的失败图层满足空容器条件。经确认允许开发保守修复：仅对可证无自身绘制、无变换/动画/副作用的 plain 空 CALayer 中间容器，继续完整遍历子层；不是将整个容器子树 skip。精确 predicate 由冻结生产源码及对应回归约束，本文不猜测新的 mask 位数或 schema 常量。
 
@@ -40,9 +40,13 @@
 
 构建成功不等于全机型兼容，仍需按设备测试清单验收。
 
-## Beta 20 候选
+## Beta 21 候选
 
-详见 [beta20 变更和真机检查清单](docs/BETA19-CHANGES.md)。灵动岛视频背景支持共享或独立的缩小态、展开态和副岛图库。高负载视频在导入时生成较小的播放文件；锁屏按配置暂停，熄屏停止，低电量或热状态严重时显示静态帧。录屏点可跟随缩小态专辑播放速度。尚无真机帧率、功耗或温升结论。
+Beta 21 全部视频背景重做范围、七个首页 route 保持、功能边界与设备验收项目见 [docs/BETA21-CHANGES.md](docs/BETA21-CHANGES.md)。在既有视频库/播放基础上，候选增加 Main 独立选择、Side 与 LockScreen 独立库/选择，通知背景策略、主岛/副岛/锁屏触发选项、来源 App 列表、loop 与普通 UIKit 磨砂表面等；配置键和默认值以该说明及源码为准。除入口/配置外，不将未经确认的宿主私有 API 视为已验证。视频格式/大小与播放安全边界仍须实机对照。此候选没有 DEB 构建或设备验收结果。
+
+## Beta 20 历史记录
+
+Beta 20 原始本地候选说明保留在 [docs/BETA20-CHANGES.md](docs/BETA20-CHANGES.md)，不以 Beta 21 结果覆盖旧文档。Beta 19 历史继续见 [docs/BETA19-CHANGES.md](docs/BETA19-CHANGES.md)。
 
 ## Beta 19 历史记录（[详情](docs/BETA19-CHANGES.md)）
 
@@ -102,17 +106,13 @@ GitHub Actions 为两种环境独立安装工具链、编译链接并打包，�
 python3 scripts/source-archive.py ../IslandCanvas-source.zip
 ```
 
-## 候选发布门槛（不预填执行结果）
+## Beta 21 发布门槛（仅供将来手动操作，不表示发布）
 
-仅手动触发 `.github/workflows/publish.yml`（当前分支门禁为 `fix/media-continuity`）：必须引用同仓库 `.github/workflows/build.yml` 在**同一精确 SHA** 上已 `completed / success` 的 push 或手动构建，检出后树干净，两种包均经静态检查。候选 tag 为 `v0.1.0-beta.20`；任何同名 tag 已存在即拒绝，不覆盖、补传或强推。`build.yml` 不监听 tag push，也不自动创建 Release；发布只由上述手动门禁完成。release 精确五资产：
+`.github/workflows/build.yml` 在 push、pull_request 和 workflow_dispatch 时执行 source-contracts，随后仅构建 Rootless 与 RootHide 双包、运行静态验包并上传 artifacts；无 tag trigger、Release 权限或自动发布步骤。`.github/workflows/publish.yml` 仅 workflow_dispatch，要求手动传入同仓库的成功 Build run，检查 workflow、事件类型及 SHA 完全匹配，并对 dispatch ref 与 build branch 均精确限制为 `feature/video-background-rebuild`。它拒绝 PR/其他分支；发布流程只有用户将来显式手动触发才会运行。
 
-1. `IslandCanvas-0.1.0-beta.20-rootless.deb`
-2. `IslandCanvas-0.1.0-beta.20-roothide.deb`
-3. `IslandCanvas-0.1.0-beta.20-source.zip`
-4. `BUILD-SOURCE.txt`
-5. `SHA256SUMS.txt`
+预期五个发布资产是 `IslandCanvas-0.1.0-beta.21-rootless.deb`、`IslandCanvas-0.1.0-beta.21-roothide.deb`、`IslandCanvas-0.1.0-beta.21-source.zip`、`BUILD-SOURCE.txt`、`SHA256SUMS.txt`。工作流要求干净 checkout、同 SHA provenance、两包验包、拒绝已有同名 tag。此前本地预构建阶段未触发 CI/发布；本段不代表提交后的 Actions 状态。远端 tag 未改、main 未触碰，也未创建 Release；以上只是未来门槛，不是运行结果。
 
-源码 ZIP 的 `SOURCE-MANIFEST.json` 记录逐文件哈希；provenance 绑定构建 SHA／run，SHA256SUMS 覆盖两包、源码与 provenance。发布说明指向同一 SHA 的 [beta20 范围文档](docs/BETA19-CHANGES.md) 和 [beta15 历史记录](docs/BETA15-EMPTY-CONTAINERS.md)。这些是工作流门槛，不是已运行构建或已发布的声明。候选只在独立分支冻结；不改 main，不覆盖既有 tag，不删测试或放宽版本／安全契约。最终测试、对象编译、双方案包、提交、同 SHA CI／发布与下载复验结果统一记录外部最终交付报告，不在本文预填总数或成功。设备视觉与六播放器认证不能由静态门槛代替。
+源码归档脚本要求 clean/tracked tree，本次不改该脚本。父侧最终 freeze 必须显式包含当前未跟踪文件 `Shared/ICVideoBackgroundPolicy.h`、`scripts/test-video-rebuild-storage.py`、`tests/test-video-background-independent-ui.py`（以及 freeze 时新出现的任何未跟踪文件），然后在自包含快照上执行归档/构建。
 
 ## 安装与验证
 

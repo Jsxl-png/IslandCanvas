@@ -76,6 +76,14 @@ static int ICRNeedsRestore(int pending, int sameElement, int sameRole,
                            int sameSnapshot, int foreground) {
     return pending || !sameElement || !sameRole || !sameSnapshot || !foreground;
 }
+// A scene host has one authoritative getter slot. Leading wins a duplicate
+// result unless its getter explicitly began a nil handoff to minimal.
+static int ICRSceneTakesSlot(int incomingLeading, int sameOtherHost, int otherHandingOver) {
+    return incomingLeading || !sameOtherHost || otherHandingOver;
+}
+static int ICRSceneSlotOwner(int leadingHere, int minimalHere) {
+    return leadingHere ? 1 : (minimalHere ? 2 : 0);
+}
 // END PORTABLE RECORDING HELPERS
 
 static BOOL ICRIsActor(void) {
@@ -471,12 +479,11 @@ static UIView *ICRUniquePortal(UIView *host) {
     ICRBinding *l = objc_getAssociatedObject(self.element, &ICRLeadingKey);
     ICRBinding *r = objc_getAssociatedObject(self.element, &ICRMinimalKey);
     BOOL identity = self.element && ICRMatches(self.element, scene) &&
-        (scene ? (self.role == ICRLeft ? l.host : r.host) == host :
+        (scene ? (ICRSceneSlotOwner(l.host == host, r.host == host) ==
+                    (self.role == ICRLeft ? 1 : 2)) :
                  (l.host == host || r.host == host));
-    if (scene) {
-        identity = identity && !(l.host && l.host == r.host) &&
-            ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView");
-    }
+    if (scene) identity = identity &&
+        ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView");
     if (!ICRGate([settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue],
         ICRCurrent.frames != nil, identity, ICRForeground, ICRVisible(host))) {
         [self restore]; return;
@@ -649,6 +656,29 @@ static void ICRBind(id element, id result, ICRRole role, const void *slot) {
             objc_setAssociatedObject(element, slot, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return;
         }
+        ICRState *previous = objc_getAssociatedObject(host, &ICRStateKey);
+        if (previous.element && previous.element != element) ICRRetire(host, previous.element);
+        if (scene) {
+            ICRBinding *leading = objc_getAssociatedObject(element, &ICRLeadingKey);
+            ICRBinding *minimal = objc_getAssociatedObject(element, &ICRMinimalKey);
+            if (slot == &ICRLeadingKey && minimal.host == host) {
+                // Leading owns an aliased host. Drop only this element's other
+                // slot; retain the same-host state and retarget it below.
+                objc_setAssociatedObject(element, &ICRMinimalKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            } else if (slot == &ICRMinimalKey && leading.host == host) {
+                if (ICRSceneTakesSlot(NO, YES, leading.handingOver)) {
+                    // A nil-leading handoff explicitly yields the host. Clear
+                    // the old slot in this same main-thread transaction so the
+                    // delayed handoff callback cannot restore this output.
+                    objc_setAssociatedObject(element, &ICRLeadingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                } else {
+                    // Duplicate minimal result is non-authoritative. Leave the
+                    // exact leading owner and its role untouched.
+                    objc_setAssociatedObject(element, &ICRMinimalKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    return;
+                }
+            }
+        }
         ICRBinding *binding = [ICRBinding new]; binding.host = host;
         objc_setAssociatedObject(element, slot, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!ICRObserve(host, scene ? 2 : 1)) {
@@ -665,7 +695,7 @@ static void ICRBind(id element, id result, ICRRole role, const void *slot) {
         }
         BOOL changed = state.element != element || state.role != role;
         BOOL ownsOutput = scene ? (state.portal.view != nil && state.portal.ownsHidden) : state.ownsImage;
-        BOOL keepFrameForSameVisibleHost = changed && state.element && state.host == host &&
+        BOOL keepFrameForSameVisibleHost = changed && state.element == element && state.host == host &&
             state.overlay.superview == host && ownsOutput && ICRCurrent && ICRForeground && ICRVisible(host);
         /* Reused scene elements can change identity/side while the same native
          * host remains on-screen. Retarget its verified overlay in this one

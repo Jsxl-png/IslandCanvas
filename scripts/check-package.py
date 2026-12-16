@@ -154,7 +154,7 @@ def check(scheme, deb):
         subprocess.run(['dpkg-deb', '-x', str(deb), str(root)], check=True)
         arch = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Architecture'], text=True).strip()
         version = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip()
-        require(version == '0.1.0~beta20', ('Wrong Debian version', version))
+        require(version == '0.1.0~beta21', ('Wrong Debian version', version))
         require(arch == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), arch)
         source_root = pathlib.Path(__file__).resolve().parents[1]
         control_root = root / '_control'
@@ -183,8 +183,8 @@ def check(scheme, deb):
         require('expandedEnabled' in keys and 'expandedMode' not in keys and all(k.startswith('expanded') for k in keys), 'Expanded keys not isolated')
         entry_filter = plistlib.loads((library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist').read_bytes())
         require(set(entry_filter['Filter']['Bundles']) == {'com.apple.springboard', 'com.apple.MediaRemoteUI'}, 'Incorrect process filter')
-        require(info['CFBundleShortVersionString'] == '0.1.0-beta.20', 'Wrong Preferences display version')
-        require(info['CFBundleVersion'] == '20', 'Wrong Preferences build')
+        require(info['CFBundleShortVersionString'] == '0.1.0-beta.21', 'Wrong Preferences display version')
+        require(info['CFBundleVersion'] == '21', 'Wrong Preferences build')
         for marker in (b'ICExpandedState', b'ICExpandedMediaView', b'MRUActivityNowPlayingView', b'bridge-request.plist'):
             for binary in macho_slices(dylib.read_bytes()):
                 require(marker in binary, ('Expanded integration missing in slice', marker))
@@ -203,6 +203,19 @@ def check(scheme, deb):
                 [('IC'+r+'ListController', r) for r in routes], 'Wrong direct settings routes/icons')
         require(not (bundle / 'NotificationFlight.plist').exists(),
                 'Notification settings page is a dynamic controller, not a specifier plist')
+        video_settings = plistlib.loads((bundle / 'VideoBackground.plist').read_bytes())
+        video_keys = {item['key'] for item in video_settings['items'] if 'key' in item}
+        require({'mainEnabled', 'compactEnabled', 'expandedEnabled', 'sideEnabled',
+                 'notificationEnabled', 'lockScreenEnabled', 'triggerMode', 'selectedApps',
+                 'mainSelectedID', 'selectedSideID', 'lockScreenSelectedID'} <= video_keys,
+                'Independent video settings keys missing from packaged plist')
+        video_actions = {item['action'] for item in video_settings['items'] if 'action' in item}
+        require({'openMainLibrary', 'openSideLibrary', 'openLockScreenLibrary'} <= video_actions,
+                'Independent video library routes missing from packaged plist')
+        video_defaults = {item.get('key'): item.get('default') for item in video_settings['items'] if 'key' in item}
+        require(video_defaults.get('mainEnabled') is True and video_defaults.get('notificationEnabled') is False
+                and video_defaults.get('lockScreenEnabled') is False,
+                'Independent video defaults mismatch')
         notification_markers = (
             b'ICNotificationFlightListController',
             b'com.jsxl.islandcanvas.notificationflight',

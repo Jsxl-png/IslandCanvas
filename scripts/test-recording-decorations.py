@@ -36,6 +36,8 @@ prepare = block(media, 'ICDecorationPrepareAsset')
 reader = block(media, 'ICDecorationReadMaterial')
 authorization = block(text, 'ICRCheckAuthorization')
 revoke = block(text, 'ICRRevokeCurrent')
+bind = block(text, 'ICRBind')
+reconcile_now = text.split('- (void)reconcileNow {', 1)[1].split('- (void)dealloc', 1)[0]
 reconcile = text.split('- (void)reconcile {', 1)[1].split('- (void)dealloc', 1)[0]
 restore = text.split('@implementation ICRState', 1)[1].split('- (void)restore {', 1)[1].split('- (void)reconcile {', 1)[0]
 portal_restore = text.split('@implementation ICRPortal', 1)[1].split('@end', 1)[0]
@@ -138,6 +140,32 @@ checks = {
         'ICRCurrent = nil' not in reload and 'ICRVisit(YES)' not in reload and
         'ICRCurrent = snapshot; ICRVisit(NO);' in start and
         'ICRForeground = YES; ICRReload();' in text,
+    'same-element shared scene host uses one authoritative slot and preserves exact identity':
+        'ICRSceneSlotOwner(l.host == host, r.host == host)' in reconcile_now and
+        '!(l.host && l.host == r.host)' not in reconcile_now and
+        'ICRSceneTakesSlot(NO, YES, leading.handingOver)' in bind and
+        'slot == &ICRLeadingKey && minimal.host == host' in bind and
+        'objc_setAssociatedObject(element, &ICRMinimalKey, nil' in bind and
+        'if (!match)' in bind and
+        'ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView")' in bind and
+        'BOOL changed = state.element != element || state.role != role;' in bind,
+    'different-element reuse restores old owner before binding new one':
+        'if (previous.element && previous.element != element) ICRRetire(host, previous.element);' in bind and
+        'if (state && state.element == element)' in block(text, 'ICRRetire'),
+    'scene left/right role and common recording snapshot are applied at reconcile':
+        'ICRSceneLeading' in text and 'ICRSceneMinimal' in text and
+        'overlay.frames != ICRCurrent.frames' in reconcile_now and
+        'overlay.frames = ICRCurrent.frames' in reconcile_now and
+        'self.role == ICRLeft ? @"ccLeftScale" : @"ccRightScale"' in reconcile_now,
+    'unknown host and ambiguous portal fail closed and restore':
+        'ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView")' in reconcile_now and
+        'if (found) return nil;' in block(text, 'ICRUniquePortal') and
+        'if (scene && (!portal' in reconcile_now and
+        '[self restore]; return;' in reconcile_now,
+    'scene layout hook reconciles delayed portal attachment':
+        'ICRHook(@"SBSystemApertureSceneElementAccessoryView", @selector(layoutSubviews)' in text and
+        '[(ICRState *)objc_getAssociatedObject(self, &ICRStateKey) reconcile];' in block(text, 'ICRSceneLayout') and
+        'if (overlay.superview != host || !overlay.window' in reconcile_now,
     'expand and music-jump hooks commit image and host changes atomically':
         all('ICRAtomic(^{' in block(text, name) for name in
             ('ICRObservedLayout','ICRObservedMove','ICRObservedClips','ICRObservedHidden','ICRBind','ICRSceneLayout')) and
@@ -235,6 +263,67 @@ for name, old, new, guard in (
     if guard(text.replace(old, new, 1)): raise SystemExit('FAIL mutation escaped: ' + name)
     print('PASS source guard mutation: ' + name)
 
+# Ordered ownership guards: these inspect the real Objective-C call sites,
+# not a handwritten UIKit simulation. Each guard must also reject a mutation.
+def braced_after(source, marker):
+    start = source.index(marker) + len(marker)
+    brace = source.index('{', start)
+    return block('static void region(void) ' + source[brace:], 'region')
+
+def rebind_ownership_guards(source):
+    try:
+        body = block(source, 'ICRBind')
+        leading = braced_after(body, 'if (slot == &ICRLeadingKey && minimal.host == host)')
+        minimal = braced_after(body, 'else if (slot == &ICRMinimalKey && leading.host == host)')
+        handoff = braced_after(minimal, 'if (ICRSceneTakesSlot(NO, YES, leading.handingOver))')
+        duplicate = minimal.split('} else {', 1)[1]
+        callback = braced_after(body, 'dispatch_after(')
+        clear_leading = 'objc_setAssociatedObject(element, &ICRLeadingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);'
+        clear_minimal = 'objc_setAssociatedObject(element, &ICRMinimalKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);'
+        retire = 'if (previous.element && previous.element != element) ICRRetire(host, previous.element);'
+        new_binding = 'ICRBinding *binding = [ICRBinding new];'
+        commit = 'state.element = element; state.role = role;'
+        current_guard = 'if (!current || objc_getAssociatedObject(current,slot)!=old) return;'
+        same_owner = 'BOOL keepFrameForSameVisibleHost = changed && state.element == element && state.host == host'
+        return (body.index('if (!match)') < body.index(retire) < body.index(new_binding) < body.index(commit) and
+                clear_minimal in leading and clear_leading in handoff and 'return;' not in handoff and
+                clear_minimal in duplicate and 'return;' in duplicate and clear_leading not in duplicate and
+                same_owner in body and
+                callback.index(current_guard) < callback.index('ICRRetire(old.host,current)'))
+    except (ValueError, IndexError):
+        return False
+
+if not rebind_ownership_guards(text):
+    raise SystemExit('FAIL: ordered recording binding ownership guards')
+print('PASS static: ordered recording binding ownership guards')
+checks['ordered recording binding ownership guards'] = True
+
+def mutate_bind(source, old, new):
+    body = block(source, 'ICRBind')
+    if old not in body:
+        raise SystemExit('FAIL: binding mutation fixture absent: ' + old)
+    return source.replace(body, body.replace(old, new, 1), 1)
+
+retire = 'if (previous.element && previous.element != element) ICRRetire(host, previous.element);'
+new_binding = 'ICRBinding *binding = [ICRBinding new];'
+mutations = [
+    ('handoff fails to clear old leading slot', mutate_bind(text,
+     'objc_setAssociatedObject(element, &ICRLeadingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);', '/* missing leading clear */')),
+    ('leading fails to clear aliased minimal slot', mutate_bind(text,
+     'objc_setAssociatedObject(element, &ICRMinimalKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);', '/* missing minimal clear */')),
+    ('foreign owner is not retired', mutate_bind(text, retire, '/* missing retire */')),
+    ('foreign owner retired only after new binding', mutate_bind(
+     mutate_bind(text, retire, '/* retire moved below */'), new_binding, new_binding + '\n        ' + retire)),
+    ('stale callback lacks binding-object fence', mutate_bind(text,
+     'if (!current || objc_getAssociatedObject(current,slot)!=old) return;', 'if (!current) return;')),
+    ('same-visible-host borrows foreign identity', mutate_bind(text,
+     'changed && state.element == element && state.host == host', 'changed && state.element && state.host == host')),
+]
+for name, mutated in mutations:
+    if rebind_ownership_guards(mutated):
+        raise SystemExit('FAIL binding mutation escaped: ' + name)
+    print('PASS source guard mutation: ' + name)
+
 harness = r'''
 #include <assert.h>
 #include <math.h>
@@ -308,6 +397,32 @@ int main(void) {
  int pending=1, nativeHidden=1, overlayAttached=1;
  if (ICRNeedsRestore(pending,0,1,1,1)) { nativeHidden=0; overlayAttached=0; pending=0; }
  assert(!nativeHidden && !overlayAttached && !pending);
+ // Production slot predicates: stable leading priority for both getter orders,
+ // an explicit nil-leading handoff yields to minimal, no identity borrowing.
+ assert(ICRSceneSlotOwner(0,0)==0);
+ assert(ICRSceneSlotOwner(1,0)==1 && ICRSceneSlotOwner(0,1)==2);
+ assert(ICRSceneSlotOwner(1,1)==1);
+ for (int handoff=0; handoff<2; ++handoff) {
+   assert(ICRSceneTakesSlot(1,1,handoff));
+   assert(ICRSceneTakesSlot(0,0,handoff));
+ }
+ assert(!ICRSceneTakesSlot(0,1,0));
+ assert(ICRSceneTakesSlot(0,1,1));
+ // Handwritten binding sequence composition, NOT Objective-C/UIKit execution.
+ // minimal->leading A, then 100 duplicate minimal getters must retain left A.
+ int leadingHere=0, minimalHere=1;
+ if (ICRSceneTakesSlot(1,minimalHere,0)) { leadingHere=1; minimalHere=0; }
+ for (int i=0; i<100; ++i) {
+   assert(!ICRSceneTakesSlot(0,leadingHere,0));
+   assert(ICRSceneSlotOwner(leadingHere,minimalHere)==1);
+ }
+ if (ICRSceneTakesSlot(0,leadingHere,1)) { minimalHere=1; leadingHere=0; }
+ assert(ICRSceneSlotOwner(leadingHere,minimalHere)==2);
+ // Two distinct hosts exchange slots; each resolves only its own binding.
+ assert(ICRSceneSlotOwner(1,0)==1 && ICRSceneSlotOwner(0,1)==2);
+ assert(ICRNeedsRestore(0,1,0,1,1)); // role swap invalidates an in-progress owner
+ assert(ICRNeedsRestore(0,0,1,1,1)); // foreign element cannot keep native lease
+ assert(ICRNeedsRestore(0,1,1,0,1)); // material replacement invalidates old commit
  puts("PASS executable recording helper cases"); return 0;
 }
 '''

@@ -10,13 +10,13 @@ class CompactPane(unittest.TestCase):
   home=page('Root'); self.assertFalse(any('key' in x for x in home['items']))
   routes=[('Compact','缩小态独立设置'),('Expanded','展开态独立设置'),
           ('ExpandedAlbumStyle','展开态专辑独立设置'),('RecordingStyle','录屏点样式独立设置'),
-          ('AlbumStyle','专辑样式独立设置'),('VideoBackground','灵动岛视频背景独立设置')]
+          ('AlbumStyle','专辑样式独立设置'),('VideoBackground','灵动岛视频背景')]
   links=[x for x in home['items'] if x.get('cell')=='PSLinkCell']
   self.assertEqual([(x['detail'],x['label'],x['ICHomeIcon']) for x in links],
                    [('IC'+name+'ListController',title,name) for name,title in routes] +
                    [('ICNotificationFlightListController','通知弹幕独立设置','NotificationFlight')])
   for name,title in routes:
-   with self.subTest(page=name):self.assertEqual(page(name)['title'],title)
+   with self.subTest(page=name):self.assertEqual(page(name)['title'],'灵动岛视频背景' if name=='VideoBackground' else title)
   nf=(R/'prefs/ICNotificationFlightListController.m').read_text()
   self.assertIn('self.title=@"通知弹幕独立设置"',nf)
   visible_literals=__import__('re').findall(r'@"([^"]*)"',nf)
