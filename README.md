@@ -4,7 +4,7 @@
 
 使用独立编写的 Objective-C 运行时和设置面板，在带原生灵动岛的设备上对右侧小型媒体附件进行保守适配；素材大小上限 30 MiB（31,457,280 字节），可导入格式见下文的系统解码及转码边界。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
 
-**beta16 fix2 本地候选：应用版本系列 `0.1.0-beta.16`，Debian 修订 `0.1.0~beta16+fix2`。** 继续修复录屏/专辑设置保存，并移除保存前读取校验；每次只写当前明确改动的键，保留其他现有配置。仅构建 Rootless／RootHide beta16 双包；不改其他版本、不覆盖旧包/tag。完整范围见 [beta16 修复说明](docs/BETA16-CHANGES.md)。
+**beta16 fix3 本地候选：应用版本系列 `0.1.0-beta.16`，Debian 修订 `0.1.0~beta16+fix3`。** 继续修复录屏／专辑配置读取：旧未知键不再阻断已知项，聚合读取为空时改为逐键只读回退；回读失败后保留页面乐观状态。保存仍只写当前明确修改的键，不清理或覆盖其他配置。仅构建 Rootless／RootHide beta16 双包；不改其他版本、不覆盖旧包/tag。完整范围见 [beta16 修复说明](docs/BETA16-CHANGES.md)。
 
 用户新 JSON 将此前的 `expanded-waveform-subtree-unverified` 定位为 `layer-nonpositive`，记录 `flags=29`、`depth=1`；own-cache `ready / pin=1`、桥 `acknowledged`、enabled／asset／playback 和几何／能力提示通过，不等于显示成功。新截图确已展开，仍是原生波形；诊断弹窗可能来自旧采样，不能归因为用户未展开或未安装。此样本无法证明当前设备上的失败图层满足空容器条件。经确认允许开发保守修复：仅对可证无自身绘制、无变换/动画/副作用的 plain 空 CALayer 中间容器，继续完整遍历子层；不是将整个容器子树 skip。精确 predicate 由冻结生产源码及对应回归约束，本文不猜测新的 mask 位数或 schema 常量。
 
@@ -88,9 +88,9 @@ GitHub Actions 为两种环境独立安装工具链、编译链接并打包，�
 python3 scripts/source-archive.py ../IslandCanvas-source.zip
 ```
 
-## beta16 fix2 提交范围与 CI 构建门槛
+## beta16 fix3 提交范围与 CI 构建门槛
 
-本修订仅针对 beta16，应用版本系列仍显示 `0.1.0-beta.16`、Build 16；Debian 版本升为 `0.1.0~beta16+fix2` 以便 Rootless／RootHide 用户覆盖升级。新分支 `fix/beta16-decoration-config-read` 仅构建这两个方案；workflow 限定此分支 push／手动构建，不由标签触发，不含 Release job。既有 beta16 包和标签、main 与 beta17+ 均不修改。当前先完成源码收口与本地回归，随后仅提交此 fix2 分支和触发双包 CI；真机验收另行处理。
+本修订仅针对 beta16，应用版本系列仍显示 `0.1.0-beta.16`、Build 16；Debian 版本升为 `0.1.0~beta16+fix3` 以便 Rootless／RootHide 用户覆盖升级。新分支 `fix/beta16-decoration-config-read` 仅构建这两个方案；workflow 限定此分支 push／手动构建，不由标签触发，不含 Release job。既有 beta16 包和标签、main 与 beta17+ 均不修改。此次新增只读逐键回退，不写入任何默认值；回归验证完成后再提交并触发双包 CI；真机验收另行处理。
 
 旧用户独立配置、素材目录、包标识均不迁移或删除。`expandedEnabled` 等旧展开波形键将被新包忽略，但源配置原样保留；专辑自身 `albumExpandedEnabled` 继续生效。
 

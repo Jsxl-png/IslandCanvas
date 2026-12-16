@@ -239,17 +239,30 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
                         if (pendingValue && !ICDecorationIsStopCommand(key, pendingValue))
                             [self.pendingDecorationPatch removeObjectForKey:key];
                     }
-                    [self acceptDecorationSnapshot:snapshot];
+                    // A failed sync does not prove whether CFPreferences committed.
+                    // Restore the last confirmed snapshot when one exists; retain
+                    // newer pending intent. With no confirmed read, leave the UI
+                    // value visible but explicitly mark it unconfirmed via error.
+                    NSDictionary *confirmed = self.confirmedDecorationSnapshot;
+                    if (confirmed) [self acceptDecorationSnapshot:confirmed];
+                    else {
+                        self.sourceReadFailed = YES;
+                        [self updateDecorationPrompt];
+                    }
                     [self showDecorationError:error.localizedDescription ?: @"配置同步失败，请稍后重试。"];
                 } else if (snapshot) {
                     // A source notification may have arrived after this readback.
                     if (!self.decorationRefreshRequested || generation == self.refreshGeneration)
                         [self acceptDecorationSnapshot:snapshot];
                 } else {
-                    // Sync succeeded; keep this page's successfully written
-                    // values visible without inventing a complete source snapshot.
+                    // Full source is unreadable. Keep successful current-page
+                    // edits optimistic; do not repopulate absent keys with
+                    // defaults or erase their visible switches.
                     NSMutableDictionary *display = [(self.decorationSnapshot ?: ICDecorationDefaults()) mutableCopy];
                     [display addEntriesFromDictionary:candidate];
+                    // Readback for this write may finish after a newer UI edit.
+                    // Preserve pending intent rather than showing the stale value.
+                    [display addEntriesFromDictionary:self.pendingDecorationPatch ?: @{}];
                     self.decorationSnapshot = [display copy];
                     self.confirmedDecorationSnapshot = nil;
                     self.sourceReadFailed = YES;

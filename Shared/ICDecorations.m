@@ -148,16 +148,54 @@ static CFDictionaryRef ICDecorationCopyDomain(CFArrayRef schemaKeys) {
 }
 // END PORTABLE DECORATION DOMAIN COPY
 
-// Caller owns the mutex and has passed the actor gate. Sync/copy failure and
-// malformed non-empty data remain failures. Only a real empty CF dictionary
-// normalizes to defaults, without changing storage until an explicit patch.
+// Stored settings may contain keys from another app/schema revision. Ignore
+// unknown keys and discard only malformed known fields; keep every valid
+// independent switch/value. Invalid enable and selection keys fall back to
+// their safe defaults (off/empty). This tolerant reader never writes or
+// repairs the source domain; user patches remain strictly schema-validated.
+static NSDictionary *ICNormalizeStoredDecorations(id input) {
+    if (![input isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *defaults = ICDecorationDefaults();
+    NSMutableDictionary *known = [NSMutableDictionary dictionary];
+    for (NSString *key in defaults) {
+        id value = input[key];
+        if (!value) continue;
+        NSDictionary *single = ICNormalizeDecorations(@{key:value});
+        if (single) known[key] = single[key];
+    }
+    return ICNormalizeDecorations(known);
+}
+
+// If CopyMultiple cannot provide a snapshot, retry each schema key through
+// CFPreferencesCopyValue. A missing/failed individual value is treated as
+// absent (safe defaults below); this is read-only and never rewrites the domain.
+static NSDictionary *ICDecorationCopyKnownValuesIndividually(NSArray<NSString *> *keys) {
+    if (![keys isKindOfClass:NSArray.class] || keys.count == 0) return nil;
+    NSMutableDictionary *values = [NSMutableDictionary dictionaryWithCapacity:keys.count];
+    for (NSString *key in keys) {
+        if (![key isKindOfClass:NSString.class]) continue;
+        CFPropertyListRef value = CFPreferencesCopyValue((__bridge CFStringRef)key,
+            ICDecorationApplicationID(), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        if (value) values[key] = CFBridgingRelease(value);
+    }
+    // NULL means either absent or unreadable. Do not turn an all-NULL read
+    // into a fabricated complete defaults snapshot; retain the failure signal.
+    if (!values.count) return nil;
+    return [values copy];
+}
+
+// Caller owns the mutex and has passed the actor gate. Sync errors remain
+// failures. Reads filter the closed runtime schema and retry per-key if the
+// aggregate API returns NULL, without writing defaults or deleting old keys.
 static NSDictionary *ICReadDecorationsLocked(void) {
     if (!ICDecorationSynchronize()) return nil;
     NSArray *schemaKeys = ICDecorationDefaults().allKeys;
     CFDictionaryRef values = ICDecorationCopyDomain((__bridge CFArrayRef)schemaKeys);
-    if (!values) return nil;
-    NSDictionary *raw = CFBridgingRelease(values);
-    return ICNormalizeDecorations(raw);
+    NSDictionary *raw = nil;
+    if (values) raw = CFBridgingRelease(values);
+    else raw = ICDecorationCopyKnownValuesIndividually(schemaKeys);
+    if (!raw) return nil;
+    return ICNormalizeStoredDecorations(raw);
 }
 NSDictionary<NSString *, id> *ICReadDecorations(void) {
     if (!ICDecorationsCanAccessSource()) return nil;

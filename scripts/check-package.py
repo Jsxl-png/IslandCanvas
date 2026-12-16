@@ -102,7 +102,7 @@ def check(scheme, deb):
         subprocess.run(['dpkg-deb', '-x', str(deb), str(root)], check=True)
         arch = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Architecture'], text=True).strip()
         version = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip()
-        require(version == '0.1.0~beta16+fix2', ('Wrong Debian version', version))
+        require(version == '0.1.0~beta16+fix3', ('Wrong Debian version', version))
         require(arch == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), arch)
         source_root = pathlib.Path(__file__).resolve().parents[1]
         control_root = root / '_control'

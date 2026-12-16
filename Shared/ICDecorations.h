@@ -48,7 +48,12 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable ICNormalizeDecoration
 // kCFPreferencesCurrentApplication, AnyUser or root's preference domain.
 FOUNDATION_EXPORT BOOL ICDecorationsCanAccessSource(void);
 // Sync APIs: callers doing UI work must use a background serial queue.
-// Missing domain returns defaults; identity/sync/schema failure returns nil.
+// Missing/empty values use safe defaults; actor-gate or synchronization failure
+// can fail. A NULL aggregate copy is retried per known key; missing keys use
+// defaults. Existing domain keys outside this beta16 schema are ignored; each
+// malformed known field independently falls back to its safe default without
+// rewriting the saved source. Writes validate only the requested patch and set
+// only those keys, preserving every unrelated preference.
 FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable ICReadDecorations(void);
 // Validates the entire partial patch before touching storage, merges with a
 // validated current snapshot, then writes ONLY changed keys. Disjoint processes

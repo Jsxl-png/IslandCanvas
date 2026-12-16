@@ -54,8 +54,23 @@ class ConfigReadFix(unittest.TestCase):
         body=SOURCE.split('static NSDictionary *ICReadDecorationsLocked(void)',1)[1].split('\n}',1)[0]
         self.assertLess(body.index('if (!ICDecorationSynchronize()) return nil;'),body.index('ICDecorationCopyDomain'))
         self.assertIn('NSArray *schemaKeys = ICDecorationDefaults().allKeys;',body)
-        self.assertIn('if (!values) return nil;',body)
-        self.assertIn('return ICNormalizeDecorations(raw);',body)
+        self.assertIn('else raw = ICDecorationCopyKnownValuesIndividually(schemaKeys);',body)
+        self.assertIn('return ICNormalizeStoredDecorations(raw);',body)
+        self.assertIn('CFPreferencesCopyValue((__bridge CFStringRef)key,',SOURCE)
+        self.assertIn('if (!values.count) return nil;',SOURCE)
+        fallback=SOURCE.split('static NSDictionary *ICDecorationCopyKnownValuesIndividually',1)[1].split('static NSDictionary *ICReadDecorationsLocked',1)[0]
+        self.assertNotIn('CFPreferencesSetMultiple',fallback)
+        self.assertIn('if (!raw) return nil;',body)
+        self.assertNotIn('return ICDecorationDefaults()',body)
+        self.assertNotIn('CFPreferencesSet',body)
+        stored=SOURCE.split('static NSDictionary *ICNormalizeStoredDecorations(id input)',1)[1].split('\n}',1)[0]
+        self.assertIn('if (![input isKindOfClass:NSDictionary.class]) return nil;',stored)
+        self.assertIn('for (NSString *key in defaults)',stored)
+        self.assertIn('NSDictionary *single = ICNormalizeDecorations(@{key:value});',stored)
+        self.assertIn('if (single) known[key] = single[key];',stored)
+        self.assertIn('return ICNormalizeDecorations(known);',stored)
+        controller=(ROOT/'prefs/ICDecorationsListController.m').read_text()
+        self.assertIn('Keep successful current-page',controller)
         write=SOURCE.split('BOOL ICWriteDecorations(',1)[1].split('BOOL ICClearDecorationSelections',1)[0]
         self.assertNotIn('ICReadDecorationsLocked',write)
         self.assertNotIn('CFPreferencesCopyMultiple',write)
@@ -72,6 +87,37 @@ class ConfigReadFix(unittest.TestCase):
         self.assertIn('Best-effort readback only',io[1])
         self.assertNotIn('showDecorationError:@"保存后无法读取',io[1])
         self.assertIn('保存仅写本次修改项',(ROOT/'prefs/ICDecorationsListController.m').read_text())
+
+    def test_stored_reader_filters_by_schema_and_normalizes_fields_independently(self):
+        header=(ROOT/'Shared/ICDecorations.h').read_text()
+        schema=set(re.findall(r'X\((\w+)(?:,|\))',header))
+        self.assertTrue({'enabled','recordingEnabled','albumEnabled','albumExpandedEnabled','recordingOpacity'} <= schema)
+        stored=SOURCE.split('static NSDictionary *ICNormalizeStoredDecorations(id input)',1)[1].split('\n}',1)[0]
+        self.assertIn('if (![input isKindOfClass:NSDictionary.class]) return nil;',stored)
+        self.assertIn('NSDictionary *defaults = ICDecorationDefaults();',stored)
+        self.assertIn('for (NSString *key in defaults)',stored)
+        self.assertIn('id value = input[key];',stored)
+        self.assertIn('NSDictionary *single = ICNormalizeDecorations(@{key:value});',stored)
+        self.assertIn('if (single) known[key] = single[key];',stored)
+        self.assertIn('return ICNormalizeDecorations(known);',stored)
+        self.assertNotIn('raw.count',stored)
+        self.assertNotIn('return ICNormalizeDecorations(input);',stored)
+        self.assertNotIn('CFPreferencesSet',stored)
+        self.assertNotIn('removeObject',stored)
+
+    def test_ui_keeps_newer_pending_intent_and_marks_unconfirmed_write(self):
+        controller=(ROOT/'prefs/ICDecorationsListController.m').read_text()
+        drain=controller.split('- (void)drainDecorationIO {',1)[1].split('\n- (id)readPreferenceValue:',1)[0]
+        failure=drain.split('if (!saved) {',1)[1].split('} else if (snapshot)',1)[0]
+        self.assertIn('NSDictionary *confirmed = self.confirmedDecorationSnapshot;',failure)
+        self.assertIn('if (confirmed) [self acceptDecorationSnapshot:confirmed];',failure)
+        self.assertIn('self.sourceReadFailed = YES;',failure)
+        unreadable=drain.split('} else {',1)[-1]
+        self.assertIn('[display addEntriesFromDictionary:candidate];',unreadable)
+        candidate_pos=unreadable.index('[display addEntriesFromDictionary:candidate];')
+        pending_pos=unreadable.index('[display addEntriesFromDictionary:self.pendingDecorationPatch ?: @{}];')
+        self.assertLess(candidate_pos,pending_pos)
+        self.assertIn('Preserve pending intent',unreadable)
 
     def test_exact_production_copy_helper_O0_O2_and_negative_mutations(self):
         compiler=shutil.which('cc') or shutil.which('clang')
