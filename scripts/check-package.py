@@ -61,6 +61,43 @@ def check_plist_resource(resource, expected):
     return parsed
 
 
+def check_video_settings(document):
+    """Check static controls; selection IDs/allow-list belong to dynamic routes."""
+    require(isinstance(document, dict) and isinstance(document.get('items'), list),
+            'Invalid independent video settings document')
+    items = document['items']
+    require(all(isinstance(item, dict) for item in items), 'Invalid video settings item')
+    expected_defaults = {
+        'enabled': False, 'mainEnabled': True, 'compactEnabled': True,
+        'expandedEnabled': True, 'sideEnabled': False, 'notificationEnabled': False,
+        'lockScreenEnabled': False, 'hideWhenLocked': True, 'hideBlackPill': True,
+        'glassEnabled': False, 'loopEnabled': True, 'opacity': 1.0,
+        'diagnosticLogging': False, 'triggerMode': 0,
+    }
+    controls = [item for item in items if 'key' in item]
+    require(len(controls) == len(expected_defaults) and
+            {item['key'] for item in controls} == set(expected_defaults),
+            'Independent video interactive settings keys missing, duplicated or unexpected')
+    for item in controls:
+        key = item['key']
+        expected = expected_defaults[key]
+        value = item.get('default')
+        require(type(value) is type(expected) and value == expected,
+                ('Independent video default mismatch', key))
+        require(item.get('defaults') == 'com.jsxl.islandcanvas.videobackground' and
+                item.get('get') == 'readPreferenceValue:' and
+                item.get('set') == 'setPreferenceValue:specifier:',
+                ('Independent video preference domain/accessors mismatch', key))
+    actions = {item['action'] for item in items if 'action' in item}
+    require({'openAppPicker', 'openMainLibrary', 'openSideLibrary', 'openLockScreenLibrary',
+             'openMainMaterialDirectory', 'openSideMaterialDirectory',
+             'openLockScreenMaterialDirectory', 'reloadConfiguration'} <= actions,
+            'Independent video dynamic settings routes missing from packaged plist')
+    # selectedApps and the three selected IDs are intentionally not plist controls.
+    # Their validated writers are reached through the app picker/library routes.
+    return document
+
+
 def check_notification_assets(bundle, source_root):
     source = source_root / 'prefs/Resources/NotificationFlight'
     staged = bundle / 'NotificationFlight'
@@ -204,18 +241,7 @@ def check(scheme, deb):
         require(not (bundle / 'NotificationFlight.plist').exists(),
                 'Notification settings page is a dynamic controller, not a specifier plist')
         video_settings = plistlib.loads((bundle / 'VideoBackground.plist').read_bytes())
-        video_keys = {item['key'] for item in video_settings['items'] if 'key' in item}
-        require({'mainEnabled', 'compactEnabled', 'expandedEnabled', 'sideEnabled',
-                 'notificationEnabled', 'lockScreenEnabled', 'triggerMode', 'selectedApps',
-                 'mainSelectedID', 'selectedSideID', 'lockScreenSelectedID'} <= video_keys,
-                'Independent video settings keys missing from packaged plist')
-        video_actions = {item['action'] for item in video_settings['items'] if 'action' in item}
-        require({'openMainLibrary', 'openSideLibrary', 'openLockScreenLibrary'} <= video_actions,
-                'Independent video library routes missing from packaged plist')
-        video_defaults = {item.get('key'): item.get('default') for item in video_settings['items'] if 'key' in item}
-        require(video_defaults.get('mainEnabled') is True and video_defaults.get('notificationEnabled') is False
-                and video_defaults.get('lockScreenEnabled') is False,
-                'Independent video defaults mismatch')
+        check_video_settings(video_settings)
         notification_markers = (
             b'ICNotificationFlightListController',
             b'com.jsxl.islandcanvas.notificationflight',

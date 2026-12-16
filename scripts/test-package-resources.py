@@ -141,5 +141,94 @@ class PlistResourceContracts(unittest.TestCase):
         self.assertNotRegex(source, r'(?m)^\s*assert ')
 
 
+class VideoSettingsPackageContracts(unittest.TestCase):
+    def setUp(self):
+        self.document = plistlib.loads((ROOT / 'prefs/Resources/VideoBackground.plist').read_bytes())
+
+    def check_both_formats(self, document):
+        for fmt in (plistlib.FMT_XML, plistlib.FMT_BINARY):
+            CHECKER.check_video_settings(plistlib.loads(plistlib.dumps(document, fmt=fmt)))
+
+    def reject_both_formats(self, document):
+        for fmt in (plistlib.FMT_XML, plistlib.FMT_BINARY):
+            with self.subTest(format=fmt):
+                with self.assertRaises(ValueError):
+                    CHECKER.check_video_settings(plistlib.loads(plistlib.dumps(document, fmt=fmt)))
+
+    def test_real_packaged_video_contract_accepts_xml_and_binary(self):
+        self.check_both_formats(self.document)
+        keys = {item['key'] for item in self.document['items'] if 'key' in item}
+        self.assertTrue({'selectedApps', 'mainSelectedID', 'selectedSideID',
+                         'lockScreenSelectedID'}.isdisjoint(keys))
+
+    def test_actual_deb_checker_calls_the_exercised_contract(self):
+        import ast
+        tree = ast.parse((ROOT / 'scripts/check-package.py').read_text())
+        production = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'check')
+        self.assertTrue(any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and
+                            node.func.id == 'check_video_settings' and len(node.args) == 1 and
+                            isinstance(node.args[0], ast.Name) and node.args[0].id == 'video_settings'
+                            for node in ast.walk(production)))
+
+    def test_each_missing_control_is_rejected(self):
+        for original in self.document['items']:
+            if 'key' not in original:
+                continue
+            with self.subTest(key=original['key']):
+                value = copy.deepcopy(self.document)
+                value['items'] = [item for item in value['items'] if item.get('key') != original['key']]
+                self.reject_both_formats(value)
+
+    def test_every_dynamic_route_is_required(self):
+        for original in self.document['items']:
+            if 'action' not in original:
+                continue
+            with self.subTest(action=original['action']):
+                value = copy.deepcopy(self.document)
+                value['items'] = [item for item in value['items'] if item.get('action') != original['action']]
+                self.reject_both_formats(value)
+
+    def test_storage_only_fields_are_not_static_controls(self):
+        for key in ('selectedApps', 'mainSelectedID', 'selectedSideID', 'lockScreenSelectedID'):
+            with self.subTest(key=key):
+                value = copy.deepcopy(self.document)
+                value['items'].append({'key': key, 'default': ''})
+                self.reject_both_formats(value)
+
+    def test_duplicate_control_is_rejected(self):
+        value = copy.deepcopy(self.document)
+        value['items'].append(copy.deepcopy(next(item for item in value['items'] if 'key' in item)))
+        self.reject_both_formats(value)
+
+    def test_all_defaults_and_their_scalar_types_are_enforced(self):
+        for original in self.document['items']:
+            if 'key' not in original:
+                continue
+            old = original['default']
+            replacements = (not old, int(old)) if isinstance(old, bool) else ((0, False) if isinstance(old, float) else (1, False))
+            for replacement in replacements:
+                with self.subTest(key=original['key'], replacement=replacement):
+                    value = copy.deepcopy(self.document)
+                    target = next(item for item in value['items'] if item.get('key') == original['key'])
+                    target['default'] = replacement
+                    self.reject_both_formats(value)
+
+    def test_preference_domains_and_accessors_are_enforced(self):
+        for original in self.document['items']:
+            if 'key' not in original:
+                continue
+            for field in ('defaults', 'get', 'set'):
+                with self.subTest(key=original['key'], field=field):
+                    value = copy.deepcopy(self.document)
+                    target = next(item for item in value['items'] if item.get('key') == original['key'])
+                    target[field] = 'wrong'
+                    self.reject_both_formats(value)
+
+    def test_malformed_document_is_rejected(self):
+        for document in ([], {}, {'items': {}}, {'items': ['not a dictionary']}):
+            with self.subTest(document=document):
+                with self.assertRaises(ValueError): CHECKER.check_video_settings(document)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
