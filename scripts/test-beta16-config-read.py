@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Beta16 fix1: execute the exact C-compatible CF copy helper with mocks.
-These are transport mocks, NOT Foundation/CFPreferences/iOS device execution.
+"""Beta16 config-read helper and read-independent key-only save contracts.
+Transport mocks execute the exact portable C helper; they are NOT Foundation,
+CFPreferences-on-iOS, UIKit, or device execution.
 """
 from pathlib import Path
 import re
@@ -49,19 +50,28 @@ int main(void) {
 '''
 
 class ConfigReadFix(unittest.TestCase):
-    def test_locked_reader_preserves_sync_and_error_gates(self):
+    def test_read_errors_do_not_gate_key_only_saves(self):
         body=SOURCE.split('static NSDictionary *ICReadDecorationsLocked(void)',1)[1].split('\n}',1)[0]
         self.assertLess(body.index('if (!ICDecorationSynchronize()) return nil;'),body.index('ICDecorationCopyDomain'))
         self.assertIn('NSArray *schemaKeys = ICDecorationDefaults().allKeys;',body)
         self.assertIn('if (!values) return nil;',body)
         self.assertIn('return ICNormalizeDecorations(raw);',body)
-        self.assertNotIn('return ICDecorationDefaults()',body)
-        self.assertNotIn('CFPreferencesSet',body)
         write=SOURCE.split('BOOL ICWriteDecorations(',1)[1].split('BOOL ICClearDecorationSelections',1)[0]
-        self.assertLess(write.index('if (!current)'),write.index('CFPreferencesSetMultiple'))
+        self.assertNotIn('ICReadDecorationsLocked',write)
+        self.assertNotIn('CFPreferencesCopyMultiple',write)
+        self.assertIn('ICNormalizeDecorations(patch)',write)
         self.assertIn('CFPreferencesSetMultiple((__bridge CFDictionaryRef)changes, NULL',write)
-        self.assertNotIn('CFPreferencesSetMultiple((__bridge CFDictionaryRef)normalized',write)
+        self.assertIn('BOOL saved = ICDecorationSynchronize();',write)
+        self.assertLess(write.index('if (!saved)'),write.index('CFNotificationCenterPostNotification'))
         self.assertNotRegex(SOURCE,r'\b(?:unlink|remove|chmod|chown)\(')
+        controller=(ROOT/'prefs/ICDecorationsListController.m').read_text()
+        drain=controller.split('- (void)drainDecorationIO {',1)[1].split('\n- (id)readPreferenceValue:',1)[0]
+        io=drain.split('BOOL saved = ICWriteDecorations([candidate copy], &error);',1)
+        self.assertEqual(len(io),2)
+        self.assertNotIn('ICReadDecorations()',io[0])
+        self.assertIn('Best-effort readback only',io[1])
+        self.assertNotIn('showDecorationError:@"保存后无法读取',io[1])
+        self.assertIn('保存仅写本次修改项',(ROOT/'prefs/ICDecorationsListController.m').read_text())
 
     def test_exact_production_copy_helper_O0_O2_and_negative_mutations(self):
         compiler=shutil.which('cc') or shutil.which('clang')

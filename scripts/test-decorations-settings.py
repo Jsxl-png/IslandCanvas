@@ -81,16 +81,18 @@ class DecorationsContracts(unittest.TestCase):
         read = SOURCE.split('NSDictionary<NSString *, id> *ICReadDecorations(void)', 1)[1]
         self.assertLess(read.index('ICDecorationsCanAccessSource()'), read.index('ICReadDecorationsLocked()'))
 
-    def test_partial_writes_do_not_restore_defaults_or_notify_failure(self):
-        write = SOURCE.split('BOOL ICWriteDecorations(', 1)[1]
+    def test_partial_writes_are_key_only_and_never_read_or_remove_existing_domain(self):
+        write = SOURCE.split('BOOL ICWriteDecorations(', 1)[1].split('BOOL ICClearDecorationSelections',1)[0]
         self.assertLess(write.index('ICNormalizeDecorations(patch)'), write.index('pthread_mutex_lock'))
-        self.assertLess(write.index('if (!current)'), write.index('CFPreferencesSetMultiple'))
-        self.assertLess(write.index('ICNormalizeDecorations(merged)'), write.index('CFPreferencesSetMultiple'))
         self.assertIn('changes[key] = validated[key]', write)
-        self.assertIn('changes[key] = normalized[key]', write)
+        self.assertNotIn('ICReadDecorationsLocked', write)
+        self.assertNotIn('CFPreferencesCopyMultiple', write)
+        self.assertNotIn('CFPreferencesSetMultiple((__bridge CFDictionaryRef)normalized', write)
         self.assertIn('CFPreferencesSetMultiple((__bridge CFDictionaryRef)changes, NULL', write)
+        self.assertIn('BOOL saved = ICDecorationSynchronize();', write)
         self.assertLess(write.index('if (!saved)'), write.index('CFNotificationCenterPostNotification'))
         self.assertIn('if (!changes.count) return YES', write)
+        self.assertIn('CFPreferencesSetMultiple((__bridge CFDictionaryRef)changes, NULL,', write)
 
     def test_all_settings_exposed_and_ranges_match(self):
         items = {item['key']: item for page in PAGES.values() for item in page['items'] if 'key' in item}
@@ -123,7 +125,7 @@ class DecorationsContracts(unittest.TestCase):
         getter = PREFS.split('- (id)readPreferenceValue:', 1)[1].split('\n- (', 1)[0]
         self.assertNotIn('ICReadDecorations', getter)
         self.assertIn('dispatch_async(ICDecorationPreferencesQueue()', PREFS)
-        self.assertIn('ICWriteDecorations(patch, &error)', PREFS)
+        self.assertIn('ICWriteDecorations([candidate copy], &error)', PREFS)
         self.assertIn('dispatch_async(dispatch_get_main_queue()', PREFS)
         self.assertIn('notify_cancel', PREFS)
         self.assertIn('generation != strongSelf.refreshGeneration', PREFS)

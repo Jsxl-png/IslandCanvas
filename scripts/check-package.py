@@ -102,7 +102,7 @@ def check(scheme, deb):
         subprocess.run(['dpkg-deb', '-x', str(deb), str(root)], check=True)
         arch = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Architecture'], text=True).strip()
         version = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip()
-        require(version == '0.1.0~beta16+fix1', ('Wrong Debian version', version))
+        require(version == '0.1.0~beta16+fix2', ('Wrong Debian version', version))
         require(arch == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), arch)
         source_root = pathlib.Path(__file__).resolve().parents[1]
         control_root = root / '_control'
@@ -122,8 +122,7 @@ def check(scheme, deb):
                      library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist',
                      library / 'PreferenceLoader/Preferences/IslandCanvas.plist'):
             require(file.is_file() and file.stat().st_size > 0, str(file))
-        # beta16 fix1 fully retires the expanded-right-waveform settings module.
-        # Historical source/configuration is retained; the active package ships neither.
+        # beta16 retires the expanded-right-waveform settings module.
         require(not (bundle / 'Expanded.plist').exists(), 'Retired expanded settings resource is packaged')
         info = plistlib.loads((bundle / 'Info.plist').read_bytes())
         require(info['NSPrincipalClass'] == 'ICRootListController', 'Package contract failed')

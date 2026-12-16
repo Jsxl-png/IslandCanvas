@@ -105,7 +105,7 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
 }
 - (void)updateDecorationPrompt {
     self.navigationItem.prompt = self.pendingDecorationError ?: (self.sourceReadFailed ?
-        @"独立源配置暂不可读；保存时会重新验证" : nil);
+        @"独立源配置暂不可读；保存仅写本次修改项" : nil);
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -219,41 +219,42 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
             [self.pendingDecorationPatch removeObjectForKey:key];
         }
         self.decorationWriteInFlight = YES;
-        self.decorationRefreshRequested = NO; // The write validates/readbacks source.
+        self.decorationRefreshRequested = NO; // Writes no longer gate on a source read.
         NSUInteger generation = self.refreshGeneration;
         dispatch_async(ICDecorationPreferencesQueue(), ^{
-            NSDictionary *current = ICReadDecorations();
-            NSMutableDictionary *changes = [candidate mutableCopy];
-            NSMutableDictionary *failedStops = [NSMutableDictionary dictionary];
-            for (NSString *key in candidate) {
-                if ([current[key] isEqual:candidate[key]]) [changes removeObjectForKey:key];
-                if (ICDecorationIsStopCommand(key, candidate[key])) failedStops[key] = candidate[key];
-            }
-            NSDictionary *patch = [changes copy];
             NSError *error = nil;
-            // Skip equal source values, including duplicate touch-up/accessibility
-            // commits and changes another pane has already persisted. No notify.
-            BOOL saved = !patch.count || ICWriteDecorations(patch, &error);
-            NSDictionary *snapshot = patch.count ? ICReadDecorations() : current;
+            BOOL saved = ICWriteDecorations([candidate copy], &error);
+            // Best-effort readback only. A successful key-only CFPreferences
+            // write is not rejected because the full source remains unreadable.
+            NSDictionary *snapshot = saved ? ICReadDecorations() : nil;
+            NSMutableDictionary *failedStops = [NSMutableDictionary dictionary];
+            for (NSString *key in candidate)
+                if (ICDecorationIsStopCommand(key, candidate[key])) failedStops[key] = candidate[key];
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.decorationWriteInFlight = NO;
-                // If a stop was not saved/confirmed, do not replay an already
-                // queued enable after it. No retry loop; require explicit retry.
-                if (!saved || !snapshot) {
+                // If a stop was not saved, do not replay an already queued enable.
+                if (!saved) {
                     for (NSString *key in failedStops) {
                         id pendingValue = self.pendingDecorationPatch[key];
                         if (pendingValue && !ICDecorationIsStopCommand(key, pendingValue))
                             [self.pendingDecorationPatch removeObjectForKey:key];
-                        // A newer explicit stop remains eligible for one save;
-                        // never discard it or automatically retry the failed batch.
                     }
-                }
-                // A source notification may have arrived after this readback.
-                // Let its coalesced fresh read win, without a stale-cell flash.
-                if (!saved || !snapshot || !self.decorationRefreshRequested || generation == self.refreshGeneration)
                     [self acceptDecorationSnapshot:snapshot];
-                if (!saved) [self showDecorationError:error.localizedDescription ?: @"配置同步失败，请重新读取后重试。"];
-                else if (!snapshot) [self showDecorationError:@"保存后无法读取独立配置，不能确认最终值；请重新进入本页核对。"];
+                    [self showDecorationError:error.localizedDescription ?: @"配置同步失败，请稍后重试。"];
+                } else if (snapshot) {
+                    // A source notification may have arrived after this readback.
+                    if (!self.decorationRefreshRequested || generation == self.refreshGeneration)
+                        [self acceptDecorationSnapshot:snapshot];
+                } else {
+                    // Sync succeeded; keep this page's successfully written
+                    // values visible without inventing a complete source snapshot.
+                    NSMutableDictionary *display = [(self.decorationSnapshot ?: ICDecorationDefaults()) mutableCopy];
+                    [display addEntriesFromDictionary:candidate];
+                    self.decorationSnapshot = [display copy];
+                    self.confirmedDecorationSnapshot = nil;
+                    self.sourceReadFailed = YES;
+                    [self updateDecorationPrompt];
+                }
                 [self drainDecorationIO];
             });
         });

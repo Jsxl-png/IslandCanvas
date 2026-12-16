@@ -182,24 +182,15 @@ BOOL ICWriteDecorations(NSDictionary<NSString *, id> *patch, NSError **error) {
     for (NSString *key in patch) changes[key] = validated[key];
     if (!changes.count) return YES; // No mutation, no notification.
     pthread_mutex_lock(&ICDecorationsMutex);
-    NSDictionary *current = ICReadDecorationsLocked();
-    if (!current) {
-        pthread_mutex_unlock(&ICDecorationsMutex);
-        return ICDecorationFailure(error, 3, @"无法读取现有独立配置；为保留原数据已取消保存。");
-    }
-    NSMutableDictionary *merged = [current mutableCopy];
-    [merged addEntriesFromDictionary:changes];
-    NSDictionary *normalized = ICNormalizeDecorations(merged);
-    if (!normalized) {
-        pthread_mutex_unlock(&ICDecorationsMutex);
-        return ICDecorationFailure(error, 2, @"合并配置无效；未覆盖原配置。");
-    }
-    for (NSString *key in changes.allKeys) changes[key] = normalized[key];
+    // Do not read/validate the existing domain before saving. CFPreferences
+    // SetMultiple with keysToRemove=NULL merges only these explicit, normalized
+    // keys and preserves every unrelated/unknown stored key. This supports a
+    // missing or unreadable full snapshot without clearing user data.
     CFPreferencesSetMultiple((__bridge CFDictionaryRef)changes, NULL, ICDecorationApplicationID(),
         kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     BOOL saved = ICDecorationSynchronize();
     pthread_mutex_unlock(&ICDecorationsMutex);
-    if (!saved) return ICDecorationFailure(error, 4, @"独立配置同步失败；未发出变更通知，请重新读取后重试。");
+    if (!saved) return ICDecorationFailure(error, 4, @"独立配置写入同步失败；本次修改未确认成功，请稍后重试。");
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         (__bridge CFStringRef)ICDecorationsChangedNotification, NULL, NULL, true);
     return YES;

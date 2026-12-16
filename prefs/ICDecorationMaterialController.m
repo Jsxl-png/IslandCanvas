@@ -409,9 +409,9 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
             typeof(self) owner = weakSelf;
             if (!owner || ticket.cancelled || generation != owner.settingsGeneration || !owner.visible) return;
             if (!snapshot) {
-                owner.previewTicket.cancelled = YES; ++owner.previewGeneration;
-                owner.preview.frames = nil; owner.previewID = nil;
-                owner.previewLabel.text = @"独立配置不可读；未更改原选择";
+                // A failed full read must not erase a choice just written by this
+                // controller. Saving now patches only the selected key.
+                owner.navigationItem.prompt = @"独立源配置暂不可读；不阻止本页修改项写入";
                 return;
             }
             NSString *uuid = snapshot[key] ?: @"";
@@ -546,6 +546,13 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
             if (!owner) return;
             [owner setWorking:NO];
             if (!saved) owner.pendingError = error.localizedDescription ?: @"素材已失效或超出限制；独立选择没有保存。";
+            else {
+                owner.selectedID = uuid ?: @"";
+                NSMutableDictionary *local = [(owner.snapshot ?: ICDecorationDefaults()) mutableCopy];
+                local[key] = owner.selectedID;
+                owner.snapshot = [local copy];
+                [owner.tableView reloadData];
+            }
             [owner refreshMaterials]; [owner showPendingError];
         });
     });

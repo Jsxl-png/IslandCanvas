@@ -607,23 +607,30 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         unlock = 'pthread_mutex_unlock(&ICDecorationsMutex);'
         self.assertEqual(DECORATIONS_SOURCE.count(
             'static pthread_mutex_t ICDecorationsMutex = PTHREAD_MUTEX_INITIALIZER;'), 1)
-        for operation, exits in ((body, ('if (!current)', 'if (!changes.count)')),
-                                 (writer, ('if (!current)', 'if (!normalized)'))):
-            self.assertEqual(operation.count(lock), 1)
-            self.assertEqual(operation.count(read), 1)
-            # Remove only branches that release AND return. An early unlock on
-            # the success path must not pass merely because a later one exists.
-            success_path = operation
-            for guard in exits:
-                branch = definition(operation, operation.index(guard))
-                self.assertEqual(branch.count(unlock), 1)
-                self.assertRegex(branch, r'return (?:YES|ICDecorationFailure\([^;]+\));\s*}$')
-                success_path = success_path.replace(branch, '')
-            self.assertEqual(success_path.count(unlock), 1)
-            steps = [lock, read, 'CFPreferencesSetMultiple(',
-                     'BOOL saved = ICDecorationSynchronize();', unlock]
-            positions = [success_path.index(step) for step in steps]
-            self.assertEqual(positions, sorted(positions))
+        self.assertEqual(body.count(lock), 1)
+        self.assertEqual(body.count(read), 1)
+        # Compare-and-clear must read and mutate under the same lock.
+        success_path = body
+        for guard in ('if (!current)', 'if (!changes.count)'):
+            branch = definition(body, body.index(guard))
+            self.assertEqual(branch.count(unlock), 1)
+            self.assertRegex(branch, r'return (?:YES|ICDecorationFailure\([^;]+\));\s*}$')
+            success_path = success_path.replace(branch, '')
+        self.assertEqual(success_path.count(unlock), 1)
+        steps = [lock, read, 'CFPreferencesSetMultiple(',
+                 'BOOL saved = ICDecorationSynchronize();', unlock]
+        positions = [success_path.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+
+        # Ordinary writes are key-only patches: no whole-domain read gate.
+        self.assertEqual(writer.count(lock), 1)
+        self.assertNotIn(read, writer)
+        self.assertNotIn('ICReadDecorationsLocked', writer)
+        self.assertEqual(writer.count(unlock), 1)
+        write_steps = [lock, 'CFPreferencesSetMultiple((__bridge CFDictionaryRef)changes, NULL,',
+                       'BOOL saved = ICDecorationSynchronize();', unlock]
+        positions = [writer.index(step) for step in write_steps]
+        self.assertEqual(positions, sorted(positions))
         steps = ['if (error) *error = nil;', 'if (!ICDecorationsCanAccessSource())',
                  '[assetID isKindOfClass:NSString.class]', 'initWithUUIDString:assetID',
                  'NSString *canonical = parsed.UUIDString;', 'if (!canonical)', lock, read,

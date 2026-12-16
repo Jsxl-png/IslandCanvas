@@ -1,6 +1,6 @@
 Package: com.jsxl.islandcanvas
 Name: 鹏的灵动岛跳舞
-Version: 0.1.0~beta16+fix1
+Version: 0.1.0~beta16+fix2
 Architecture: iphoneos-arm64
 Description: Custom Dynamic Island music visualizer with a GIF/image media library and Preferences pane.
 Maintainer: Pgg
