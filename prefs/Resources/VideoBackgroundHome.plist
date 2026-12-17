@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>title</key><string>视频背景</string>
+<key>items</key><array>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>视频背景</string><key>footerText</key><string>按参考源码的独立视频模块：顶部预览区管理共用背景、展开时的背景和小型灵动岛三个槽位。导入、选择或删除素材不会自动开启视频。</string></dict>
+<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>打开视频素材库</string><key>action</key><string>openLibrary</string></dict>
+<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>打开主素材文件夹</string><key>action</key><string>openMainMaterialDirectory</string></dict>
+<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>重新载入设置</string><key>action</key><string>reloadConfiguration</string></dict>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>说明</string><key>footerText</key><string>视频主岛的共用背景、展开态和小型灵动岛通过模块顶部的三段选择器进入各自素材槽；当前选择会在素材库中静音预览。系统轮廓在素材准备完成前保持可见。</string></dict>
+</array></dict></plist>

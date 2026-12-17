@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline beta22 version consistency: source contracts + executed pure C only.
+"""Offline beta23 version consistency: source contracts + executed pure C only.
 
 No Objective-C execution, package build/install, git, network, device, or CI.
 The checker is parsed as AST, never imported or run against an actual package.
@@ -15,7 +15,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED = ('0.1.0-beta.22', 22, '0.1.0~beta22')
+EXPECTED = ('0.1.0-beta.23', 23, '0.1.0~beta23')
 
 
 def read(path):
@@ -53,9 +53,9 @@ class BuildVersionContracts(unittest.TestCase):
         # Freeze all executable header content, not just three searchable tokens.
         self.assertEqual(header.split(), (
             '#ifndef IC_BUILD_VERSION_H #define IC_BUILD_VERSION_H '
-            '#define IC_BUILD_VERSION "0.1.0-beta.22" '
-            '#define IC_BUILD_NUMBER 22u '
-            '#define IC_DEBIAN_VERSION "0.1.0~beta22" #endif').split())
+            '#define IC_BUILD_VERSION "0.1.0-beta.23" '
+            '#define IC_BUILD_NUMBER 23u '
+            '#define IC_DEBIAN_VERSION "0.1.0~beta23" #endif').split())
         self.assertGreater(EXPECTED[1], 0)
         self.assertLessEqual(EXPECTED[1], 255)
 
@@ -142,8 +142,8 @@ class BuildVersionContracts(unittest.TestCase):
 #include "Shared/ICBuildVersion.h"
 #include "Shared/ICExpandedDiagnostics.h"
 int main(void) {
-    if (strcmp(IC_BUILD_VERSION, "0.1.0-beta.22") || IC_BUILD_NUMBER != 22u ||
-        strcmp(IC_DEBIAN_VERSION, "0.1.0~beta22") || ICD_BUILD != IC_BUILD_NUMBER ||
+    if (strcmp(IC_BUILD_VERSION, "0.1.0-beta.23") || IC_BUILD_NUMBER != 23u ||
+        strcmp(IC_DEBIAN_VERSION, "0.1.0~beta23") || ICD_BUILD != IC_BUILD_NUMBER ||
         ICD_BUILD == 0 || ICD_BUILD > 255) return 1;
     uint64_t p = ICDStagePacket(1000, ICD_BUILD, 0, 0, 0, 0, 0);
     if (!ICDValid(p, 0) || ((p >> 24) & 255u) != IC_BUILD_NUMBER) return 2;
@@ -165,7 +165,7 @@ int main(void) {
                     result = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual(result.stdout.strip(),
-                                     'compiled=0.1.0-beta.22 build=22 debian=0.1.0~beta22 wire-build=22')
+                                     'compiled=0.1.0-beta.23 build=23 debian=0.1.0~beta23 wire-build=23')
                     print('[' + optimization + '] ' + result.stdout.strip(), flush=True)
 
 

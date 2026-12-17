@@ -4,7 +4,7 @@
 
 使用独立编写的 Objective-C 运行时和设置面板，在带原生灵动岛的设备上对右侧小型媒体附件进行保守适配；素材大小上限 30 MiB（31,457,280 字节），可导入格式见下文的系统解码及转码边界。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
 
-**本地 Beta 22 双包候选（`fix/beta22-island-material-hosts`）：`0.1.0-beta.22` / Debian `0.1.0~beta22` / build `22`。** 本轮针对副岛专辑素材未接管、展开封面残留、左侧录屏点素材未接管和展开右侧波形未替换排查并修补，范围与当前证据见 [Beta 22 变更说明](docs/BETA22-CHANGES.md)。基线为已交付 Beta21 配置修补提交 `3a7ca4c`；[Beta 21 视频背景说明](docs/BETA21-CHANGES.md) 和 [Beta 20 变更](docs/BETA20-CHANGES.md) 原样保留为历史。候选未在设备验收，静态测试不证明私有宿主兼容、真实显示、性能或温控效果。下面继承的诊断和素材边界不代表这四项已有真机修复结论。
+**本地 Beta 23 双包候选（`fix/video-background-source-port`）：`0.1.0-beta.23` / Debian `0.1.0~beta23` / build `23`。** 本轮按用户提供的 SpringBoard-Plus 视频配置代码重做首页“视频背景独立设置”模块：删除旧控制中心子页和旧视频页面资源，新增源码风格首页控制器、预览区与共用／展开／小型三段素材槽。候选未在设备验收，静态测试不证明私有宿主兼容、真实显示、性能或温控效果。
 
 用户新 JSON 将此前的 `expanded-waveform-subtree-unverified` 定位为 `layer-nonpositive`，记录 `flags=29`、`depth=1`；own-cache `ready / pin=1`、桥 `acknowledged`、enabled／asset／playback 和几何／能力提示通过，不等于显示成功。新截图确已展开，仍是原生波形；诊断弹窗可能来自旧采样，不能归因为用户未展开或未安装。此样本无法证明当前设备上的失败图层满足空容器条件。经确认允许开发保守修复：仅对可证无自身绘制、无变换/动画/副作用的 plain 空 CALayer 中间容器，继续完整遍历子层；不是将整个容器子树 skip。精确 predicate 由冻结生产源码及对应回归约束，本文不猜测新的 mask 位数或 schema 常量。
 
@@ -40,9 +40,9 @@
 
 构建成功不等于全机型兼容，仍需按设备测试清单验收。
 
-## Beta 22 本地候选
+## Beta 23 本地候选
 
-当前版本统一为 `0.1.0-beta.22` / Debian `0.1.0~beta22` / Build 22，使包管理器可区分旧 Beta21。四项宿主修补及实际验证状态见 [docs/BETA22-CHANGES.md](docs/BETA22-CHANGES.md)；不修改既有素材、配置域、默认开关、首页七个入口和「通知弹幕」标签。
+当前版本统一为 `0.1.0-beta.23` / Debian `0.1.0~beta23` / Build 23，使包管理器可区分旧 Beta22。本轮视频背景首页模块改为源码风格独立控制器，首页入口、三段素材槽、严格存储和旧页面删除状态见当前源码与验证报告；不修改既有素材、配置域、默认开关和首页七个入口的顺序。
 
 ## Beta 21 历史范围
 
@@ -110,13 +110,13 @@ GitHub Actions 为两种环境独立安装工具链、编译链接并打包，�
 python3 scripts/source-archive.py ../IslandCanvas-source.zip
 ```
 
-## Beta 22 发布门槛（仅供将来手动操作，不表示发布）
+## Beta 23 发布门槛（仅供将来手动操作，不表示发布）
 
-`.github/workflows/build.yml` 在 push、pull_request 和 workflow_dispatch 时执行 source-contracts，随后仅构建 Rootless 与 RootHide 双包、运行静态验包并上传 artifacts；无 tag trigger、Release 权限或自动发布步骤。`.github/workflows/publish.yml` 仅 workflow_dispatch，要求手动传入同仓库的成功 Build run，检查 workflow、事件类型及 SHA 完全匹配，并对 dispatch ref 与 build branch 均精确限制为 `fix/beta22-island-material-hosts`。它拒绝 PR/其他分支；发布流程只有用户将来显式手动触发才会运行。
+`.github/workflows/build.yml` 在 push、pull_request 和 workflow_dispatch 时执行 source-contracts，随后仅构建 Rootless 与 RootHide 双包、运行静态验包并上传 artifacts；无 tag trigger、Release 权限或自动发布步骤。`.github/workflows/publish.yml` 仅 workflow_dispatch，要求手动传入同仓库的成功 Build run，检查 workflow、事件类型及 SHA 完全匹配，并对 dispatch ref 与 build branch 均精确限制为 `fix/video-background-source-port`。它拒绝 PR/其他分支；发布流程只有用户将来显式手动触发才会运行。
 
-预期五个发布资产是 `IslandCanvas-0.1.0-beta.22-rootless.deb`、`IslandCanvas-0.1.0-beta.22-roothide.deb`、`IslandCanvas-0.1.0-beta.22-source.zip`、`BUILD-SOURCE.txt`、`SHA256SUMS.txt`。工作流要求干净 checkout、同 SHA provenance、两包验包、拒绝已有同名 tag。此前本地预构建阶段未触发 CI/发布；本段不代表提交后的 Actions 状态。远端 tag 未改、main 未触碰，也未创建 Release；以上只是未来门槛，不是运行结果。
+预期五个发布资产是 `IslandCanvas-0.1.0-beta.23-rootless.deb`、`IslandCanvas-0.1.0-beta.23-roothide.deb`、`IslandCanvas-0.1.0-beta.23-source.zip`、`BUILD-SOURCE.txt`、`SHA256SUMS.txt`。工作流要求干净 checkout、同 SHA provenance、两包验包、拒绝已有同名 tag。当前本地候选尚未触发本轮新 CI／发布；本段不代表提交后的 Actions 状态。远端 tag 未改、main 未触碰，也未创建 Release。
 
-源码归档脚本要求 clean/tracked tree，本次不改该脚本。父侧最终 freeze 必须显式包含当前未跟踪文件 `Shared/ICVideoBackgroundPolicy.h`、`scripts/test-video-rebuild-storage.py`、`tests/test-video-background-independent-ui.py`（以及 freeze 时新出现的任何未跟踪文件），然后在自包含快照上执行归档/构建。
+源码归档脚本要求 clean/tracked tree，本次不改该脚本。本地冻结需明确包含当前新增控制器、资源、Beta23 文档与专项测试；将来正式源码归档必须绑定经授权提交且干净的完整源码树，不能把本地未提交快照标为正式提交归档。
 
 ## 安装与验证
 

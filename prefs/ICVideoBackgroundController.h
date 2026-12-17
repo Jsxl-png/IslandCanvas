@@ -26,12 +26,7 @@
 - (void)openSideMaterialDirectory;
 @end
 
-@interface ICVideoBackgroundListController : ICVideoBackgroundController
-@end
-
-@interface ICControlCenterVideoController : ICVideoBackgroundController
-- (void)openControlCenterLibrary;
-- (void)openControlCenterMaterialDirectory;
+@interface ICVideoBackgroundHomeController : ICVideoBackgroundController
 @end
 
 @interface ICVideoBackgroundLibraryController : UIViewController

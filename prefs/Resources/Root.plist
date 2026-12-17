@@ -84,9 +84,9 @@
 			<key>label</key>
 			<string>视频背景独立设置</string>
 			<key>detail</key>
-			<string>ICVideoBackgroundListController</string>
+			<string>ICVideoBackgroundHomeController</string>
 			<key>ICHomeIcon</key>
-			<string>VideoBackground</string>
+			<string>VideoBackgroundHome</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -102,7 +102,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>0.1.0-beta.22  ·  Pgg  ·  MIT</string>
+			<string>0.1.0-beta.23  ·  Pgg  ·  MIT</string>
 		</dict>
 	</array>
 </dict>

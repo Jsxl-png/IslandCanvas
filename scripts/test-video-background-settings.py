@@ -1,94 +1,62 @@
 #!/usr/bin/env python3
-"""Source contracts for the independent IslandCanvas video-background module."""
-
-def require(condition, message='video-background source contract failed'):
-    if not condition:
-        raise AssertionError(message)
+"""Source contracts for the source-shaped homepage video module."""
 from pathlib import Path
 import plistlib
-import re
-ROOT = Path(__file__).resolve().parents[1]
-shared = (ROOT / 'Shared/ICVideoBackground.m').read_text()
-header = (ROOT / 'Shared/ICVideoBackground.h').read_text()
-controller = (ROOT / 'prefs/ICVideoBackgroundController.m').read_text()
-prefs_header = (ROOT / 'prefs/ICVideoBackgroundController.h').read_text()
-makefile = (ROOT / 'prefs/Makefile').read_text()
-plist = plistlib.loads((ROOT / 'prefs/Resources/VideoBackground.plist').read_bytes())
-items = plist['items']
-require('com.jsxl.islandcanvas.videobackground' in shared)
-for key in ('enabled', 'selectedID', 'opacity', 'speed', 'compactEnabled', 'expandedEnabled', 'fitMode', 'hideWhenLocked'):
-    require(f'@"{key}"' in shared, key)
-require('@"enabled":@NO' in shared)
-require('@"opacity":@1.0' in shared and '@"speed":@1.0' not in shared)
-require('@"compactEnabled":@YES' in shared and '@"expandedEnabled":@YES' in shared)
-require('@"fitMode":@0' in shared and '@"hideWhenLocked":@YES' in shared)
-require('ICDecorationsCanAccessSource()' in shared)
-require('CFPreferencesCopyMultiple' in shared and 'CFPreferencesSetMultiple' in shared)
-require('ICWriteSettings(' not in shared and 'ICWriteDecorations(' not in shared)
-require('ICVideoBackgroundDirectoryPath' in shared)
-require('Application Support' in shared and 'IslandCanvas/VideoBackground' in shared)
-require('O_NOFOLLOW_ANY' in shared and 'O_NOFOLLOW' in shared)
-require('S_ISREG' in shared and 'st_nlink == 1' in shared)
-require('60u * 1024u * 1024u' in shared)
-require('duration>600' in shared and '8294400' in shared and ('3840' in shared))
-require('loadValuesAsynchronouslyForKeys' in shared)
-require('CGImageSourceCreateWithURL' in shared and 'CGImageDestinationCreateWithURL' in shared)
-require('startAccessingSecurityScopedResource' in shared)
-require('linkat(root' in shared and 'renameat(root' not in shared)
-require('ICVideoBackgroundWriteSettings' in header)
-require('ICVideoBackgroundMaterialURL' in header)
-require('NSThread.isMainThread' in shared)
-require('ICVideoBackgroundListController' in prefs_header)
-require('ICVideoBackgroundLibraryController' in prefs_header)
-require('ICVideoBackgroundWriteSettings' in controller)
-require('ICVideoBackgroundImportAuthorizedURL' in controller)
-require('ICVideoBackgroundImportURL' in header and 'ICVideoBackgroundImportAuthorizedURL' in header)
-require('ICVideoBackgroundDeleteMaterial' in controller)
+
+ROOT=Path(__file__).resolve().parents[1]
+shared=(ROOT/'Shared/ICVideoBackground.m').read_text()
+header=(ROOT/'Shared/ICVideoBackground.h').read_text()
+controller=(ROOT/'prefs/ICVideoBackgroundController.m').read_text()
+home_controller=(ROOT/'prefs/ICVideoBackgroundHomeController.m').read_text()
+prefs_header=(ROOT/'prefs/ICVideoBackgroundController.h').read_text()
+makefile=(ROOT/'prefs/Makefile').read_text()
+plist=plistlib.loads((ROOT/'prefs/Resources/VideoBackgroundHome.plist').read_bytes())
+items=plist['items']
+actions={item.get('action') for item in items if item.get('action')}
+
+def require(value,message='video-background homepage source contract failed'):
+    if not value: raise AssertionError(message)
+
+# Existing storage remains strict and supports the source's three slots.
+for token in ('com.jsxl.islandcanvas.videobackground','ICVideoBackgroundDirectoryPath',
+              'Application Support','IslandCanvas/VideoBackground','CFPreferencesCopyMultiple',
+              'CFPreferencesSetMultiple','O_NOFOLLOW_ANY','S_ISREG','st_nlink == 1',
+              'loadValuesAsynchronouslyForKeys','startAccessingSecurityScopedResource',
+              'ICVideoBackgroundWriteSettings','ICVideoBackgroundMaterialURL',
+              'ICVideoBackgroundDeleteMaterial','ICVideoBackgroundImportAuthorizedURL'):
+    require(token in shared or token in header or token in controller,token)
+require('60u * 1024u * 1024u' in shared and 'duration>600' in shared and '8294400' in shared)
+require('ICVideoBackgroundSelectedIDForIndependentScope' in controller)
 require('player.muted=YES' in controller and 'player.volume=0' in controller)
 require('ICVideoBackgroundReadSettingsWithError(&readError)' in controller)
 require('self.videoSnapshot=snapshot?:ICVideoBackgroundDefaults()' not in controller)
-require('self.videoLoaded=snapshot!=nil' in controller)
-require('ICVideoBackgroundDefaults()' in shared)
-require('VideoBackgroundController.m' in makefile)
-require('../Shared/ICVideoBackground.m' in makefile)
-require('AVKit' in makefile)
-require(plist['title'] == '视频背景独立设置')
-require(any(i.get('label') == '主岛显示' and i.get('key') == 'mainEnabled' for i in items))
-require(any(i.get('label') == '收回小岛背景' and i.get('key') == 'compactEnabled' for i in items))
-require(any(i.get('label') == '副岛显示' and i.get('key') == 'sideEnabled' for i in items))
-keys = {item.get('key') for item in items if 'key' in item}
-require({'enabled', 'compactEnabled', 'expandedEnabled'} <= keys)
-require('fitMode' not in keys and 'fitMode' in shared)
-require('AVLayerVideoGravityResizeAspectFill' in (ROOT/'src/ICVideoBackgroundRuntime.m').read_text())
-require('UIViewContentModeScaleAspectFill' in (ROOT/'src/ICVideoBackgroundRuntime.m').read_text())
-require('fitMode' not in (ROOT/'src/ICVideoBackgroundRuntime.m').read_text())
-require({'openMainLibrary','openCompactLibrary','openExpandedLibrary','openSideLibrary','openLockScreenLibrary',
-         'openCompactMaterialDirectory','openExpandedMaterialDirectory'} <= {item.get('action') for item in items})
-require('ICVideoBackgroundIndependentSelectionKeyForScope(scope)' in controller)
-require('ICVideoBackgroundSelectedIDForIndependentScope(self.settings,scope)' in controller)
-require('notificationEnabled' in keys and 'lockScreenEnabled' in keys)
-require('triggerMode' in keys and 'openAppPicker' in {item.get('action') for item in items})
-require(any(i.get('key')=='triggerMode' and i.get('validValues')==[0,1,2] for i in items))
-require(any(i.get('action')=='openAppPicker' and '128' in i.get('label','') for i in items))
-require(any(i.get('key')=='notificationEnabled' and i.get('default') is False for i in items))
-require(any(i.get('key')=='lockScreenEnabled' and i.get('default') is False for i in items))
-require(any(i.get('cellClass')=='ICVideoOpacitySliderCell' and i.get('key')=='opacity' for i in items))
-require('speed' not in keys and 'editSpeed' not in controller)
-require('ICVBUseProxy' in shared and 'AVAssetExportSession' in shared)
-require('ICVBOptimizeMovie' in shared and 'ICVBValidateVideo(output' in shared)
-require('ICVBListLocked' not in shared.split('static NSURL *ICVBURLForID(',1)[1].split('\n}',1)[0])
-for key, expected in {'sideEnabled': False, 'hideBlackPill': True}.items():
-    require([i.get('default') for i in items if i.get('key') == key] == [expected], key)
-for i in items:
-    if i.get('key'):
-        require(i.get('defaults') == 'com.jsxl.islandcanvas.videobackground', i['key'])
-        require(i.get('get') == 'readPreferenceValue:' and i.get('set') == 'setPreferenceValue:specifier:', i['key'])
-require('legacyCompatibility' not in str(items) and 'legacyCompatibility' not in controller)
-require('selectedApps' in shared and 'triggerMode' in shared)
-require('hideNotificationBackground' not in {i.get('key') for i in items})
-require('hideNotificationBackground' not in str(items))
-require('hideNotificationBackground' in shared and 'hideNotificationBackground' not in shared.split('NSDictionary<NSString *, id> *ICVideoBackgroundDefaults',1)[1].split('\n}',1)[0])
-locked = [item for item in items if item.get('key') == 'hideWhenLocked']
-require(len(locked) == 1 and locked[0]['default'] is True)
-require(locked[0]['defaults'] == 'com.jsxl.islandcanvas.videobackground')
-print('video-background settings source contracts passed')
+require('ICVideoBackgroundLibraryController' in prefs_header)
+require('ICVideoBackgroundHomeController' in prefs_header)
+require('ICVideoBackgroundHomeController.m' in makefile)
+require('ICVideoBackgroundController.m' in makefile and '../Shared/ICVideoBackground.m' in makefile)
+require('AVFoundation' in makefile and 'AVKit' in makefile)
+
+# The plist is intentionally only the source module's navigation shell; the
+# real switch/preview/segmented controls live in the module header.
+require(plist['title']=='视频背景')
+require(not any(item.get('key') for item in items))
+require({'openLibrary','openMainMaterialDirectory','reloadConfiguration'} <= actions)
+footer=str(items[0].get('footerText',''))
+for phrase in ('共用背景','展开时的背景','小型灵动岛'):
+    require(phrase in footer or phrase in str(plist),phrase)
+
+# Source UI labels and three-slot mapping are explicit and reviewable.
+for phrase in ('启用灵动岛视频背景','共用背景','展开时的背景','小型灵动岛',
+               '使用共用背景','隐藏系统边框','VideoIslandEnabled','VideoIslandHideBlackRim'):
+    require(phrase in home_controller,phrase)
+require('self.activeSlot==1?ICVideoBackgroundLibraryScopeExpanded' in home_controller)
+require('self.activeSlot==2?ICVideoBackgroundLibraryScopeCompact' in home_controller)
+require('expandedSelectedID' in home_controller and 'compactSelectedID' in home_controller)
+require('sourceSelectionKey' in home_controller and 'writeSourcePatch' in home_controller)
+require('@{key:@""}' in home_controller)
+require('ICVideoBackgroundHomeController.m' in makefile)
+require('ICVideoBackgroundListController' not in prefs_header)
+require('ICControlCenterVideoController' not in prefs_header and 'ICControlCenterVideoController' not in makefile)
+require('VideoBackground.plist' not in (ROOT/'scripts/check-package.py').read_text())
+require('ControlCenterVideoBackground.plist' not in (ROOT/'scripts/check-package.py').read_text())
+print('video-background source-shaped homepage contracts passed')

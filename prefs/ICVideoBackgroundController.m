@@ -401,10 +401,6 @@ static NSArray<NSDictionary *> *ICVBInstalledApplications(NSString **failure) {
 }
 @end
 
-// Root.plist resolves this class by name at runtime.
-@implementation ICVideoBackgroundListController
-@end
-
 // Keep the full-screen preview video-only, even if the source includes audio.
 static AVAsset *ICVBVideoOnlyPreviewAsset(NSURL *url) {
     if (!url) return nil;

@@ -28,18 +28,17 @@ def check_home_settings(document):
     require(isinstance(document, dict) and isinstance(document.get('items'), list), 'Invalid homepage')
     require(document.get('title') == '鹏的灵动岛跳舞', 'Homepage branding changed')
     routes = [
-        ('Compact', '右侧波形独立设置'),
-        ('Expanded', '展开波形独立设置'),
-        ('ExpandedAlbumStyle', '展开专辑独立设置'),
-        ('AlbumStyle', '专辑样式独立设置'),
-        ('RecordingStyle', '录屏样式独立设置'),
-        ('VideoBackground', '视频背景独立设置'),
-        ('NotificationFlight', '通知弹幕独立设置'),
+        ('ICCompactListController', '右侧波形独立设置', 'Compact'),
+        ('ICExpandedListController', '展开波形独立设置', 'Expanded'),
+        ('ICExpandedAlbumStyleListController', '展开专辑独立设置', 'ExpandedAlbumStyle'),
+        ('ICAlbumStyleListController', '专辑样式独立设置', 'AlbumStyle'),
+        ('ICRecordingStyleListController', '录屏样式独立设置', 'RecordingStyle'),
+        ('ICVideoBackgroundHomeController', '视频背景独立设置', 'VideoBackgroundHome'),
+        ('ICNotificationFlightListController', '通知弹幕独立设置', 'NotificationFlight'),
     ]
     require(all(isinstance(item, dict) for item in document['items']), 'Invalid homepage item')
     links = [item for item in document['items'] if item.get('cell') == 'PSLinkCell']
-    require([(item.get('detail'), item.get('label'), item.get('ICHomeIcon')) for item in links] ==
-            [('IC' + route + 'ListController', label, route) for route, label in routes],
+    require([(item.get('detail'), item.get('label'), item.get('ICHomeIcon')) for item in links] == routes,
             'Wrong homepage labels/order/routes/icons')
     require(not any('key' in item or 'action' in item for item in document['items']),
             'Homepage must remain navigation-only')
@@ -83,61 +82,19 @@ def check_plist_resource(resource, expected):
 
 
 def check_video_settings(document):
-    """Check static controls; selection IDs/allow-list belong to dynamic routes."""
+    """Check the source-shaped homepage module; dynamic material slots stay in the library controller."""
     require(isinstance(document, dict) and isinstance(document.get('items'), list),
-            'Invalid independent video settings document')
+            'Invalid homepage video settings document')
     items = document['items']
-    require(all(isinstance(item, dict) for item in items), 'Invalid video settings item')
-    expected_defaults = {
-        'enabled': False, 'mainEnabled': True, 'compactEnabled': True,
-        'expandedEnabled': True, 'sideEnabled': False, 'notificationEnabled': False,
-        'lockScreenEnabled': False, 'hideWhenLocked': True, 'hideBlackPill': True,
-        'glassEnabled': False, 'loopEnabled': True, 'opacity': 1.0,
-        'diagnosticLogging': False, 'triggerMode': 0,
-    }
+    require(all(isinstance(item, dict) for item in items), 'Invalid homepage video settings item')
     controls = [item for item in items if 'key' in item]
-    require(len(controls) == len(expected_defaults) and
-            {item['key'] for item in controls} == set(expected_defaults),
-            'Independent video interactive settings keys missing, duplicated or unexpected')
-    for item in controls:
-        key = item['key']
-        expected = expected_defaults[key]
-        value = item.get('default')
-        require(type(value) is type(expected) and value == expected,
-                ('Independent video default mismatch', key))
-        require(item.get('defaults') == 'com.jsxl.islandcanvas.videobackground' and
-                item.get('get') == 'readPreferenceValue:' and
-                item.get('set') == 'setPreferenceValue:specifier:',
-                ('Independent video preference domain/accessors mismatch', key))
+    require(not controls, 'Source homepage module must not expose copied plist switches')
     actions = {item['action'] for item in items if 'action' in item}
-    require({'openAppPicker', 'openMainLibrary', 'openCompactLibrary', 'openExpandedLibrary',
-             'openSideLibrary', 'openLockScreenLibrary',
-             'openMainMaterialDirectory', 'openCompactMaterialDirectory', 'openExpandedMaterialDirectory',
-             'openSideMaterialDirectory', 'openLockScreenMaterialDirectory', 'reloadConfiguration'} <= actions,
-            'Independent video dynamic settings routes missing from packaged plist')
-    # selectedApps and the three selected IDs are intentionally not plist controls.
-    # Their validated writers are reached through the app picker/library routes.
-    return document
-
-
-def check_control_center_video_settings(document):
-    """The CC controls only store intent; runtime attachment is deliberately gated."""
-    require(isinstance(document, dict) and isinstance(document.get('items'), list),
-            'Invalid Control Center video settings document')
-    items = document['items']
-    controls = [item for item in items if 'key' in item]
-    require(len(controls) == 1 and controls[0].get('key') == 'controlCenterEnabled' and
-            controls[0].get('default') is False and
-            controls[0].get('defaults') == 'com.jsxl.islandcanvas.videobackground' and
-            controls[0].get('get') == 'readPreferenceValue:' and
-            controls[0].get('set') == 'setPreferenceValue:specifier:',
-            'Control Center video toggle must be isolated and default-off')
-    actions = {item['action'] for item in items if 'action' in item}
-    require({'openControlCenterLibrary', 'openControlCenterMaterialDirectory',
-             'reloadConfiguration'} <= actions,
-            'Control Center material settings routes missing')
-    require('不会挂载背景' in str(items[0].get('footerText', '')),
-            'Control Center page must disclose runtime host is not verified')
+    require({'openLibrary', 'openMainMaterialDirectory', 'reloadConfiguration'} <= actions,
+            'Source homepage video library routes missing')
+    require(document.get('title') == '视频背景', 'Wrong source homepage module title')
+    require('共用背景' in str(document) and '展开时的背景' in str(document) and '小型灵动岛' in str(document),
+            'Source three-slot wording missing from homepage resource')
     return document
 
 
@@ -234,7 +191,7 @@ def check(scheme, deb):
         subprocess.run(['dpkg-deb', '-x', str(deb), str(root)], check=True)
         arch = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Architecture'], text=True).strip()
         version = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip()
-        require(version == '0.1.0~beta22', ('Wrong Debian version', version))
+        require(version == '0.1.0~beta23', ('Wrong Debian version', version))
         require(arch == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), arch)
         source_root = pathlib.Path(__file__).resolve().parents[1]
         control_root = root / '_control'
@@ -250,7 +207,7 @@ def check(scheme, deb):
         entry_icon = library / 'PreferenceLoader/Preferences/IslandCanvas.png'
         bundle_icon = bundle / 'IslandCanvas.png'
         home_badge = bundle / 'HomeBadge.png'
-        for file in (dylib, prefs, bundle / 'Root.plist', bundle / 'Expanded.plist', bundle / 'VideoBackground.plist', bundle / 'ControlCenterVideoBackground.plist', bundle / 'Info.plist', bundle_icon, home_badge, entry_icon,
+        for file in (dylib, prefs, bundle / 'Root.plist', bundle / 'Expanded.plist', bundle / 'VideoBackgroundHome.plist', bundle / 'Info.plist', bundle_icon, home_badge, entry_icon,
                      library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist',
                      library / 'PreferenceLoader/Preferences/IslandCanvas.plist'):
             require(file.is_file() and file.stat().st_size > 0, str(file))
@@ -263,8 +220,8 @@ def check(scheme, deb):
         require('expandedEnabled' in keys and 'expandedMode' not in keys and all(k.startswith('expanded') for k in keys), 'Expanded keys not isolated')
         entry_filter = plistlib.loads((library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist').read_bytes())
         require(set(entry_filter['Filter']['Bundles']) == {'com.apple.springboard', 'com.apple.MediaRemoteUI'}, 'Incorrect process filter')
-        require(info['CFBundleShortVersionString'] == '0.1.0-beta.22', 'Wrong Preferences display version')
-        require(info['CFBundleVersion'] == '22', 'Wrong Preferences build')
+        require(info['CFBundleShortVersionString'] == '0.1.0-beta.23', 'Wrong Preferences display version')
+        require(info['CFBundleVersion'] == '23', 'Wrong Preferences build')
         for marker in (b'ICExpandedState', b'ICExpandedMediaView', b'MRUActivityNowPlayingView', b'bridge-request.plist'):
             for binary in macho_slices(dylib.read_bytes()):
                 require(marker in binary, ('Expanded integration missing in slice', marker))
@@ -280,11 +237,8 @@ def check(scheme, deb):
         check_home_settings(home)
         require(not (bundle / 'NotificationFlight.plist').exists(),
                 'Notification settings page is a dynamic controller, not a specifier plist')
-        video_settings = plistlib.loads((bundle / 'VideoBackground.plist').read_bytes())
+        video_settings = plistlib.loads((bundle / 'VideoBackgroundHome.plist').read_bytes())
         check_video_settings(video_settings)
-        cc_video_settings = check_plist_resource(bundle / 'ControlCenterVideoBackground.plist',
-            source_root / 'prefs/Resources/ControlCenterVideoBackground.plist')
-        check_control_center_video_settings(cc_video_settings)
         notification_markers = (
             b'ICNotificationFlightListController',
             b'com.jsxl.islandcanvas.notificationflight',
@@ -302,7 +256,7 @@ def check(scheme, deb):
         for item in expanded_album['items']:
             if item.get('key') in ('albumExpandedScale', 'albumExpandedRightScale'):
                 require(item.get('max') == 5, 'Expanded scale cap mismatch')
-        for name in ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist', 'ControlCenterVideoBackground.plist'):
+        for name in ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackgroundHome.plist'):
             check_plist_resource(bundle / name, source_root / 'prefs/Resources' / name)
         for binary in macho_slices(dylib.read_bytes()):
             for marker in (b'ICRState', b'ICADState', b'ICDecorationImageView',
@@ -312,7 +266,8 @@ def check(scheme, deb):
         for binary in macho_slices(prefs.read_bytes()):
             for marker in (b'ICDecorationsListController', b'ICRecordingStyleListController',
                            b'ICAlbumStyleListController', b'ICExpandedAlbumStyleListController', b'ICCompactListController', b'ICDecorationMaterialController',
-                           b'ICVideoBackgroundController', b'ICControlCenterVideoController',
+                           b'ICVideoBackgroundController', b'ICVideoBackgroundHomeController',
+                           b'ICVideoBackgroundLibraryController',
                            b'ICDecorationImageView'):
                 require(marker in binary, ('Decoration integration missing in Preferences slice', marker))
         loader = plistlib.loads((library / 'PreferenceLoader/Preferences/IslandCanvas.plist').read_bytes())
