@@ -159,7 +159,7 @@ checks = {
         'self.role == ICRLeft ? @"ccLeftScale" : @"ccRightScale"' in reconcile_now,
     'unknown host and ambiguous portal fail closed and restore':
         'ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView")' in reconcile_now and
-        'if (found) return nil;' in block(text, 'ICRUniquePortal') and
+        bool(re.search(r'if \(found\) \{[^{}]*ICRTracePortalAmbiguous[^{}]*return nil;', block(text, 'ICRUniquePortal'))) and
         'if (scene && (!portal' in reconcile_now and
         '[self restore]; return;' in reconcile_now,
     'scene layout hook reconciles delayed portal attachment':
@@ -176,7 +176,7 @@ checks = {
     'busy revoke is retained': 'if (self.busy) { self.pendingRestore = YES; return; }' in text,
     'final setter is followed by revocation check': bool(re.search(
         r'if \(!overlay\.active\) overlay\.active = YES;[\s\S]*?self\.mutating = NO; self\.busy = NO;[\s\S]*?'
-        r'if \(ICRNeedsRestore\(self\.pendingRestore,[\s\S]*?\[self restore\];\s*\}', text)),
+        r'if \(ICRNeedsRestore\(self\.pendingRestore,[\s\S]*?\[self restore\];\s*else ICRTrace\(ICRTraceAttached', text)),
     'bounded unchanged material validation checks current settings off decode lanes': all(s in text for s in (
         'ICRValidationQueue = dispatch_queue_create', 'ICReadDecorations()',
         '[current isEqualToData:snapshot.material]',

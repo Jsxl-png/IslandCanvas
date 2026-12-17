@@ -1,6 +1,7 @@
 /* Independent expanded-only store transport. No UIKit/layout hooks, remote
  * service, recursive container discovery, or compact selection fallback. */
 #import "ICExpandedBridge.h"
+#import "ICExpandedSlotDiagnostics.h"
 #import "../Shared/ICShared.h"
 #import "../Shared/ICDeviceSupport.h"
 #import "../Shared/ICWaveformDiagnostics.h"
@@ -566,6 +567,14 @@ static void ICBRelayStatus(int mirror, int original) {
         ICWContainerMasksValid([checked doubleValue],[passed doubleValue])) {
         safe[@"subtreeContainerChecked"] = checked; safe[@"subtreeContainerPassed"] = passed;
     }
+    /* Optional, atomic four-scalar observation. Never relay object identities,
+     * asset IDs, paths, metadata, getter descriptions or arbitrary class text. */
+    NSArray *slotKeys = @[@"slotProbeBits",@"slotProbeTimestamp",@"slotProbeSelection",@"slotProbeRoots"];
+    BOOL slotNumbers = YES;
+    for (NSString *key in slotKeys) if (![raw[key] isKindOfClass:NSNumber.class]) slotNumbers = NO;
+    if (slotNumbers && ICSlotProbeValid([raw[slotKeys[0]] doubleValue],[raw[slotKeys[1]] doubleValue],
+        [raw[slotKeys[2]] doubleValue],[raw[slotKeys[3]] doubleValue]))
+        for (NSString *key in slotKeys) safe[key] = raw[key];
     /* Schema 3 is a closed vocabulary, not arbitrary caller error text. */
     NSDictionary *categories = @{
         @"requestRootStage":@[@"not-attempted", @"path", @"container-shape", @"container-open", @"container-identity", @"library-open", @"caches-open", @"mirror-open", @"mirror-create", @"mirror-stat", @"mirror-mode", @"mirror-owner", @"ready"],

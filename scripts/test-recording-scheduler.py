@@ -50,7 +50,7 @@ for old, new in (
         raise SystemExit('Recording test shim needs review: ' + old)
     logic = logic.replace(old, new)
 
-host = r'''
+host = '#include "' + str(Path(__file__).resolve().parents[1] / 'Shared/ICRecordingDiagnostics.h') + '"\n' + r'''
 #include <cassert>
 #include <cstdio>
 #include <deque>
@@ -59,6 +59,11 @@ using BOOL = bool;
 using NSUInteger = unsigned long;
 constexpr bool NO = false, YES = true;
 constexpr auto nil = nullptr;
+// Logging transport only is stubbed; scheduler control flow remains verbatim.
+std::deque<ICRTraceEvent> traces;
+void ICRTrace(ICRTraceEvent event, const void *, const void *, int, bool, unsigned) {
+    traces.push_back(event);
+}
 using Task = std::function<void()>;
 using Queue = std::deque<Task>;
 using dispatch_queue_t = Queue *;
@@ -168,6 +173,20 @@ int main() {
     assert(!ICRCurrent); available=true; ICRValidateMaterial(); auth(); auth(); fire(); publish(); idle();
     assert(ICRCurrent && ICRCurrent->material==&bytesA);
     puts("PASS same-generation stale validation, silent stop and missing material recovery");
+
+    // Candidate bytes can exist but frames fail; changing settings during a
+    // decode must report instability, then publish only a checked replacement.
+    a.frames=0; ICRReload(); auth(); fire(); publish(); idle();
+    assert(!ICRCurrent && traces.back()==ICRTraceSourceInvalid);
+    a.frames=1; ICRReload(); auth(); fire(); duringDecode=[] { config=&B; };
+    publish(); assert(!ICRCurrent && traces.back()==ICRTraceSourceUnstable);
+    auth(); fire(); publish(); idle(); assert(ICRCurrent && ICRCurrent->settings==&B);
+    bool seen[ICRTraceCount] = {};
+    for (auto event : traces) seen[event]=true;
+    assert(seen[ICRTraceSourceUnauthorized] && seen[ICRTraceSourceMissing] &&
+        seen[ICRTraceSourceReady] && seen[ICRTraceSourceInvalid] &&
+        seen[ICRTraceSourceUnstable] && seen[ICRTraceSourceStale]);
+    puts("PASS invalid frames, unstable source and differentiated publication events");
 }
 '''
 compiler = shutil.which('c++') or shutil.which('clang++') or shutil.which('clang++-16')

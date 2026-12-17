@@ -23,6 +23,7 @@
 #import "ICExpandedAlbumGeometry.h"
 #import "ICExpandedAlbumLink.h"
 #import "../Shared/ICAlbumSidePolicy.h"
+#import "ICAlbumReplacementPolicy.h"
 
 // BEGIN PORTABLE ALBUM HELPERS (production code, executed by local C tests)
 static int ICADActor(const char *bundle, const char *process, const char *path,
@@ -139,7 +140,8 @@ static dispatch_queue_t ICADQueue;
 static BOOL ICADReady, ICADReading, ICADReadAgain;
 static char ICADSlotOwnerKey, ICADHostBindingKey;
 static Class ICADPlayerClass, ICADAccessoryClass;
-static IMP ICADSlotOriginals[3];
+static IMP ICADSlotOriginals[4];
+static BOOL ICADSlotInstalled[4];
 static BOOL ICADSlotHooksReady, ICADSlotRefreshQueued, ICADSampleReentered;
 static NSUInteger ICADSlotGeneration, ICADSampleDepth;
 static BOOL ICADType(Method method, unsigned index, const char *expected, BOOL result);
@@ -289,6 +291,7 @@ static void ICADRefresh(void);
 @property(nonatomic, weak) UIView *identityHost, *identityPackage, *identityOwner;
 @property(nonatomic, weak) UIWindow *identityWindow;
 @property(nonatomic, strong) CALayer *clearArt;
+@property(nonatomic, strong) ICDecorationAsset *presentedAsset;
 - (void)detachArt;
 - (void)restore;
 @end
@@ -303,7 +306,7 @@ static void ICADRefresh(void);
     for (ICADLayerSnapshot *snapshot in self.snapshots) [snapshot restore];
     [self.snapshots removeAllObjects];
     self.identityHost=nil; self.identityPackage=nil; self.identityOwner=nil; self.identityWindow=nil;
-    self.side=NO;
+    self.side=NO; self.presentedAsset=nil;
 }
 - (void)detachArt {
     [self.clearArt removeFromSuperlayer]; self.clearArt = nil;
@@ -357,11 +360,23 @@ static BOOL ICADFresh(void) {
 static BOOL ICADFiniteRect(CGRect r) {
     return ICADRect(r.origin.x, r.origin.y, r.size.width, r.size.height);
 }
+// Fixed numeric facts only: no addresses, class names, titles, paths or images.
+// At most two messages per reason and 24 total per process; never authorizes UI.
+enum { ICADDiagMatch=1, ICADDiagSlots, ICADDiagAliases, ICADDiagOwner,
+       ICADDiagPresentation, ICADDiagLayers, ICADDiagImage };
+static void ICADDiagnose(unsigned reason, unsigned facts) {
+    static unsigned counts[8], total;
+    if (!NSThread.isMainThread || reason >= 8 || counts[reason] >= 2 || total >= 24) return;
+    ++counts[reason]; ++total;
+    NSLog(@"[IslandCanvas album] reason=%u facts=%u", reason, facts);
+}
 static UIView *ICADMatch(UIView *root) {
     if (object_getClass(root) != ICADArtworkClass || !ICADWindowClass ||
         object_getClass(root.window) != ICADWindowClass ||
         object_getClass(root.superview) != NSClassFromString(@"MRUActivityAccessoryView") ||
-        !ICADFiniteRect(root.bounds) || !ICADFiniteRect(root.window.bounds)) return nil;
+        !ICADFiniteRect(root.bounds) || !ICADFiniteRect(root.window.bounds)) {
+        ICADDiagnose(ICADDiagMatch,1); return nil;
+    }
     BOOL reached = NO;
     for (UIView *view = root; view; view = view.superview) {
         if (view.hidden || !isfinite(view.alpha) || view.alpha <= .001) return nil;
@@ -371,9 +386,10 @@ static UIView *ICADMatch(UIView *root) {
     UIView *package = nil;
     for (UIView *child in root.subviews) {
         if (object_getClass(child) != ICADPackageClass) continue;
-        if (package) return nil; // Ambiguous package: never pick a prefix winner.
+        if (package) { ICADDiagnose(ICADDiagMatch,3); return nil; } // Ambiguous package: never pick a prefix winner.
         package = child;
     }
+    if (!package) { ICADDiagnose(ICADDiagMatch,2); return nil; } // Nested/unknown wrappers are not authority.
     ICADLayerSnapshot *base = objc_getAssociatedObject(package.layer,&ICADLayerKey);
     BOOL owned = base.hasOpacity && base.state.clearArt.superlayer == root.layer && base.originalOpacity > .001 &&
         base.appliedOpacity == 0 && package.layer.opacity == 0;
@@ -383,7 +399,7 @@ static UIView *ICADMatch(UIView *root) {
 // Slots are observed only on the exact player class. Associations retain
 // records, never the player/accessory/window. A record is discovery, not authority.
 @interface ICADSlotOwner : NSObject
-@property(nonatomic, weak) UIView *leading, *trailing, *detached;
+@property(nonatomic, weak) UIView *leading, *trailing, *detached, *minimal;
 @end
 @implementation ICADSlotOwner
 @end
@@ -395,7 +411,8 @@ static UIView *ICADMatch(UIView *root) {
 - (instancetype)init { if ((self=[super init])) _owners=[NSHashTable weakObjectsHashTable]; return self; }
 @end
 static SEL ICADSlotSelector(unsigned slot) {
-    return NSSelectorFromString(slot==0 ? @"leadingView" : (slot==1 ? @"trailingView" : @"detachedMinimalView"));
+    return NSSelectorFromString(slot==0 ? @"leadingView" : (slot==1 ? @"trailingView" :
+        (slot==2 ? @"detachedMinimalView" : @"minimalView")));
 }
 static void ICADQueueSlotRefresh(void) {
     if (ICADSlotRefreshQueued || !ICADStates.count) return;
@@ -403,17 +420,18 @@ static void ICADQueueSlotRefresh(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ ICADSlotRefreshQueued=NO; ICADRefresh(); });
 }
 static void ICADObserveSlot(id owner, unsigned slot, id returned) {
-    if (!NSThread.isMainThread || object_getClass(owner)!=ICADPlayerClass || slot>2) return;
+    if (!NSThread.isMainThread || object_getClass(owner)!=ICADPlayerClass || slot>3) return;
     ICADSlotOwner *record=objc_getAssociatedObject(owner,&ICADSlotOwnerKey);
     if (!record) { record=[ICADSlotOwner new]; objc_setAssociatedObject(owner,&ICADSlotOwnerKey,record,OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     UIView *host=object_getClass(returned)==ICADAccessoryClass ? returned : nil;
-    UIView *old=slot==0 ? record.leading : (slot==1 ? record.trailing : record.detached);
-    if (slot==0) record.leading=host; else if (slot==1) record.trailing=host; else record.detached=host;
+    UIView *old=slot==0 ? record.leading : (slot==1 ? record.trailing : (slot==2 ? record.detached : record.minimal));
+    if (slot==0) record.leading=host; else if (slot==1) record.trailing=host;
+    else if (slot==2) record.detached=host; else record.minimal=host;
     if (host) {
         ICADHostBinding *binding=objc_getAssociatedObject(host,&ICADHostBindingKey);
         if (!binding) { binding=[ICADHostBinding new]; objc_setAssociatedObject(host,&ICADHostBindingKey,binding,OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         [binding.owners addObject:owner];
-        if (slot==2) binding.everDetached=YES;
+        if (slot>=2) binding.everDetached=YES;
     }
     if (old!=host) { ++ICADSlotGeneration; ICADQueueSlotRefresh(); }
 }
@@ -425,15 +443,23 @@ static id ICADSlotGet(id object, SEL command, unsigned slot) {
 static id ICADLeading(id object, SEL command) { return ICADSlotGet(object,command,0); }
 static id ICADTrailing(id object, SEL command) { return ICADSlotGet(object,command,1); }
 static id ICADDetached(id object, SEL command) { return ICADSlotGet(object,command,2); }
+static id ICADMinimal(id object, SEL command) { return ICADSlotGet(object,command,3); }
 static BOOL ICADSlotObjects(UIView *owner, UIView **leading, UIView **trailing, UIView **detached) {
     if (!ICADSlotHooksReady || object_getClass(owner)!=ICADPlayerClass) return NO;
-    UIView *values[3];
-    for (unsigned i=0;i<3;++i) {
+    UIView *values[4]={nil,nil,nil,nil};
+    unsigned available=0;
+    for (unsigned i=0;i<4;++i) {
+        if (!ICADSlotInstalled[i]) continue;
         id value=((id (*)(id,SEL))objc_msgSend)(owner,ICADSlotSelector(i));
-        if (value && object_getClass(value)!=ICADAccessoryClass) return NO;
+        if (value && object_getClass(value)!=ICADAccessoryClass) {
+            ICADDiagnose(ICADDiagSlots,16u+i); return NO;
+        }
         values[i]=value;
+        if (i>=2) available|=1u<<(i-2);
     }
-    *leading=values[0]; *trailing=values[1]; *detached=values[2];
+    int choice=ICAlbumDetachedGetterChoice(available,values[2]==values[3]);
+    if (choice<0) { ICADDiagnose(ICADDiagAliases,available); return NO; }
+    *leading=values[0]; *trailing=values[1]; *detached=values[choice];
     return YES;
 }
 static BOOL ICADVisibleInWindow(UIView *view, UIWindow *window) {
@@ -513,6 +539,11 @@ static int ICADHostKind(UIView *root, UIView *package, UIView **resolvedOwner) {
             root.window==window && ICADMatch(root)==package;
         evidence.reentered=ICADSampleReentered;
         decision=ICAlbumSideDecide(evidence);
+        if (decision==ICAlbumSideUnknown) ICADDiagnose(ICADDiagOwner,
+            (evidence.currentOwners==1 ? 1u : 0u) | (evidence.slotsValid ? 2u : 0u) |
+            (evidence.visibleWindow ? 4u : 0u) | (evidence.trustedController ? 8u : 0u) |
+            (evidence.onScreen ? 16u : 0u) | (evidence.detachedIsHost ? 32u : 0u) |
+            (evidence.stableGeneration ? 64u : 0u) | (evidence.reentered ? 128u : 0u));
         if (decision!=ICAlbumSideUnknown && resolvedOwner) *resolvedOwner=selectedOwner;
     } @catch (__unused NSException *exception) { decision=ICAlbumSideUnknown; }
     @finally { --ICADSampleDepth; }
@@ -671,6 +702,22 @@ static BOOL ICADUsableFrames(ICDecorationFrames *frames) {
     }
     return YES;
 }
+// Clip the exact rendered cover too, not only its optional front/back wrapper.
+// Shape writes share the same compare-and-restore owner as contents/geometry.
+static void ICADApplyCircle(ICADLayerSnapshot *snapshot, BOOL enabled) {
+    CALayer *layer = snapshot.layer;
+    if (!layer || objc_getAssociatedObject(layer,&ICADLayerKey) != snapshot) return;
+    double radius = enabled ? ICAlbumCircleRadius(layer.bounds.size.width,layer.bounds.size.height) : 0;
+    if (radius <= 0) { [snapshot restoreShape]; return; }
+    if (!snapshot.hasRadius || layer.cornerRadius != snapshot.appliedRadius)
+        snapshot.originalRadius = layer.cornerRadius;
+    if (!snapshot.hasMasks || layer.masksToBounds != snapshot.appliedMasks)
+        snapshot.originalMasks = layer.masksToBounds;
+    snapshot.hasRadius = snapshot.hasMasks = YES;
+    snapshot.appliedRadius = radius; snapshot.appliedMasks = YES;
+    if (layer.cornerRadius != snapshot.appliedRadius) layer.cornerRadius = snapshot.appliedRadius;
+    if (!layer.masksToBounds) layer.masksToBounds = YES;
+}
 static void ICADDecorateLayer(ICADState *state, CALayer *layer, int role) {
     if (!ICADSquare(layer.bounds.size.width, layer.bounds.size.height) || !ICADFiniteRect(layer.bounds)) return;
     NSDictionary *config = ICADConfiguration;
@@ -679,20 +726,14 @@ static void ICADDecorateLayer(ICADState *state, CALayer *layer, int role) {
         [snapshot restoreRotation]; [snapshot restoreContents]; [snapshot restoreOpacity];
         BOOL circle = [config[state.expanded ? @"albumExpandedCircle" : @"albumCircle"] boolValue];
         BOOL shapeEnabled = state.expanded ? [config[@"albumExpandedEnabled"] boolValue] : [config[@"albumEnabled"] boolValue];
-        if (shapeEnabled && circle) {
-            if (!snapshot.hasRadius || layer.cornerRadius != snapshot.appliedRadius)
-                snapshot.originalRadius = layer.cornerRadius;
-            if (!snapshot.hasMasks || layer.masksToBounds != snapshot.appliedMasks)
-                snapshot.originalMasks = layer.masksToBounds;
-            snapshot.hasRadius = snapshot.hasMasks = YES;
-            snapshot.appliedRadius = MIN(layer.bounds.size.width, layer.bounds.size.height) / 2;
-            snapshot.appliedMasks = YES;
-            if (layer.cornerRadius != snapshot.appliedRadius) layer.cornerRadius = snapshot.appliedRadius;
-            if (!layer.masksToBounds) layer.masksToBounds = YES;
-        } else [snapshot restoreShape];
+        ICADApplyCircle(snapshot,shapeEnabled && circle);
     }
     if (role != 2 && role != -2) return;
-    [snapshot restoreShape];
+    // Expanded native artwork can render outside an absent/unusable wrapper.
+    // Apply clipping to this exact cover leaf before replacement is optional.
+    if (state.expanded) ICADApplyCircle(snapshot,[config[@"albumExpandedEnabled"] boolValue] &&
+        [config[@"albumExpandedCircle"] boolValue]);
+    else [snapshot restoreShape];
     ICDecorationFrames *frames = state.expanded ? ICADExpandedFrames : ICADFrames;
     BOOL rotationEnabled = [ICADConfiguration[state.expanded ? @"albumExpandedRotation" : @"albumRotation"] boolValue];
     NSInteger rotationDirection = [ICADConfiguration[state.expanded ? @"albumExpandedRotationDirection" : @"albumRotationDirection"] intValue];
@@ -771,6 +812,7 @@ static void ICADApply(ICADState *state) {
     @try { presentation = ICADResolvePresentation(root,package,&left,&side,&owner); }
     @catch (__unused NSException *exception) { [state restore]; return; }
     if (presentation < 0 || ![ICADConfiguration[presentation == 1 ? @"albumExpandedEnabled" : @"albumModuleEnabled"] boolValue]) {
+        if (presentation<0) ICADDiagnose(ICADDiagPresentation,side ? 1u : 0u);
         [state restore]; return;
     }
     if (state.side!=side || state.expanded!=(presentation==1) ||
@@ -780,6 +822,7 @@ static void ICADApply(ICADState *state) {
     state.identityHost=root.superview; state.identityPackage=package;
     state.identityOwner=owner; state.identityWindow=root.window;
     ICDecorationFrames *stateFrames = state.expanded ? ICADExpandedFrames : ICADFrames;
+    state.presentedAsset=state.expanded ? ICADExpandedAsset : ICADAsset;
     for (ICADLayerSnapshot *snapshot in state.snapshots) snapshot.seen = NO;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
@@ -788,8 +831,12 @@ static void ICADApply(ICADState *state) {
         BOOL hideBackdrop = [ICADConfiguration[state.side ? @"albumSideHideBackdrop" :
             (state.expanded ? @"albumExpandedHideBackdrop" : @"albumHideBackdrop")] boolValue];
         BOOL transparent = ICAlbumBackdropAllowed(state.side,left,replace,stateFrames!=nil,hideBackdrop);
+        // Original-cover suppression is required for expanded replacement even
+        // when optional backdrop hiding is off: PNG alpha, circle masks and
+        // offsets must not reveal an independently rendered native cover.
+        BOOL isolate = transparent || ICAlbumReplacementNeedsIsolation(state.expanded,left,replace,stateFrames!=nil);
         ICADLayerSnapshot *base = ICADOwn(state,package.layer);
-        if (transparent) {
+        if (isolate) {
             // Keep the original package intact. A private sibling replaces only
             // this album package, not its accessory, the island, or any control.
             CGRect box = [package convertRect:package.bounds toView:root];
@@ -805,18 +852,21 @@ static void ICADApply(ICADState *state) {
             art.position = CGPointMake(CGRectGetMidX(box),CGRectGetMidY(box));
             NSString *circleKey = state.expanded ? @"albumExpandedCircle" : @"albumCircle";
             BOOL shapeEnabled = state.expanded ? [ICADConfiguration[@"albumExpandedEnabled"] boolValue] : [ICADConfiguration[@"albumEnabled"] boolValue];
-            art.cornerRadius = shapeEnabled && [ICADConfiguration[circleKey] boolValue] ? d/2 : 0;
-            art.masksToBounds = art.cornerRadius > 0;
             ICADDecorateLayer(state,art,2);
+            // Use the same owned shape path on the actually displayed art.
+            // Recompute after bounds/contents update; OFF restores its baseline.
+            ICADApplyCircle(ICADOwn(state,art),shapeEnabled && [ICADConfiguration[circleKey] boolValue]);
             if (!art.contents || art.superlayer != root.layer) { [state restore]; return; }
-            [base applyOpacity:0];
+            if (transparent) [base applyOpacity:0];
+            else [base restoreOpacity]; // Backdrop OFF restores only the package, not the cover leaves.
         } else {
             [base restoreOpacity]; [state detachArt];
         }
         // Breadth-first: <=20 nodes at EACH depth, depth 0..7, <=160 total.
         // Restore never reuses this bounded discovery tree.
         NSArray<CALayer *> *level = transparent ? @[] : @[package.layer];
-        unsigned total = 0;
+        unsigned total = 0, artworkRoles = 0;
+        BOOL coverageComplete=YES;
         for (unsigned depth = 0; depth <= 7 && level.count; ++depth) {
             NSMutableArray *next = [NSMutableArray arrayWithCapacity:20];
             unsigned atDepth = 0;
@@ -824,15 +874,36 @@ static void ICADApply(ICADState *state) {
                 if (!ICADVisit(depth, atDepth, total)) break;
                 ++atDepth; ++total;
                 int role = ICADRole(layer.name.UTF8String, layer.superlayer.name.UTF8String);
-                if (role) ICADDecorateLayer(state, layer, role);
+                if (isolate && (role==2 || role==-2) &&
+                    ICADSquare(layer.bounds.size.width,layer.bounds.size.height) && ICADFiniteRect(layer.bounds)) {
+                    // Private art owns replacement pixels. Keep front/back and
+                    // all other package layers (including its backdrop) intact.
+                    ICADLayerSnapshot *cover=ICADOwn(state,layer);
+                    [cover restoreRotation]; [cover restoreContents];
+                    [cover restoreShape]; [cover applyOpacity:0];
+                    ++artworkRoles;
+                } else if (!isolate && role) {
+                    if (role==2 || role==-2) ++artworkRoles;
+                    ICADDecorateLayer(state, layer, role);
+                }
                 if (depth < 7) {
                     NSArray *children = layer.sublayers;
                     NSUInteger remaining = 20 - next.count;
+                    if (children.count>remaining) coverageComplete=NO;
                     for (NSUInteger i = 0; i < MIN(remaining, children.count); ++i) [next addObject:children[i]];
-                }
+                } else if (layer.sublayers.count) coverageComplete=NO;
             }
             level = next;
         }
+        if (!transparent && isolate && !coverageComplete) {
+            ICADDiagnose(ICADDiagLayers,3); [state restore]; return;
+        }
+        if (!transparent && isolate && !artworkRoles) {
+            // Unknown native cover hierarchy: never hide a parent as fallback.
+            ICADDiagnose(ICADDiagLayers,2); [state restore]; return;
+        }
+        if (!isolate && replace && stateFrames && !artworkRoles)
+            ICADDiagnose(ICADDiagLayers,state.side ? 1u : 0u);
         // Full ownership registry revokes detached/renamed/non-square/budget-
         // excluded layers; never trust discovery to find everything we own.
         for (ICADLayerSnapshot *snapshot in [state.snapshots copy]) {
@@ -866,6 +937,26 @@ static void ICADPrepareNativeLayout(ICADState *state) {
     }
     [CATransaction commit];
 }
+// Only the same CURRENT UIKit graph and installed immutable asset may survive
+// a native package/image update. This never adopts settings or extends a lease.
+static BOOL ICADKeepNativeUpdate(ICADState *state, UIView *root) {
+    if (!state.snapshots.count || !ICADFresh()) return NO;
+    UIView *package=ICADMatch(root), *owner=nil;
+    BOOL left=NO, side=NO;
+    int mode=-1;
+    @try { if (package) mode=ICADResolvePresentation(root,package,&left,&side,&owner); }
+    @catch (__unused NSException *exception) { return NO; }
+    BOOL sameHost=mode>=0 && state.identityHost==root.superview &&
+        state.identityPackage==package && state.identityOwner==owner &&
+        state.identityWindow==root.window && state.expanded==(mode==1) &&
+        state.side==side && state.left==left;
+    ICDecorationAsset *asset=mode==1 ? ICADExpandedAsset : ICADAsset;
+    ICDecorationFrames *frames=mode==1 ? ICADExpandedFrames : ICADFrames;
+    return ICAlbumKeepInstalled(ICADFresh(),[ICADConfiguration[@"enabled"] boolValue],
+        [ICADConfiguration[mode==1 ? @"albumExpandedEnabled" : @"albumModuleEnabled"] boolValue],
+        [ICADConfiguration[mode==1 ? @"albumExpandedReplacementEnabled" : @"albumReplacementEnabled"] boolValue],
+        sameHost,asset && asset==state.presentedAsset,frames!=nil);
+}
 static ICADState *ICADBefore(id object, BOOL structural) {
     if (!NSThread.isMainThread) return nil;
     // A previously decorated object may have been reused/reclassed. Matching
@@ -877,6 +968,13 @@ static ICADState *ICADBefore(id object, BOOL structural) {
         if (!structural && ICADFresh() && ICADMatch(object)) {
             // Remove geometry feedback from native layout, not live contents
             // or rotation. Invalid layout still restores in ICADApply after.
+            ICADPrepareNativeLayout(state);
+            return state;
+        }
+        if (structural && ICADKeepNativeUpdate(state,object)) {
+            // Native model reads still see their originals, while owned
+            // animations/private art remain installed through this transaction.
+            // ICADAfter revalidates and restores detached/replaced old layers.
             ICADPrepareNativeLayout(state);
             return state;
         }
@@ -969,22 +1067,32 @@ static void ICADInstallSideHooks(void) {
     Class player=NSClassFromString(@"MRUActivityNowPlayingView");
     Class accessory=NSClassFromString(@"MRUActivityAccessoryView");
     if (!ICADSubclass(player,UIView.class) || !ICADSubclass(accessory,UIView.class)) return;
-    Method methods[3];
-    for (unsigned i=0;i<3;++i) {
+    Method methods[4]={NULL,NULL,NULL,NULL};
+    unsigned available=0;
+    for (unsigned i=0;i<4;++i) {
         methods[i]=class_getInstanceMethod(player,ICADSlotSelector(i));
-        if (!methods[i] || method_getNumberOfArguments(methods[i])!=2 ||
+        if (!methods[i]) {
+            if (i<2) { ICADDiagnose(ICADDiagSlots,1u<<i); return; }
+            continue;
+        }
+        if (method_getNumberOfArguments(methods[i])!=2 ||
             !ICADType(methods[i],0,"@",YES) || !ICADType(methods[i],0,"@",NO) ||
-            !ICADType(methods[i],1,":",NO)) return;
+            !ICADType(methods[i],1,":",NO)) { ICADDiagnose(ICADDiagSlots,32u+i); return; }
+        if (i>=2) available|=1u<<(i-2);
     }
+    if (ICAlbumDetachedGetterChoice(available,YES)<0) { ICADDiagnose(ICADDiagSlots,4); return; }
     ICADPlayerClass=player; ICADAccessoryClass=accessory;
-    IMP replacements[]={(IMP)ICADLeading,(IMP)ICADTrailing,(IMP)ICADDetached};
-    for (unsigned i=0;i<3;++i) {
+    IMP replacements[]={(IMP)ICADLeading,(IMP)ICADTrailing,(IMP)ICADDetached,(IMP)ICADMinimal};
+    for (unsigned i=0;i<4;++i) {
+        if (!methods[i]) continue;
         ICADSlotOriginals[i]=method_getImplementation(methods[i]);
         // An inherited implementation gets a local override, never a parent swizzle.
         if (!class_addMethod(player,ICADSlotSelector(i),replacements[i],method_getTypeEncoding(methods[i])))
             method_setImplementation(class_getInstanceMethod(player,ICADSlotSelector(i)),replacements[i]);
+        ICADSlotInstalled[i]=YES;
     }
     ICADSlotHooksReady=YES;
+    ICADDiagnose(ICADDiagSlots,64u|available);
 }
 static BOOL ICADInstall(void) {
     ICADInstallSideHooks();
@@ -1001,7 +1109,7 @@ static BOOL ICADInstall(void) {
     Method methods[4];
     for (unsigned i = 0; i < 4; ++i) {
         methods[i] = class_getInstanceMethod(artwork, selectors[i]);
-        if (!ICADSignature(methods[i], i == 2)) return NO;
+        if (!ICADSignature(methods[i], i == 2)) { ICADDiagnose(ICADDiagImage,i); return NO; }
     }
     ICADArtworkClass = artwork; ICADPackageClass = package; ICADWindowClass = window;
     IMP replacements[] = {(IMP)ICADLayout, (IMP)ICADPackage, (IMP)ICADImage, (IMP)ICADMove};
@@ -1051,12 +1159,35 @@ static NSDictionary *ICADCheckedEnvelope(NSDictionary *envelope, NSString *reque
              @"expandedMaterial":[expandedMaterial copy], @"publishedAt":@(published),
              @"requestID":[requestID copy]};
 }
+// Background-only comparison of immutable, already verified snapshots.
+// UUID alone is insufficient: same selection with changed bytes is a new asset.
+static BOOL ICADAcknowledgedKeepsAssets(NSDictionary *previous, ICDecorationAsset *compact,
+                                      ICDecorationAsset *expanded, NSDictionary *envelope) {
+    NSDictionary *next=envelope[@"configuration"];
+    if (![next[@"enabled"] boolValue]) return NO;
+    NSArray *modules=@[@"albumModuleEnabled",@"albumExpandedEnabled"];
+    NSArray *replacements=@[@"albumReplacementEnabled",@"albumExpandedReplacementEnabled"];
+    for (unsigned i=0;i<2;++i) {
+        if ([previous[modules[i]] boolValue] &&
+            (![next[modules[i]] boolValue] || ([previous[replacements[i]] boolValue] &&
+              ![next[replacements[i]] boolValue]))) return NO;
+    }
+    if ([previous[@"albumModuleEnabled"] boolValue] && [previous[@"albumReplacementEnabled"] boolValue] &&
+        compact.material.length && (![compact.identifier isEqual:next[@"albumSelectedID"]] ||
+        ![compact.material isEqualToData:envelope[@"material"]])) return NO;
+    if ([previous[@"albumExpandedEnabled"] boolValue] && [previous[@"albumExpandedReplacementEnabled"] boolValue] &&
+        expanded.material.length && (![expanded.identifier isEqual:next[@"albumExpandedSelectedID"]] ||
+        ![expanded.material isEqualToData:envelope[@"expandedMaterial"]])) return NO;
+    return YES;
+}
 static void ICADRead(void) {
     if (!ICADReady || !ICADRequestID || ICADChangeQueued) return;
     if (ICADReading) { ICADReadAgain = YES; return; }
     ICADReading = YES; ICADReadAgain = NO;
     NSUInteger generation = ICADGeneration;
     NSString *requestID = [ICADRequestID copy];
+    NSDictionary *installedConfiguration=ICADConfiguration;
+    ICDecorationAsset *installedCompact=ICADAsset, *installedExpanded=ICADExpandedAsset;
     dispatch_async(ICADQueue, ^{
         @autoreleasepool {
             NSDictionary *envelope = nil;
@@ -1072,10 +1203,13 @@ static void ICADRead(void) {
                 NSDictionary *config = envelope[@"configuration"];
                 NSData *material = envelope[@"material"], *expandedMaterial = envelope[@"expandedMaterial"];
                 BOOL enabled = [config[@"enabled"] boolValue];
-                /* A confirmed global disable still revokes immediately. For a
-                 * new selection, retain both old leased outputs until both
-                 * bounded assets finish decoding and commit atomically. */
-                if (!enabled) dispatch_async(dispatch_get_main_queue(), ^{
+                /* Parameter-only refresh keeps verified frames and the OLD
+                 * deadline while decoding. A confirmed disable/new identity
+                 * retires old output before decode, never posing as that asset.
+                 * All byte comparisons stay off the main thread. */
+                BOOL compatible=ICADAcknowledgedKeepsAssets(installedConfiguration,
+                    installedCompact,installedExpanded,envelope);
+                if (!enabled || !compatible) dispatch_async(dispatch_get_main_queue(), ^{
                     if (ICADTicket(generation, ICADGeneration, [requestID isEqualToString:ICADRequestID]))
                         ICADRevoke();
                 });

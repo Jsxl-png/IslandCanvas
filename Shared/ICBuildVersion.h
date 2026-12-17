@@ -4,7 +4,7 @@
  */
 #ifndef IC_BUILD_VERSION_H
 #define IC_BUILD_VERSION_H
-#define IC_BUILD_VERSION "0.1.0-beta.21"
-#define IC_BUILD_NUMBER 21u
-#define IC_DEBIAN_VERSION "0.1.0~beta21"
+#define IC_BUILD_VERSION "0.1.0-beta.22"
+#define IC_BUILD_NUMBER 22u
+#define IC_DEBIAN_VERSION "0.1.0~beta22"
 #endif

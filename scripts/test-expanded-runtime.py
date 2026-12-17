@@ -446,7 +446,8 @@ if (changed) ICXScan()''')
         self.assertIn('ICXRequestStore(YES)',block(start,'notify_register_dispatch(ICSettingsNotification'))
         self.need(start,'''ICXRequestStore(YES); ICXReadStore()
 if (ICXAwaitingBridge) ICXRequestStore(NO)
-ICXReadStore(); ICXPoll(NO)''')
+if (!ICXLoading) ICXReadStore();
+        ICXPoll(NO)''')
 
     def test_bootstrap_nil_ack_and_permanent_settings_barrier(self):
         request, read, start = map(fn,('RequestStore','ReadStore','ActivateStore'))
@@ -553,6 +554,7 @@ ICXRequestNotified = [status[@"requestNotified"] boolValue]''')
         status = block(write,'NSDictionary *status = @')
         keys = re.findall(r'@"([^"]+)"\s*:',status)
         self.assertCountEqual(keys,'''version diagnosticSchema reason subtreeResult subtreeSampleTimestamp
+            slotProbeBits slotProbeTimestamp slotProbeSelection slotProbeRoots
             subtreeViews subtreeLayers subtreeDepth subtreeFlags subtreeContainerChecked subtreeContainerPassed enabled assetSelected
             playbackAllowed locked hostCount ready hidden outputVisible bridgeFresh
             targetClass containerBounds rootHook waveHook bridgeAwaitingAck bridgeAckRequired

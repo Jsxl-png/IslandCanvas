@@ -71,7 +71,7 @@ class CapabilityContracts(unittest.TestCase):
             rootVisible rootWidth rootHeight controllerGetter controllerClass
             controllerDirectOwner expandedGetter onScreenGetter expanded onScreen
             waveGetter waveClass waveDescendant waveVisible waveRectEligible
-            remoteRouteGetter remoteRouteSymbolActive capabilityBits'''.split())
+            remoteRouteGetter remoteRouteSymbolActive capabilityBits slotProbeBits'''.split())
         self.assertEqual(set(keys), expected)
         self.assertEqual(len(keys), len(expected))
         self.assertEqual(len(pairs), len(expected))
@@ -95,7 +95,7 @@ class CapabilityContracts(unittest.TestCase):
                             r'ICExpandedWriteRuntimeStatus|ICExpandedRead|notify_\w+|'
                             r'objc_setAssociatedObject|method_setImplementation|class_addMethod|'
                             r'NSStringFromClass|NSStringFromCGRect|NSLog|UIApplication|'
-                            r'CALayer|CATransaction|ICXInfo|MRMediaRemote\w+)\b')
+                            r'CATransaction|ICXInfo|MRMediaRemote\w+)\b')
         self.assertNotRegex(CLEAN_CAP, r'\.layer\b|setHidden:|setBounds:|setFrame:|'
                             r'layoutIfNeeded|setNeedsLayout|layoutSubviews|loadView|'
                             r'addSubview:|removeFromSuperview|valueForKey:|performSelector:')
@@ -310,7 +310,7 @@ static int capability(void) {
     return 1;
 }
 static int own_init(void) {
-    CHECK(ICD_BUILD == IC_BUILD_NUMBER && IC_BUILD_NUMBER == 21u);
+    CHECK(ICD_BUILD == IC_BUILD_NUMBER && IC_BUILD_NUMBER == 22u);
     CHECK(ICOCStageCount == 18 && ICOCErrorCount == 11);
     const unsigned bits[] = {ICOCErrnoKnown, ICOCRetryable, ICOCPinned, ICOCHomeApplication,
         ICOCHomeMobile, ICOCCacheURLPresent, ICOCCacheRelated, ICOCWaiting,

@@ -1,17 +1,20 @@
 /* SPDX-License-Identifier: MIT
  * Read-only, main-thread host observations; independent of bridge/display gates.
  * No observation (including every bit being set) is permission to take over UI.
- * UIKit visibility only: deliberately no layer/protected-subtree/lease checks.
+ * Capability bits deliberately omit layer/protected-subtree/lease checks.
+ * The separate slotProbeBits observe local layer visibility, never ownership.
  */
 #ifndef IC_EXPANDED_CAPABILITIES_H
 #define IC_EXPANDED_CAPABILITIES_H
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <stdint.h>
 #include <math.h>
 #import "ICExpandedGeometry.h"
+#import "ICExpandedSlotDiagnostics.h"
 
 /* Stable uint16 projection, restricted to the current 14-bit notify payload.
  * Bit 6 combines getter availability; the dictionary keeps both getter flags.
@@ -129,6 +132,42 @@ static inline uint16_t ICCapBits(ICCapObservation o) {
     IC_CAP_BIT(waveRectEligible, ICCapWaveRectEligible);
 #undef IC_CAP_BIT
     return bits;
+}
+
+/* This does NOT choose a takeover target. MRUActivityNowPlayingView's public
+ * class-dump declaration lists BOTH waveformView and equalizerView. Observe the
+ * latter only to distinguish a still-native branch from a rejected waveform;
+ * never route it into ICXWaveform/ICXApply or emit a class name/object/path. */
+static inline unsigned ICCapSlotProbe(UIView *root, Class waveClass) {
+    unsigned bits = 0;
+    @try {
+        if (!root) return 0;
+        bits = ICSlotRoot;
+        id wave = nil, equalizer = nil;
+        if (ICCapObjectGetter(root,@"waveformView",&wave)) bits |= ICSlotWaveGetter;
+        if (ICCapSubclass(waveClass,UIView.class) && [wave isKindOfClass:waveClass]) {
+            bits |= ICSlotWaveClass;
+            if (ICCapDescendant(wave,root)) {
+                bits |= ICSlotWaveDescendant;
+                if (ICCapVisibleHierarchy(wave)) bits |= ICSlotWaveVisible;
+                CALayer *layer = [(UIView *)wave layer];
+                if (!layer.hidden && isfinite(layer.opacity) && layer.opacity > .02) bits |= ICSlotWaveLayerVisible;
+            }
+        }
+        if (ICCapObjectGetter(root,@"equalizerView",&equalizer)) bits |= ICSlotEqualizerGetter;
+        Class equalizerClass = NSClassFromString(@"MRUEqualizerView");
+        if (ICCapSubclass(equalizerClass,UIView.class) && [equalizer isKindOfClass:equalizerClass]) {
+            bits |= ICSlotEqualizerClass;
+            if (ICCapDescendant(equalizer,root)) {
+                bits |= ICSlotEqualizerDescendant;
+                if (ICCapVisibleHierarchy(equalizer)) bits |= ICSlotEqualizerVisible;
+                CALayer *layer = [(UIView *)equalizer layer];
+                if (!layer.hidden && isfinite(layer.opacity) && layer.opacity > .02) bits |= ICSlotEqualizerLayerVisible;
+            }
+        }
+        if (wave && wave == equalizer) bits |= ICSlotAlias;
+        return bits;
+    } @catch (__unused NSException *exception) { return ICSlotException; }
 }
 
 /* Input is an already-observed, stable root snapshot in caller order, NOT a
@@ -262,6 +301,7 @@ static NSDictionary *ICExpandedCapabilities(NSArray<UIView *> *roots,
         @"waveRectEligible": @(o.waveRectEligible),
         @"remoteRouteGetter": @(o.remoteRouteGetter),
         @"remoteRouteSymbolActive": @(o.remoteRouteSymbolActive),
+        @"slotProbeBits": @(mainThread ? ICCapSlotProbe(selected,waveClass) : 0),
         @"capabilityBits": @(ICCapBits(o))
     };
 }

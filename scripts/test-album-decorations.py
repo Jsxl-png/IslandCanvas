@@ -154,7 +154,7 @@ class AlbumContracts(unittest.TestCase):
                      'object_getClass(root.window) != ICADWindowClass',
                      'object_getClass(root.superview) != NSClassFromString(@"MRUActivityAccessoryView")',
                      'for (UIView *child in root.subviews)', 'object_getClass(child) != ICADPackageClass',
-                     'if (package) return nil', 'ICADFiniteRect(root.bounds)',
+                     'if (package) { ICADDiagnose(ICADDiagMatch,3); return nil; }', 'ICADFiniteRect(root.bounds)',
                      'ICADFiniteRect(package.bounds)'):
             self.assertIn(item, match)
         for name in ('MRUActivityArtworkView', 'CCUICAPackageView', 'SBUISystemApertureSecureWindow'):
@@ -311,7 +311,7 @@ class AlbumContracts(unittest.TestCase):
                         adoption.index('ICADHistoryReset(&ICADHistory)'))
         self.assertLess(adoption.index('ICADHistoryReset(&ICADHistory)'),
                         adoption.index('ICADHistoryAdmit(&ICADHistory'))
-        preflight = read.split('if (!enabled)', 1)[1].split('asset = ICDecorationPrepareAsset', 1)[0]
+        preflight = read.split('if (!enabled || !compatible)', 1)[1].split('asset = ICDecorationPrepareAsset', 1)[0]
         self.assertIn('ICADTicket(generation, ICADGeneration', preflight)
         self.assertIn('ICADRevoke();', preflight)
         self.assertNotIn('restoreContents]', preflight)

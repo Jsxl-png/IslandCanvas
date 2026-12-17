@@ -21,14 +21,14 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
-          test "$GITHUB_REF" = refs/heads/feature/video-background-rebuild
+          test "$GITHUB_REF" = refs/heads/fix/beta22-island-material-hosts
           gh api "repos/$REPOSITORY/actions/runs/$RUN_ID" > /tmp/build.json
           test "$(jq -r .status /tmp/build.json)" = completed
           test "$(jq -r .conclusion /tmp/build.json)" = success
           test "$(jq -r .path /tmp/build.json)" = .github/workflows/build.yml
           test "$(jq -r .head_repository.full_name /tmp/build.json)" = "$REPOSITORY"
           test "$(jq -r .head_sha /tmp/build.json)" = "$GITHUB_SHA"
-          test "$(jq -r .head_branch /tmp/build.json)" = feature/video-background-rebuild
+          test "$(jq -r .head_branch /tmp/build.json)" = fix/beta22-island-material-hosts
           case "$(jq -r .event /tmp/build.json)" in
             push|workflow_dispatch) ;;
             *) printf 'Refusing non-exact PR/other build event\n' >&2; exit 1 ;;
@@ -49,7 +49,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/source-archive.py "$RUNNER_TEMP/IslandCanvas-0.1.0-beta.21-source.zip"
+          python3 scripts/source-archive.py "$RUNNER_TEMP/IslandCanvas-0.1.0-beta.22-source.zip"
       - name: Download verified packages
         uses: actions/download-artifact@v4
         with:
@@ -67,18 +67,18 @@ jobs:
             while IFS= read -r file; do packages+=("$file"); done < <(find "dist/IslandCanvas-$scheme" -type f -name '*.deb' -print)
             test "${#packages[@]}" -eq 1
             python3 scripts/check-package.py "$scheme" "${packages[0]}"
-            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.21-$scheme.deb"
+            cp "${packages[0]}" "release/IslandCanvas-0.1.0-beta.22-$scheme.deb"
             dpkg-deb --info "${packages[0]}"
           done
-          cp "$RUNNER_TEMP/IslandCanvas-0.1.0-beta.21-source.zip" release/
+          cp "$RUNNER_TEMP/IslandCanvas-0.1.0-beta.22-source.zip" release/
           printf 'Repository: %s\nBuild commit: %s\nBuild run: https://github.com/%s/actions/runs/%s\n' \
             "$REPOSITORY" "$BUILD_SHA" "$REPOSITORY" "$RUN_ID" > release/BUILD-SOURCE.txt
-          (cd release && sha256sum -- IslandCanvas-0.1.0-beta.21-rootless.deb IslandCanvas-0.1.0-beta.21-roothide.deb IslandCanvas-0.1.0-beta.21-source.zip BUILD-SOURCE.txt > SHA256SUMS.txt)
+          (cd release && sha256sum -- IslandCanvas-0.1.0-beta.22-rootless.deb IslandCanvas-0.1.0-beta.22-roothide.deb IslandCanvas-0.1.0-beta.22-source.zip BUILD-SOURCE.txt > SHA256SUMS.txt)
       - name: Verify exactly five release assets
         shell: bash
         run: |
           set -euo pipefail
-          expected=(IslandCanvas-0.1.0-beta.21-rootless.deb IslandCanvas-0.1.0-beta.21-roothide.deb IslandCanvas-0.1.0-beta.21-source.zip BUILD-SOURCE.txt SHA256SUMS.txt)
+          expected=(IslandCanvas-0.1.0-beta.22-rootless.deb IslandCanvas-0.1.0-beta.22-roothide.deb IslandCanvas-0.1.0-beta.22-source.zip BUILD-SOURCE.txt SHA256SUMS.txt)
           test "$(find release -mindepth 1 -maxdepth 1 | wc -l)" -eq 5
           for asset in "${expected[@]}"; do test -s "release/$asset"; done
           (cd release && sha256sum --check SHA256SUMS.txt)
@@ -86,18 +86,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cat > /tmp/beta21-notes.md <<EOF
-          Beta 21 is a local video-background rebuild candidate. Scope and evidence limits: https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA21-CHANGES.md
+          cat > /tmp/beta22-notes.md <<EOF
+          Beta 22 is a local island-material host repair candidate. Scope and evidence limits: https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA22-CHANGES.md
           Beta 20 media-continuity behavior is inherited context only and remains device-untested; its historical scope is preserved at https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA20-CHANGES.md
           No device installation/injection, private API certification, restored-visuals claim, performance/thermal certification, or all-host success is asserted. The offline/source/package checks do not demonstrate runtime display. Rootless and RootHide artifacts must both match this exact build SHA; select the package matching the bootstrap. Any existing same-name tag is refused.
           The source ZIP contains SOURCE-MANIFEST.json with file sizes and SHA-256 hashes. BUILD-SOURCE.txt binds the verified source SHA and build run; SHA256SUMS.txt covers both DEBs, the source ZIP and BUILD-SOURCE.txt.
 
-          Inherited behavior references: Beta19 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA19-CHANGES.md; Beta18 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA18-CHANGES.md; Beta17 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA17-CHANGES.md; Beta16 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA16-CHANGES.md; Beta15 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA15-EMPTY-CONTAINERS.md and https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA15-MATERIAL-LIBRARY.md; Beta14 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA14-SUBTREE-DIAGNOSTICS.md; Beta13 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA13-DARWIN-OPEN.md; Beta12 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA12-SUPPORT.md.
+          Inherited behavior references: Beta21 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA21-CHANGES.md; Beta19 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA19-CHANGES.md; Beta18 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA18-CHANGES.md; Beta17 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA17-CHANGES.md; Beta16 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA16-CHANGES.md; Beta15 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA15-EMPTY-CONTAINERS.md and https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA15-MATERIAL-LIBRARY.md; Beta14 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA14-SUBTREE-DIAGNOSTICS.md; Beta13 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA13-DARWIN-OPEN.md; Beta12 https://github.com/$REPOSITORY/blob/$BUILD_SHA/docs/BETA12-SUPPORT.md.
           EOF
           # Refuse every existing same tag, even if it already points to BUILD_SHA.
-          git ls-remote --tags origin refs/tags/v0.1.0-beta.21 'refs/tags/v0.1.0-beta.21^{}' > /tmp/beta21-existing-tag.txt
-          test ! -s /tmp/beta21-existing-tag.txt
-          gh release create v0.1.0-beta.21 release/* --repo "$REPOSITORY" \
+          git ls-remote --tags origin refs/tags/v0.1.0-beta.22 'refs/tags/v0.1.0-beta.22^{}' > /tmp/beta22-existing-tag.txt
+          test ! -s /tmp/beta22-existing-tag.txt
+          gh release create v0.1.0-beta.22 release/* --repo "$REPOSITORY" \
             --target "$BUILD_SHA" --prerelease \
-            --title '鹏的灵动岛跳舞 0.1.0-beta.21 — Pgg · video-background rebuild candidate' \
-            --notes-file /tmp/beta21-notes.md
+            --title '鹏的灵动岛跳舞 0.1.0-beta.22 — Pgg · island-material host repair candidate' \
+            --notes-file /tmp/beta22-notes.md

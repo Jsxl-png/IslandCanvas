@@ -22,6 +22,7 @@ extern void MSHookMessageEx(Class target, SEL selector, IMP replacement, IMP *or
 #import "../Shared/ICDeviceSupport.h"
 #import "../Shared/ICDecorationMedia.h"
 #import "../Shared/ICRecordingPlayback.h"
+#import "../Shared/ICRecordingDiagnostics.h"
 
 // BEGIN PORTABLE RECORDING HELPERS
 static int ICRActor(const char *bundle, const char *process, const char *executable,
@@ -250,6 +251,20 @@ static Class ICRNativeClass(id object) {
     while (c && objc_getAssociatedObject((id)c, &ICRGeneratedKey)) c = class_getSuperclass(c);
     return c;
 }
+// Fixed-size, process-lifetime diagnostics. Only class tokens and scalar facts
+// leave this runtime; never log an object description, source ID or material.
+static void ICRTrace(ICRTraceEvent event, id element, id result, ICRRole role,
+                     BOOL minimal, unsigned detail) {
+    static ICRTraceBudget budget;
+    if (!NSThread.isMainThread || !ICRTraceTake(&budget, event)) return;
+    char elementClass[81], resultClass[81], nativeClass[81];
+    ICRTraceClassToken(class_getName(object_getClass(element)), elementClass, sizeof(elementClass));
+    ICRTraceClassToken(class_getName(object_getClass(result)), resultClass, sizeof(resultClass));
+    ICRTraceClassToken(class_getName(ICRNativeClass(result)), nativeClass, sizeof(nativeClass));
+    NSLog(@"[IslandCanvas:recording] event=%s role=%ld slot=%s elementClass=%s resultClass=%s nativeClass=%s facts=%u",
+        ICRTraceName(event), (long)role, minimal ? "minimal" : "leading", elementClass,
+        resultClass, nativeClass, detail);
+}
 static struct objc_super ICRSuper(id object) {
     return (struct objc_super){object, class_getSuperclass(ICRGeneratedClass(object))};
 }
@@ -423,8 +438,16 @@ static UIView *ICRUniquePortal(UIView *host) {
     UIView *found = nil;
     for (UIView *v in host.subviews) {
         if (ICRNativeClass(v) != NSClassFromString(@"SBSystemApertureSceneElementAccessoryPortalView")) continue;
-        if (found) return nil;
+        if (found) {
+            ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
+            ICRTrace(ICRTracePortalAmbiguous, state.element, host, state.role, state.role == ICRRight, 2);
+            return nil;
+        }
         found = v;
+    }
+    if (!found) {
+        ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
+        ICRTrace(ICRTracePortalMissing, state.element, host, state.role, state.role == ICRRight, 0);
     }
     return found;
 }
@@ -478,7 +501,8 @@ static UIView *ICRUniquePortal(UIView *host) {
     NSDictionary *settings = expectedSnapshot.settings;
     ICRBinding *l = objc_getAssociatedObject(self.element, &ICRLeadingKey);
     ICRBinding *r = objc_getAssociatedObject(self.element, &ICRMinimalKey);
-    BOOL identity = self.element && ICRMatches(self.element, scene) &&
+    BOOL minimalSlot = r.host == host && l.host != host;
+    BOOL identity = host && self.element && ICRMatches(self.element, scene) &&
         (scene ? (ICRSceneSlotOwner(l.host == host, r.host == host) ==
                     (self.role == ICRLeft ? 1 : 2)) :
                  (l.host == host || r.host == host));
@@ -486,11 +510,22 @@ static UIView *ICRUniquePortal(UIView *host) {
         ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView");
     if (!ICRGate([settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue],
         ICRCurrent.frames != nil, identity, ICRForeground, ICRVisible(host))) {
+        ICRTraceEvent reason = ![settings[@"enabled"] boolValue] || ![settings[@"recordingEnabled"] boolValue] ?
+            ICRTraceGateSettings : !ICRCurrent.frames ? ICRTraceGateMaterial : !identity ?
+            ICRTraceGateIdentity : !ICRForeground ? ICRTraceGateBackground : ICRTraceGateVisibility;
+        // facts: bit0 snapshot, bit1 identity, bit2 foreground, bit3 window.
+        unsigned facts = (ICRCurrent != nil) | ((unsigned)identity << 1) |
+            ((unsigned)ICRForeground << 2) | ((unsigned)(host.window != nil) << 3);
+        ICRTrace(reason, self.element, host, self.role, minimalSlot, facts);
         [self restore]; return;
     }
     UIView *portal = scene ? ICRUniquePortal(host) : nil;
     if (scene && (!portal || (portal.hidden && !(self.portal.view == portal && self.portal.ownsHidden)) ||
-        !ICRObserve(portal, 3))) { [self restore]; return; }
+        !ICRObserve(portal, 3))) {
+        if (portal) ICRTrace(portal.hidden ? ICRTracePortalHidden : ICRTraceObserverRejected,
+            self.element, portal, self.role, minimalSlot, 3);
+        [self restore]; return;
+    }
     if (self.portal && self.portal.view != portal) { [self restore]; }
     if (!scene && self.ownsImage && ((UIImageView *)host).image != self.transparent) {
         self.savedImage = ((UIImageView *)host).image; self.ownsImage = NO;
@@ -546,6 +581,7 @@ static UIView *ICRUniquePortal(UIView *host) {
     }
     if (overlay.superview != host || !overlay.window || !ICRVisible(overlay) ||
         (scene && (ICRUniquePortal(host) != portal || portal.superview != host))) {
+        ICRTrace(ICRTraceOverlayRejected, self.element, host, self.role, minimalSlot, 0);
         self.mutating = NO; self.busy = NO; [self restore]; return;
     }
     if (!overlay.active) overlay.active = YES;
@@ -582,6 +618,7 @@ static UIView *ICRUniquePortal(UIView *host) {
     if (ICRNeedsRestore(self.pendingRestore, self.element == expectedElement,
         self.role == expectedRole, ICRCurrent == expectedSnapshot, ICRForeground))
         [self restore];
+    else ICRTrace(ICRTraceAttached, self.element, host, self.role, minimalSlot, (unsigned)scene);
 }
 - (void)dealloc {
     // Host owns state; state owns no native view. Once host dies, restore the
@@ -617,9 +654,15 @@ static void ICRBind(id element, id result, ICRRole role, const void *slot) {
         ICRBinding *old = objc_getAssociatedObject(element, slot);
         UIView *host = [result isKindOfClass:UIView.class] ? result : nil;
         BOOL scene = role != ICRShortcut;
-        BOOL match = ICRMatches(element, scene) &&
+        BOOL identifierMatch = ICRMatches(element, scene);
+        // Nil host + absent private class must not compare equal and authorize
+        // a scene binding. Never pass nil into the associated-object registry.
+        BOOL match = host && identifierMatch &&
             (scene ? ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView") :
                      [host isKindOfClass:UIImageView.class]);
+        ICRTrace(!result ? ICRTraceGetterNil : !identifierMatch ? ICRTraceGetterIdentityRejected :
+            !match ? ICRTraceGetterHostRejected : ICRTraceGetterAccepted,
+            element, result, role, slot == &ICRMinimalKey, (unsigned)scene);
         // During a leading/minimal handoff the getter may briefly return nil.
         // Keep only an already visible, verified replacement, never a bare hide.
         // Any real rebind creates a new binding, invalidating this callback.
@@ -631,6 +674,7 @@ static void ICRBind(id element, id result, ICRRole role, const void *slot) {
             if (prior.element==element && prior.role==role && owns && prior.overlay.active &&
                 prior.overlay.superview==old.host && ICRVisible(prior.overlay)) {
                 if (old.handingOver) return;
+                ICRTrace(ICRTraceHandoffHeld, element, old.host, role, slot == &ICRMinimalKey, 0);
                 old.handingOver=YES;
                 __weak id weakElement=element;
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,140*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
@@ -642,7 +686,10 @@ static void ICRBind(id element, id result, ICRRole role, const void *slot) {
                         if (successor.host==old.host && !successor.handingOver) {
                             objc_setAssociatedObject(current,slot,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                             [prior reconcile];
-                        } else ICRRetire(old.host,current);
+                        } else {
+                            ICRTrace(ICRTraceHandoffExpired, current, old.host, role, slot == &ICRMinimalKey, 0);
+                            ICRRetire(old.host,current);
+                        }
                     });
                 });
                 return;
@@ -662,16 +709,19 @@ static void ICRBind(id element, id result, ICRRole role, const void *slot) {
             ICRBinding *leading = objc_getAssociatedObject(element, &ICRLeadingKey);
             ICRBinding *minimal = objc_getAssociatedObject(element, &ICRMinimalKey);
             if (slot == &ICRLeadingKey && minimal.host == host) {
+                ICRTrace(ICRTraceSceneLeadingAlias, element, host, role, NO, 0);
                 // Leading owns an aliased host. Drop only this element's other
                 // slot; retain the same-host state and retarget it below.
                 objc_setAssociatedObject(element, &ICRMinimalKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             } else if (slot == &ICRMinimalKey && leading.host == host) {
                 if (ICRSceneTakesSlot(NO, YES, leading.handingOver)) {
+                    ICRTrace(ICRTraceSceneMinimalHandoff, element, host, role, YES, 0);
                     // A nil-leading handoff explicitly yields the host. Clear
                     // the old slot in this same main-thread transaction so the
                     // delayed handoff callback cannot restore this output.
                     objc_setAssociatedObject(element, &ICRLeadingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 } else {
+                    ICRTrace(ICRTraceSceneMinimalDuplicate, element, host, role, YES, 0);
                     // Duplicate minimal result is non-authoritative. Leave the
                     // exact leading owner and its role untouched.
                     objc_setAssociatedObject(element, &ICRMinimalKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -682,6 +732,7 @@ static void ICRBind(id element, id result, ICRRole role, const void *slot) {
         ICRBinding *binding = [ICRBinding new]; binding.host = host;
         objc_setAssociatedObject(element, slot, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!ICRObserve(host, scene ? 2 : 1)) {
+            ICRTrace(ICRTraceObserverRejected, element, host, role, slot == &ICRMinimalKey, scene ? 2 : 1);
             ICRState *stale = objc_getAssociatedObject(host, &ICRStateKey);
             ICRRetire(host, stale.element);
             objc_setAssociatedObject(element, slot, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -731,12 +782,22 @@ static void ICRSceneLayout(id self, SEL cmd) {
 }
 static BOOL ICRHook(NSString *name, SEL selector, IMP replacement, IMP *original, char result) {
     Class cls = NSClassFromString(name);
+    BOOL pill = [name isEqualToString:@"SBSystemApertureStatusBarPillElement"];
+    BOOL minimal = selector == @selector(minimalView);
+    ICRRole role = pill ? ICRShortcut : (minimal ? ICRRight : ICRLeft);
+    // Fixed hook IDs: 1 pill-leading, 2 pill-minimal, 3 scene-leading,
+    // 4 scene-minimal, 5 exact accessory layout. No selector strings from input.
+    unsigned hook = selector == @selector(layoutSubviews) ? 5 : (pill ? 1 : 3) + (unsigned)minimal;
     Method method = cls ? class_getInstanceMethod(cls, selector) : NULL;
-    if (!ICRSignature(method, result, 0)) return NO;
+    if (!method) { ICRTrace(ICRTraceHookMissing, nil, (id)cls, role, minimal, hook); return NO; }
+    if (!ICRSignature(method, result, 0)) {
+        ICRTrace(ICRTraceHookABI, nil, (id)cls, role, minimal, hook); return NO;
+    }
     // Copy an inherited method onto the target class before MSHookMessageEx;
     // never replace UIView's Method or assume an inherited method is local.
     class_addMethod(cls, selector, method_getImplementation(method), method_getTypeEncoding(method));
     MSHookMessageEx(cls, selector, replacement, original);
+    ICRTrace(*original ? ICRTraceHookReady : ICRTraceHookOriginalMissing, nil, (id)cls, role, minimal, hook);
     return *original != NULL;
 }
 static void ICRVisit(BOOL restore) {
@@ -749,6 +810,7 @@ static void ICRRevokeCurrent(void) {
     // Main queue only: fence every pending decode, including a completion that
     // read enabled settings just before a notification-free stop was observed.
     ++ICRGeneration;
+    ICRTrace(ICRTraceSourceUnauthorized, nil, nil, 0, NO, 0);
     ICRCurrent = nil; ICRVisit(YES);
 }
 static ICDecorationAsset *ICRCachedAsset; // serial ICRQueue, exactly one asset
@@ -827,8 +889,12 @@ static void ICRStartReload(void) {
                 ICRLoading = NO;
                 if (ICRAcceptGeneration(generation, ICRGeneration)) {
                     ICRCurrent = snapshot; ICRVisit(NO);
+                    ICRTrace(!enabled || !uuid.length ? ICRTraceSourceUnauthorized : !data ?
+                        ICRTraceSourceMissing : snapshot ? ICRTraceSourceReady :
+                        (![settings isEqual:finalSettings] || !compactSpeedStable) ? ICRTraceSourceUnstable :
+                        ICRTraceSourceInvalid, nil, nil, 0, NO, 0);
                     if (![settings isEqual:finalSettings] || !compactSpeedStable) ICRReload();
-                }
+                } else ICRTrace(ICRTraceSourceStale, nil, nil, 0, NO, 0);
                 if (ICRReloadQueued) ICRStartReload();
             });
         }
@@ -900,7 +966,10 @@ static void ICRInstall(void) {
     ICRControlQueue = dispatch_queue_create("com.jsxl.islandcanvas.recording.authorization", DISPATCH_QUEUE_SERIAL);
     ICRValidationQueue = dispatch_queue_create("com.jsxl.islandcanvas.recording.material-validation", DISPATCH_QUEUE_SERIAL);
     ICRObservers = [NSMutableArray array];
-    ICRForeground = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+    // SpringBoard may be Inactive while an already-visible system accessory is
+    // on screen. Match our lifetime policy: only actual Background revokes.
+    ICRForeground = UIApplication.sharedApplication.applicationState != UIApplicationStateBackground;
+    ICRTrace(ICRForeground ? ICRTraceLifecycleForeground : ICRTraceLifecycleBackground, nil, nil, 0, NO, 0);
     // Five measured recording entry points. No mic/camera, generic container,
     // album, process enumeration, hierarchy scan or global view hooks.
     ICRHook(@"SBSystemApertureStatusBarPillElement", @selector(leadingView),
@@ -916,11 +985,16 @@ static void ICRInstall(void) {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSString *name in @[UIApplicationDidEnterBackgroundNotification]) {
         [ICRObservers addObject:[center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
-            usingBlock:^(__unused NSNotification *note) { ICRForeground = NO; ICRVisit(YES); }]];
+            usingBlock:^(__unused NSNotification *note) {
+                ICRForeground = NO;
+                ICRTrace(ICRTraceLifecycleBackground, nil, nil, 0, NO, 0);
+                ICRVisit(YES);
+            }]];
     }
     [ICRObservers addObject:[center addObserverForName:UIApplicationDidBecomeActiveNotification
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
             ICRForeground = YES; ICRReload();
+            ICRTrace(ICRTraceLifecycleForeground, nil, nil, 0, NO, 0);
         }]];
     notify_register_dispatch(ICDecorationsChangedNotification.UTF8String, &ICRNotifyToken,
         dispatch_get_main_queue(), ^(__unused int token) { ICRReload(); });

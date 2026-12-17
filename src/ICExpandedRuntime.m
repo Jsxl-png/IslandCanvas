@@ -598,6 +598,8 @@ static ICOwnCacheInitStatus ICXOwnInitialization;
 static CFTimeInterval ICXOwnRetryAt;
 static NSTimer *ICXOwnWaitTimer;
 static BOOL ICXPrepared;
+static unsigned ICXSlotBits, ICXSlotSelection, ICXSlotRoots;
+static uint32_t ICXSlotTimestamp;
 static void ICXSetDiagnostic(unsigned kind, uint64_t packet) {
     if (kind < 5 && packet && ICXDiagnosticTokens[kind] >= 0)
         (void)notify_set_state(ICXDiagnosticTokens[kind],packet);
@@ -637,6 +639,10 @@ static void ICXPublishDiagnostics(void) {
     NSMutableArray<UIView *> *roots = [NSMutableArray array];
     for (ICExpandedState *candidate in ICXStates.allObjects) if (candidate.root) [roots addObject:candidate.root];
     NSDictionary *capabilities = ICExpandedCapabilities(roots,ICXRootClass,ICXWaveClass,ICXControllerClass);
+    ICXSlotBits = [capabilities[@"slotProbeBits"] unsignedIntValue];
+    ICXSlotSelection = [capabilities[@"sampleSelection"] unsignedIntValue];
+    ICXSlotRoots = [capabilities[@"sampledRootCount"] unsignedIntValue];
+    ICXSlotTimestamp = stamp; /* Actual diagnostic sample, not a heartbeat lease. */
     ICXSetDiagnostic(3,ICDCapabilityPacket(stamp,ICD_BUILD,[capabilities[@"capabilityBits"] unsignedIntValue],
         [capabilities[@"observedRootCount"] unsignedIntValue],[capabilities[@"sampleSelection"] unsignedIntValue]));
     ICXSetDiagnostic(0,ICXDiagnosticStages[0]); ICXSetDiagnostic(1,ICXDiagnosticStages[1]);
@@ -657,6 +663,8 @@ static void ICXWriteStatus(void) {
     NSString *subtreeResult = [NSString stringWithUTF8String:subtreeName];
     NSDictionary *status = @{
         @"version":@IC_BUILD_VERSION, @"diagnosticSchema":@6, @"reason":ICXReason ?: @"unknown",
+        @"slotProbeBits":@(ICXSlotBits), @"slotProbeTimestamp":@(ICXSlotTimestamp),
+        @"slotProbeSelection":@(ICXSlotSelection), @"slotProbeRoots":@(ICXSlotRoots),
         @"subtreeResult":subtreeResult, @"subtreeSampleTimestamp":@(ICXSubtreeSampleTimestamp),
         @"subtreeViews":@(ICXSubtreeSample.views), @"subtreeLayers":@(ICXSubtreeSample.layers),
         @"subtreeDepth":@(ICXSubtreeSample.depth), @"subtreeFlags":@(ICXSubtreeSample.flags),
@@ -678,6 +686,7 @@ static void ICXWriteStatus(void) {
     };
     NSMutableDictionary *dedupeStatus = [status mutableCopy];
     [dedupeStatus removeObjectForKey:@"subtreeSampleTimestamp"];
+    [dedupeStatus removeObjectForKey:@"slotProbeTimestamp"];
     NSDictionary *stableStatus = [dedupeStatus copy];
     if (now-last < 2 || (now-last < 30 && [previous isEqualToDictionary:stableStatus])) return;
     last = now; previous = stableStatus;
@@ -954,7 +963,11 @@ static void ICXActivateStore(BOOL delayed) {
         ICXUpdateLock(); ICXInstall();
         if ((++count % 4) == 0 && [ICXSettings[@"enabled"] boolValue]) ICXScan();
         if (ICXAwaitingBridge) ICXRequestStore(NO);
-        ICXReadStore(); ICXPoll(NO); ICXQueueRefresh();
+        /* A periodic hint must not supersede an in-flight snapshot. Otherwise
+         * any read lasting >= one tick can be discarded forever. Bridge-change
+         * callbacks and request renewals still invalidate generations above. */
+        if (!ICXLoading) ICXReadStore();
+        ICXPoll(NO); ICXQueueRefresh();
     }];
     [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
 }

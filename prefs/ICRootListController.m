@@ -336,7 +336,7 @@ static UIImage *ICHomeIcon(NSString *name) {
         @"music-identity-unverified":@"宿主缺少足够的音乐身份或结构证据",
         @"no-native-match":@"原生几何匹配未通过", @"exception":@"运行时遇到异常，已保留系统界面"
     };
-    NSString *message = @"没有运行状态文件。此页面来自 beta 21，但设置版本不能确认 SpringBoard 或 MediaRemoteUI 已加载 beta 21。请使用越狱工具/包管理器的正常重载方式，再分别检查紧凑快照和展开态请求端/读取端实时心跳。";
+    NSString *message = @"没有运行状态文件。此页面来自 beta 22，但设置版本不能确认 SpringBoard 或 MediaRemoteUI 已加载 beta 22。请使用越狱工具/包管理器的正常重载方式，再分别检查紧凑快照和展开态请求端/读取端实时心跳。";
     if (status) {
         id stamp = status[@"timestamp"];
         NSDate *date = [stamp isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[stamp doubleValue]] : nil;
@@ -380,7 +380,7 @@ static UIImage *ICHomeIcon(NSString *name) {
         if (details.length > 2200) break;
     }
     if (details.length) message = [message stringByAppendingString:details];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"鹏的灵动岛跳舞 beta 21 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"鹏的灵动岛跳舞 beta 22 运行状态" message:message preferredStyle:UIAlertControllerStyleAlert];
     if (status) [alert addAction:[UIAlertAction actionWithTitle:@"复制完整诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         NSData *json = [NSJSONSerialization dataWithJSONObject:status options:NSJSONWritingPrettyPrinted error:NULL];
         NSString *text = json.length <= 32768 ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
