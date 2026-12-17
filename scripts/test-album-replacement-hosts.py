@@ -33,18 +33,21 @@ def wiring(s):
                  'state.identityWindow!=root.window', 'ICADFresh()',
                  'ICAlbumReplacementNeedsIsolation(state.expanded,left,replace,stateFrames!=nil)',
                  'ICAlbumBackdropAllowed(state.side,left,replace,stateFrames!=nil,hideBackdrop)',
-                 'if (transparent) [base applyOpacity:0];', 'else [base restoreOpacity];',
+                 'if (![base applySuppression])', 'else [base restoreOpacity];',
+                 'BOOL hideExpandedRoot = transparent && state.expanded && left && !state.side;',
+                 'if (![outer applySuppression])',
                  'NSArray<CALayer *> *level = transparent ? @[] : @[package.layer]',
                  'if (isolate && (role==2 || role==-2)',
                  'ICADSquare(layer.bounds.size.width,layer.bounds.size.height)',
-                 '[cover restoreContents]', '[cover restoreShape]; [cover applyOpacity:0]',
+                 '[cover restoreContents]', '[cover restoreShape];', 'if (![cover applySuppression])',
                  'if (!transparent && isolate && !coverageComplete)',
                  'if (children.count>remaining) coverageComplete=NO',
                  'if (!transparent && isolate && !artworkRoles)',
                  'ICADDiagnose(ICADDiagLayers,2); [state restore]; return;',
                  '[base restoreOpacity]; [state detachArt]'):
         need(text in apply, text)
-    need(apply.index('if (!art.contents') < apply.index('if (transparent) [base applyOpacity:0]'), 'attach before suppress')
+    need(apply.index('if (!art.contents') < apply.index('if (![outer applySuppression])'), 'attach before suppress root')
+    need(apply.index('if (!art.contents') < apply.index('if (![base applySuppression])'), 'attach before suppress package')
     image = region(s, 'static void ICADImage(', 'static void ICADMove(')
     need(image.count('ICADImageOriginal)(object, command, image, animated)') == 1, 'original image once')
     need('ICADResolvePresentation(object,package,&left,&side,&owner)' in image, 'image authorization')
@@ -67,7 +70,7 @@ int main(void) {
  for(int e=0;e<2;++e) for(int l=0;l<2;++l)
  for(int r=0;r<2;++r) for(int f=0;f<2;++f) {
   int cover=ICAlbumReplacementNeedsIsolation(e,l,r,f);
-  CHECK(!!cover==(e&&l&&r&&f));
+  CHECK(!!cover==((!e||l)&&r&&f));
   // Hide ON -> OFF restores the backdrop policy without restoring cover.
   int on=ICAlbumBackdropAllowed(0,l,r,f,1);
   int off=ICAlbumBackdropAllowed(0,l,r,f,0);
@@ -97,24 +100,28 @@ class AlbumReplacementTests(unittest.TestCase):
     def test_destructive_policy_mutations(self):
         cases=[('available == 3 && !sameResult','0'),
                ('return (available & 1) ? 2 : 3','return 2'),
-               ('expanded && left && replace && frames','expanded && left && replace'),
-               ('expanded && left && replace && frames','expanded && replace && frames')]
+               ('(!expanded || left) && replace && frames','(!expanded || left) && replace'),
+               ('(!expanded || left) && replace && frames','replace && frames'),
+               ('(!expanded || left) && replace && frames','expanded && left && replace && frames')]
         for old,new in cases:
             with self.subTest(mutation=old):
                 changed=POLICY.replace(old,new)
                 # Preserve compiler warnings as meaningful: explicitly mark
                 # removed condition inputs used for mutation execution only.
                 changed=changed.replace('if (!available', '(void)sameResult; if (!available')
-                changed=changed.replace('return expanded', '(void)frames; (void)left; return expanded')
+                changed=changed.replace('return (!expanded', '(void)frames; (void)left; (void)expanded; return (!expanded')
+                changed=changed.replace('return replace && frames;', '(void)expanded; (void)left; return replace && frames;')
                 self.assertNotEqual(execute(changed,SIDE,'-O2').returncode,0)
 
     def test_source_wiring(self):
         wiring(SOURCE)
 
     def test_destructive_wiring_mutations(self):
-        mutations=[('if (transparent) [base applyOpacity:0];','[base applyOpacity:0];'),
+        mutations=[('if (![base applySuppression])','if (NO)'),
                    ('else [base restoreOpacity];','else [base applyOpacity:0];'),
-                   ('[cover restoreShape]; [cover applyOpacity:0]','[cover restoreShape]; [cover restoreOpacity]'),
+                   ('if (![cover applySuppression])','if (NO)'),
+                   ('BOOL hideExpandedRoot = transparent && state.expanded && left && !state.side;',
+                    'BOOL hideExpandedRoot = transparent;'),
                    ('if (!transparent && isolate && !artworkRoles)','if (NO)'),
                    ('ICAlbumDetachedGetterChoice(available,values[2]==values[3])','ICAlbumDetachedGetterChoice(available,YES)'),
                    ('state.identityOwner!=owner','NO'),
@@ -134,7 +141,7 @@ class AlbumReplacementTests(unittest.TestCase):
         self.assertNotIn('setHidden:',SOURCE)
 
     def test_bounded_redacted_diagnostics(self):
-        diag=region(SOURCE,'static void ICADDiagnose(', 'static UIView *ICADMatch(')
+        diag=region(SOURCE,'static void ICADDiagnose(', 'static BOOL ICADOwnsHiddenArtwork(')
         for text in ('counts[reason] >= 2','total >= 24','NSThread.isMainThread',
                      'reason=%u facts=%u'):
             self.assertIn(text,diag)

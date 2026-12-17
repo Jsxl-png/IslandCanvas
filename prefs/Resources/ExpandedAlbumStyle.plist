@@ -202,7 +202,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>label</key>
-			<string>圆形裁切</string>
+			<string>圆形专辑</string>
 			<key>key</key>
 			<string>albumExpandedCircle</string>
 			<key>default</key>

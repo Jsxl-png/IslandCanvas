@@ -54,11 +54,11 @@ def wiring(s):
                  'state.side!=side','[state restore]; return;',
                  'state.side ? @"albumSideHideBackdrop"',
                  'ICAlbumBackdropAllowed(state.side,left,replace,stateFrames!=nil,hideBackdrop)',
-                 'if (!art.contents || art.superlayer != root.layer)',
+                 'if (!art.contents || art.superlayer != (hideExpandedRoot ? state.clearArtContainer : root.layer))',
                  '[base restoreOpacity]; [state detachArt]',
                  'if (!snapshot.seen || objc_getAssociatedObject(snapshot.layer, &ICADLayerKey) != snapshot)'):
         need(text in apply,text)
-    need(apply.index('if (!art.contents')<apply.index('[base applyOpacity:0]'),'attach before hiding')
+    need(apply.index('if (!art.contents')<apply.index('if (![base applySuppression])'),'attach before hiding')
     image=region(s,'static void ICADImage(', 'static void ICADMove(')
     need('ICADResolvePresentation(object,package,&left,&side,&owner)' in image,'image qualification')
     need('mode ? @"albumExpandedEnabled" : @"albumModuleEnabled"' in image,'image module gate')

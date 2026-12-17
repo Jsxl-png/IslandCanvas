@@ -67,11 +67,11 @@ class Features(unittest.TestCase):
   apply=body(s,'static void ICADApply(ICADState *state) {')
   for k in ['state.expanded','albumExpandedEnabled','[state restore]','albumHideBackdrop',
             'ICAlbumBackdropAllowed(state.side,left,replace,stateFrames!=nil,hideBackdrop)', 'albumSideHideBackdrop',
-            '[base applyOpacity:0]','[base restoreOpacity]','[state detachArt]']:
+            '[base applySuppression]','[base restoreOpacity]','[state detachArt]']:
    self.assertIn(k,apply)
   policy=(R/'Shared/ICAlbumSidePolicy.h').read_text()
   self.assertIn('(side || left) && replace && frames && hide',policy)
-  self.assertLess(apply.index('if (!art.contents'),apply.index('[base applyOpacity:0]'))
+  self.assertLess(apply.index('if (!art.contents'),apply.index('[base applySuppression]'))
   self.assertIn('layer.opacity == self.appliedOpacity',body(s,'- (void)restoreOpacity {'))
   self.assertIn('[self detachArt]',body(s,'- (void)restore {\n    [self detachArt]'))
  def test_recording_stale_callbacks_and_prepare_before_suppression(self):

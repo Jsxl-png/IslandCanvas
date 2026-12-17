@@ -29,14 +29,15 @@ def wiring(s):
     need('else [snapshot restoreShape];' in leaf,'compact behavior')
     need(end<decorate.index('if (!replace || !frames)'), 'native cover must clip without custom material')
     apply=part(s,'static void ICADApply(', 'static void ICADRefresh(void) {')
-    custom=part(apply,'art.bounds = CGRectMake(0,0,d,d);','if (transparent) [base applyOpacity:0];')
+    custom=part(apply,'if (!ICADPlaceArt(state,root,package,hideExpandedRoot,art))', 'if (hideExpandedRoot) {')
     need('ICADApplyCircle(ICADOwn(state,art),shapeEnabled && [ICADConfiguration[circleKey] boolValue]);' in custom,'clip displayed custom art')
     need(custom.index('ICADDecorateLayer(state,art,2);')<custom.index('ICADApplyCircle('),'clip after geometry/contents')
     need('art.cornerRadius =' not in custom and 'art.masksToBounds =' not in custom,'no unowned shape writes')
     restore=part(s,'- (void)restoreShape {','- (void)restoreRotation {')
     for t in ('objc_getAssociatedObject(layer, &ICADLayerKey) != self',
               'layer.cornerRadius == self.appliedRadius','layer.masksToBounds == self.appliedMasks',
-              'self.hasRadius = self.hasMasks = NO'):
+              'self.hasRadius = self.hasMasks = self.hasShapeMask = NO',
+              'layer.mask == self.shapeMask', 'if (ownsMask) layer.mask = self.originalShapeMask'):
         need(t in restore,t)
 C=r'''
 #include <math.h>

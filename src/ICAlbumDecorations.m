@@ -119,6 +119,7 @@ static int ICADHistoryAdmit(ICADLeaseHistory *history, double wall, double publi
 static NSString * const ICADRotationKey = @"com.jsxl.islandcanvas.album.rotation";
 static NSString * const ICADContentsKey = @"com.jsxl.islandcanvas.album.contents";
 static NSString * const ICADHeartbeatKey = @"com.jsxl.islandcanvas.album.heartbeat";
+static NSString * const ICADSuppressionKey = @"com.jsxl.islandcanvas.album.native-suppression";
 static NSString * const ICADAnimationOwnerKey = @"icAlbumDecorationOwner";
 static char ICADStateKey, ICADLayerKey;
 static NSHashTable *ICADStates, *ICADOwnedLayers;
@@ -127,7 +128,6 @@ static IMP ICADLayoutOriginal, ICADPackageOriginal, ICADImageOriginal, ICADMoveO
 static NSDictionary *ICADConfiguration;
 static ICDecorationFrames *ICADFrames, *ICADExpandedFrames;
 static ICDecorationAsset *ICADAsset, *ICADExpandedAsset;
-static BOOL ICADAnyFrames(void) { return ICADFrames != nil || ICADExpandedFrames != nil; }
 static NSString *ICADRequestID;
 // Installed presentation retains only its original, unextended lease while a
 // different generation awaits strict acknowledgement. It cannot adopt bytes.
@@ -160,6 +160,11 @@ static void ICADRefresh(void);
 @property(nonatomic, strong) ICDecorationFrames *frames;
 @property(nonatomic) double spin, phase, phaseTime, playback;
 @property(nonatomic) BOOL hasOpacity, heartbeatEnabled, synchronizedPlayback;
+@property(nonatomic) BOOL hasSuppressionMask;
+@property(nonatomic, strong) CALayer *originalSuppressionMask, *suppressionMask;
+@property(nonatomic) BOOL hasShapeMask;
+@property(nonatomic, strong) CALayer *originalShapeMask;
+@property(nonatomic, strong) CAShapeLayer *shapeMask;
 @property(nonatomic) float originalOpacity, appliedOpacity;
 @property(nonatomic) double heartbeatSpeed;
 @property(nonatomic) float heartbeatOpacity;
@@ -167,6 +172,8 @@ static void ICADRefresh(void);
 - (void)restoreHeartbeat;
 - (void)applyOpacity:(float)opacity;
 - (void)restoreOpacity;
+- (BOOL)applySuppression;
+- (void)restoreSuppression;
 - (void)prepareOpacityForNativeLayout;
 - (void)restoreGeometry;
 - (void)restoreShape;
@@ -198,7 +205,14 @@ static void ICADRefresh(void);
     if (!layer || objc_getAssociatedObject(layer, &ICADLayerKey) != self) return;
     if (self.hasRadius && layer.cornerRadius == self.appliedRadius) layer.cornerRadius = self.originalRadius;
     if (self.hasMasks && layer.masksToBounds == self.appliedMasks) layer.masksToBounds = self.originalMasks;
-    self.hasRadius = self.hasMasks = NO;
+    BOOL ownsMask=self.hasShapeMask && layer.mask == self.shapeMask;
+    // The native mask was intersected without changing its own geometry.
+    // Detach it before restoring that exact pointer, even after native reuse.
+    if (self.hasShapeMask && self.shapeMask.mask == self.originalShapeMask)
+        self.shapeMask.mask = nil;
+    if (ownsMask) layer.mask = self.originalShapeMask;
+    self.hasRadius = self.hasMasks = self.hasShapeMask = NO;
+    self.originalShapeMask = nil;
 }
 - (void)restoreRotation {
     CALayer *layer = self.layer;
@@ -248,7 +262,32 @@ static void ICADRefresh(void);
     if (self.hasOpacity && layer && objc_getAssociatedObject(layer, &ICADLayerKey) == self &&
         layer.opacity == self.appliedOpacity) layer.opacity = self.originalOpacity;
 }
+- (void)restoreSuppression {
+    CALayer *layer = self.layer;
+    if (!layer || objc_getAssociatedObject(layer, &ICADLayerKey) != self) return;
+    if (self.hasSuppressionMask && layer.mask == self.suppressionMask)
+        layer.mask = self.originalSuppressionMask;
+    self.hasSuppressionMask = NO; self.originalSuppressionMask = nil;
+}
+- (BOOL)applySuppression {
+    CALayer *layer = self.layer;
+    if (!layer || objc_getAssociatedObject(layer, &ICADLayerKey) != self) return NO;
+    if (!self.hasSuppressionMask || layer.mask != self.suppressionMask)
+        self.originalSuppressionMask = layer.mask;
+    if (!self.suppressionMask) {
+        self.suppressionMask = [CALayer layer];
+        self.suppressionMask.name = ICADSuppressionKey;
+        // An empty alpha mask isolates native pixels independently of any
+        // native contents/opacity presentation animation, without deleting it.
+        self.suppressionMask.backgroundColor = UIColor.clearColor.CGColor;
+    }
+    self.hasSuppressionMask = YES;
+    layer.mask = self.suppressionMask;
+    [self applyOpacity:0];
+    return layer.mask == self.suppressionMask && layer.opacity == self.appliedOpacity;
+}
 - (void)restoreOpacity {
+    [self restoreSuppression];
     [self restoreHeartbeat];
     CALayer *layer = self.layer;
     if (self.hasOpacity && layer && objc_getAssociatedObject(layer, &ICADLayerKey) == self &&
@@ -290,7 +329,7 @@ static void ICADRefresh(void);
 @property(nonatomic) BOOL expanded, left, transitionQueued, side, applying;
 @property(nonatomic, weak) UIView *identityHost, *identityPackage, *identityOwner;
 @property(nonatomic, weak) UIWindow *identityWindow;
-@property(nonatomic, strong) CALayer *clearArt;
+@property(nonatomic, strong) CALayer *clearArt, *clearArtContainer;
 @property(nonatomic, strong) ICDecorationAsset *presentedAsset;
 - (void)detachArt;
 - (void)restore;
@@ -310,11 +349,12 @@ static void ICADRefresh(void);
 }
 - (void)detachArt {
     [self.clearArt removeFromSuperlayer]; self.clearArt = nil;
+    [self.clearArtContainer removeFromSuperlayer]; self.clearArtContainer = nil;
 }
 - (void)dealloc {
-    CALayer *art = _clearArt;
+    CALayer *art = _clearArt, *container = _clearArtContainer;
     NSArray *snapshots = [_snapshots copy];
-    dispatch_block_t cleanup = ^{ [art removeFromSuperlayer]; for (ICADLayerSnapshot *snapshot in snapshots) [snapshot restore]; };
+    dispatch_block_t cleanup = ^{ [art removeFromSuperlayer]; [container removeFromSuperlayer]; for (ICADLayerSnapshot *snapshot in snapshots) [snapshot restore]; };
     if (NSThread.isMainThread) cleanup(); else dispatch_async(dispatch_get_main_queue(), cleanup);
 }
 @end
@@ -370,6 +410,28 @@ static void ICADDiagnose(unsigned reason, unsigned facts) {
     ++counts[reason]; ++total;
     NSLog(@"[IslandCanvas album] reason=%u facts=%u", reason, facts);
 }
+// Expanded backdrop isolation suppresses this exact artwork only, not its
+// accessory. Its own model zero is admissible solely with the installed live
+// asset, original lease, unchanged identities, and our sibling actually present.
+static BOOL ICADOwnsHiddenArtwork(UIView *root) {
+    ICADLayerSnapshot *snapshot=objc_getAssociatedObject(root.layer,&ICADLayerKey);
+    ICADState *state=snapshot.state;
+    CALayer *container=state.clearArtContainer;
+    return object_getClass(root)==ICADArtworkClass && snapshot && state.root==root &&
+        state.expanded && state.left && !state.side && ICADFresh() &&
+        [ICADConfiguration[@"enabled"] boolValue] &&
+        [ICADConfiguration[@"albumExpandedEnabled"] boolValue] &&
+        [ICADConfiguration[@"albumExpandedReplacementEnabled"] boolValue] &&
+        // Allow the installed zero during a verified backdrop ON->OFF commit;
+        // ICADApply below still recollects presentation and restores it in-place.
+        ICADExpandedFrames && state.presentedAsset==ICADExpandedAsset &&
+        state.identityHost==root.superview && state.identityWindow==root.window &&
+        snapshot.hasOpacity && snapshot.originalOpacity>.001 &&
+        snapshot.appliedOpacity==0 && root.layer.opacity==0 &&
+        container && container.superlayer==root.superview.layer &&
+        state.clearArt.superlayer==container && state.clearArt.contents &&
+        snapshot.hasSuppressionMask && root.layer.mask==snapshot.suppressionMask;
+}
 static UIView *ICADMatch(UIView *root) {
     if (object_getClass(root) != ICADArtworkClass || !ICADWindowClass ||
         object_getClass(root.window) != ICADWindowClass ||
@@ -379,7 +441,8 @@ static UIView *ICADMatch(UIView *root) {
     }
     BOOL reached = NO;
     for (UIView *view = root; view; view = view.superview) {
-        if (view.hidden || !isfinite(view.alpha) || view.alpha <= .001) return nil;
+        if (view.hidden || !isfinite(view.alpha) ||
+            (view.alpha <= .001 && !ICADOwnsHiddenArtwork(view))) return nil;
         if (view == root.window) { reached = YES; break; }
     }
     if (!reached) return nil;
@@ -465,7 +528,8 @@ static BOOL ICADSlotObjects(UIView *owner, UIView **leading, UIView **trailing, 
 static BOOL ICADVisibleInWindow(UIView *view, UIWindow *window) {
     if (!view || !window || object_getClass(window)!=ICADWindowClass || view.window!=window) return NO;
     for (unsigned depth=0;view && depth<32;++depth,view=view.superview) {
-        if (view.hidden || !isfinite(view.alpha) || view.alpha<=.001) return NO;
+        if (view.hidden || !isfinite(view.alpha) ||
+            (view.alpha<=.001 && !ICADOwnsHiddenArtwork(view))) return NO;
         if (view==window) return YES;
     }
     return NO;
@@ -639,6 +703,11 @@ static void ICADGeometry(ICADState *state, UIView *root, UIView *package) {
     }
     if (state.expanded) {
         [snapshot restoreGeometry];
+        // Root is now also owned for shape/suppression, so it stays seen even
+        // after scale/offset return to defaults. Release this geometry lease
+        // explicitly before recomputing; do not tear down its other ownership.
+        ICADLayerSnapshot *outerGeometry=objc_getAssociatedObject(root.layer,&ICADLayerKey);
+        if (outerGeometry.state==state) [outerGeometry restoreGeometry];
         if (![config[@"albumExpandedEnabled"] boolValue] || !state.left ||
             !ICADFiniteRect(root.bounds) || !ICADFiniteRect(package.bounds)) return;
         CGRect box = [package convertRect:package.bounds toView:root];
@@ -717,6 +786,38 @@ static void ICADApplyCircle(ICADLayerSnapshot *snapshot, BOOL enabled) {
     snapshot.appliedRadius = radius; snapshot.appliedMasks = YES;
     if (layer.cornerRadius != snapshot.appliedRadius) layer.cornerRadius = snapshot.appliedRadius;
     if (!layer.masksToBounds) layer.masksToBounds = YES;
+}
+// The exact artwork root may paint outside its named package leaves. Shape
+// that same authorized root for native albums too; no material is required.
+static BOOL ICADApplyNativeCircle(ICADState *state, UIView *root, UIView *package,
+                                  BOOL enabled) {
+    ICADLayerSnapshot *snapshot=ICADOwn(state,root.layer);
+    if (!enabled) { [snapshot restoreShape]; return YES; }
+    CGRect cover=[package convertRect:package.bounds toView:root];
+    ICAlbumNativeCircleGeometry circle=ICAlbumNativeCircleBounds(cover.origin.x,
+        cover.origin.y,cover.size.width,cover.size.height);
+    if (!circle.valid || !ICADFiniteRect(root.bounds)) { [snapshot restoreShape]; return NO; }
+    CALayer *layer=root.layer;
+    if (!snapshot.hasShapeMask || layer.mask!=snapshot.shapeMask) {
+        if (snapshot.hasShapeMask && snapshot.shapeMask.mask==snapshot.originalShapeMask)
+            snapshot.shapeMask.mask=nil;
+        snapshot.originalShapeMask=layer.mask;
+    }
+    if (!snapshot.shapeMask) snapshot.shapeMask=[CAShapeLayer layer];
+    CAShapeLayer *mask=snapshot.shapeMask;
+    mask.bounds=layer.bounds;
+    mask.position=CGPointMake(CGRectGetMidX(layer.bounds),CGRectGetMidY(layer.bounds));
+    mask.fillColor=UIColor.blackColor.CGColor;
+    mask.path=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(circle.x,circle.y,
+        circle.diameter,circle.diameter)].CGPath;
+    snapshot.hasShapeMask=YES;
+    // The circle's bounds/position are the target's local coordinates, so its
+    // native mask can be intersected unchanged in those same coordinates.
+    // Never attach a mask to two owners at once or mutate native geometry.
+    if (layer.mask!=mask) layer.mask=nil;
+    mask.mask=snapshot.originalShapeMask;
+    layer.mask=mask;
+    return layer.mask==mask;
 }
 static void ICADDecorateLayer(ICADState *state, CALayer *layer, int role) {
     if (!ICADSquare(layer.bounds.size.width, layer.bounds.size.height) || !ICADFiniteRect(layer.bounds)) return;
@@ -797,6 +898,45 @@ static void ICADDecorateLayer(ICADState *state, CALayer *layer, int role) {
         [layer addAnimation:animation forKey:ICADContentsKey];
     }
 }
+// Only expanded backdrop ON moves art outside the exact native artwork tree.
+// Mirror that root's model coordinates and original alpha; never modify its
+// accessory, and never let our own zero alpha make the sibling disappear.
+static BOOL ICADPlaceArt(ICADState *state, UIView *root, UIView *package,
+                          BOOL hideExpandedRoot, CALayer *art) {
+    ICADLayerSnapshot *outer=ICADOwn(state,root.layer);
+    CALayer *native=root.layer;
+    CGRect box=[package convertRect:package.bounds toView:root];
+    if (!ICADFiniteRect(box) || !ICADFiniteRect(native.bounds)) return NO;
+    CGFloat d=MIN(box.size.width,box.size.height);
+    if (hideExpandedRoot) {
+        // Unknown perspective/sublayer geometry is not a placement fallback.
+        if (!CATransform3DIsAffine(native.transform) ||
+            !CATransform3DIsIdentity(native.sublayerTransform) ||
+            !isfinite(native.position.x) || !isfinite(native.position.y) ||
+            !isfinite(native.anchorPoint.x) || !isfinite(native.anchorPoint.y) ||
+            !isfinite(native.zPosition) || !isfinite(native.anchorPointZ)) return NO;
+        CGAffineTransform transform=CATransform3DGetAffineTransform(native.transform);
+        if (!isfinite(transform.a) || !isfinite(transform.b) || !isfinite(transform.c) ||
+            !isfinite(transform.d) || !isfinite(transform.tx) || !isfinite(transform.ty)) return NO;
+        if (!state.clearArtContainer) state.clearArtContainer=[CALayer layer];
+        CALayer *container=state.clearArtContainer;
+        container.bounds=native.bounds; container.position=native.position;
+        container.anchorPoint=native.anchorPoint; container.anchorPointZ=native.anchorPointZ;
+        container.transform=native.transform; container.zPosition=native.zPosition;
+        container.opacity=outer.hasOpacity && native.opacity==outer.appliedOpacity ?
+            outer.originalOpacity : native.opacity;
+        if (!isfinite(container.opacity) || container.opacity<=.001) return NO;
+        [root.superview.layer insertSublayer:container above:native];
+        if (art.superlayer!=container) [container addSublayer:art];
+    } else {
+        [outer restoreOpacity];
+        if (art.superlayer!=native) [native insertSublayer:art above:package.layer];
+        [state.clearArtContainer removeFromSuperlayer]; state.clearArtContainer=nil;
+    }
+    art.bounds=CGRectMake(0,0,d,d);
+    art.position=CGPointMake(CGRectGetMidX(box),CGRectGetMidY(box));
+    return art.superlayer==(hideExpandedRoot ? state.clearArtContainer : native);
+}
 static void ICADApply(ICADState *state) {
     if (!state) return;
     if (state.applying) { if (ICADSampleDepth) ICADSampleReentered=YES; return; }
@@ -831,36 +971,52 @@ static void ICADApply(ICADState *state) {
         BOOL hideBackdrop = [ICADConfiguration[state.side ? @"albumSideHideBackdrop" :
             (state.expanded ? @"albumExpandedHideBackdrop" : @"albumHideBackdrop")] boolValue];
         BOOL transparent = ICAlbumBackdropAllowed(state.side,left,replace,stateFrames!=nil,hideBackdrop);
-        // Original-cover suppression is required for expanded replacement even
-        // when optional backdrop hiding is off: PNG alpha, circle masks and
-        // offsets must not reveal an independently rendered native cover.
+        // Private replacement pixels are independent of native presentation
+        // animations in compact, detached and authorized expanded-left modes.
         BOOL isolate = transparent || ICAlbumReplacementNeedsIsolation(state.expanded,left,replace,stateFrames!=nil);
+        BOOL hideExpandedRoot = transparent && state.expanded && left && !state.side;
         ICADLayerSnapshot *base = ICADOwn(state,package.layer);
+        ICADLayerSnapshot *outer = ICADOwn(state,root.layer);
+        if (isolate) [outer restoreShape];
         if (isolate) {
-            // Keep the original package intact. A private sibling replaces only
-            // this album package, not its accessory, the island, or any control.
-            CGRect box = [package convertRect:package.bounds toView:root];
-            if (!ICADFiniteRect(box)) { [state restore]; return; }
-            CGFloat d = MIN(box.size.width,box.size.height);
             CALayer *art = state.clearArt;
             if (!art) {
                 state.clearArt = art = [CALayer layer];
                 art.contentsGravity = kCAGravityResizeAspect;
             }
-            if (art.superlayer != root.layer) [root.layer insertSublayer:art above:package.layer];
-            art.bounds = CGRectMake(0,0,d,d);
-            art.position = CGPointMake(CGRectGetMidX(box),CGRectGetMidY(box));
+            if (!ICADPlaceArt(state,root,package,hideExpandedRoot,art)) { [state restore]; return; }
             NSString *circleKey = state.expanded ? @"albumExpandedCircle" : @"albumCircle";
             BOOL shapeEnabled = state.expanded ? [ICADConfiguration[@"albumExpandedEnabled"] boolValue] : [ICADConfiguration[@"albumEnabled"] boolValue];
             ICADDecorateLayer(state,art,2);
-            // Use the same owned shape path on the actually displayed art.
-            // Recompute after bounds/contents update; OFF restores its baseline.
             ICADApplyCircle(ICADOwn(state,art),shapeEnabled && [ICADConfiguration[circleKey] boolValue]);
-            if (!art.contents || art.superlayer != root.layer) { [state restore]; return; }
-            if (transparent) [base applyOpacity:0];
-            else [base restoreOpacity]; // Backdrop OFF restores only the package, not the cover leaves.
+            if (!art.contents || art.superlayer != (hideExpandedRoot ? state.clearArtContainer : root.layer)) {
+                [state restore]; return;
+            }
+            if (hideExpandedRoot) {
+                // This exact native artwork may also paint backing pixels or
+                // siblings of its package. The private art is outside it now.
+                [base restoreOpacity];
+                [outer restoreShape];
+                if (![outer applySuppression]) { [state restore]; return; }
+            } else {
+                [outer restoreOpacity];
+                if (transparent) {
+                    if (![base applySuppression]) { [state restore]; return; }
+                } else [base restoreOpacity];
+            }
         } else {
-            [base restoreOpacity]; [state detachArt];
+            [outer restoreOpacity]; [base restoreOpacity]; [state detachArt];
+            BOOL expandedCircle=ICAlbumNativeCircleAllowed(ICADFresh(),
+                [ICADConfiguration[@"enabled"] boolValue],
+                [ICADConfiguration[@"albumExpandedEnabled"] boolValue],
+                state.expanded,left,state.side,[ICADConfiguration[@"albumExpandedCircle"] boolValue]);
+            // Compact and detached share the existing album style, including
+            // native covers. No side selection/circle key or expanded linkage.
+            BOOL compactCircle=!state.expanded && [ICADConfiguration[@"albumEnabled"] boolValue] &&
+                [ICADConfiguration[@"albumCircle"] boolValue];
+            if (!ICADApplyNativeCircle(state,root,package,expandedCircle || compactCircle)) {
+                [state restore]; return;
+            }
         }
         // Breadth-first: <=20 nodes at EACH depth, depth 0..7, <=160 total.
         // Restore never reuses this bounded discovery tree.
@@ -880,7 +1036,8 @@ static void ICADApply(ICADState *state) {
                     // all other package layers (including its backdrop) intact.
                     ICADLayerSnapshot *cover=ICADOwn(state,layer);
                     [cover restoreRotation]; [cover restoreContents];
-                    [cover restoreShape]; [cover applyOpacity:0];
+                    [cover restoreShape];
+                    if (![cover applySuppression]) { [state restore]; return; }
                     ++artworkRoles;
                 } else if (!isolate && role) {
                     if (role==2 || role==-2) ++artworkRoles;
@@ -924,6 +1081,9 @@ static void ICADRefresh(void) {
 static void ICADPrepareNativeLayout(ICADState *state) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     for (ICADLayerSnapshot *snapshot in state.snapshots) {
+        // Native code does not own/read our art. Restoring its model contents
+        // to its initial nil during UIKit layout creates an avoidable gap.
+        if (snapshot.layer == state.clearArt) continue;
         [snapshot restoreGeometry]; [snapshot prepareOpacityForNativeLayout];
         // Expose native MODEL contents/shape for layout's reads, without
         // removing owned presentation animations or their phase. Reapply in
@@ -997,7 +1157,7 @@ static void ICADAfter(ICADState *state) {
     ICADApply(state);
     // A minimal/leading hand-off can finish after this layout. Re-evaluate
     // the current host, never a retained old material or lease.
-    if (state.transitionQueued || !state.root.window || !ICADAnyFrames() || !ICADFresh()) return;
+    if (state.transitionQueued || !state.root.window || !ICADFresh()) return;
     state.transitionQueued = YES;
     __weak ICADState *weakState = state;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1014,14 +1174,14 @@ static void ICADLayout(id object, SEL command) {
     @finally { ICADAfter(state); if (main) [CATransaction commit]; }
 }
 static void ICADPackage(id object, SEL command) {
-    BOOL transaction = NSThread.isMainThread && ICADAnyFrames() && ICADFresh();
+    BOOL transaction = NSThread.isMainThread && ICADFresh();
     if (transaction) { [CATransaction begin]; [CATransaction setDisableActions:YES]; }
     ICADState *state = ICADBefore(object, YES);
     @try { ((void (*)(id, SEL))ICADPackageOriginal)(object, command); }
     @finally { ICADAfter(state); if (transaction) [CATransaction commit]; }
 }
 static void ICADImage(id object, SEL command, id image, BOOL animated) {
-    BOOL transaction = NSThread.isMainThread && ICADAnyFrames() && ICADFresh();
+    BOOL transaction = NSThread.isMainThread && ICADFresh();
     if (transaction) { [CATransaction begin]; [CATransaction setDisableActions:YES]; }
     ICADState *state = ICADBefore(object, YES);
     @try {
@@ -1038,7 +1198,7 @@ static void ICADImage(id object, SEL command, id image, BOOL animated) {
     @finally { ICADAfter(state); if (transaction) [CATransaction commit]; }
 }
 static void ICADMove(id object, SEL command) {
-    BOOL transaction = NSThread.isMainThread && ICADAnyFrames() && ICADFresh();
+    BOOL transaction = NSThread.isMainThread && ICADFresh();
     if (transaction) { [CATransaction begin]; [CATransaction setDisableActions:YES]; }
     ICADState *state = ICADBefore(object, YES);
     @try { ((void (*)(id, SEL))ICADMoveOriginal)(object, command); }

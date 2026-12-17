@@ -95,8 +95,10 @@ class StyleContinuity(unittest.TestCase):
     def test_expired_lease_and_identity_mutations_are_rejected(self):
         for token in ('fresh','enabled','module','replace','sameHost','sameAsset','frames'):
             expression='fresh && enabled && module && replace && sameHost && sameAsset && frames'
-            changed=H.replace(expression,expression.replace(token,'1'))
-            changed=changed.replace('return fresh', '(void)'+token+'; return fresh') if token!='fresh' else changed.replace('return 1 &&','(void)fresh; return 1 &&')
+            # Mutate only the production keep-installed body, not a different
+            # helper that also begins with `return fresh`.
+            changed=H.replace('return '+expression+';',
+                '(void)'+token+'; return '+expression.replace(token,'1')+';')
             with self.subTest(mutation=token):
                 self.assertNotEqual(execute(changed,'-O2').returncode,0)
 
