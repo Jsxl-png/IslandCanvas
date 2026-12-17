@@ -104,11 +104,11 @@ links = [item for item in root_items if item.get("cell") == "PSLinkCell"]
 require(len(links) == 7, "preserve existing seven homepage routes")
 require([item.get("detail") for item in links] == [
     "ICCompactListController", "ICExpandedListController", "ICExpandedAlbumStyleListController",
-    "ICRecordingStyleListController", "ICAlbumStyleListController", "ICVideoBackgroundListController",
+    "ICAlbumStyleListController", "ICRecordingStyleListController", "ICVideoBackgroundListController",
     "ICNotificationFlightListController"])
 require([item.get("label") for item in links] == [
-    "缩小态独立设置", "展开态独立设置", "展开态专辑独立设置", "录屏点样式独立设置",
-    "专辑样式独立设置", "灵动岛视频背景", "通知弹幕独立设置"], "only the video homepage label is renamed")
-require(ROOT_PLIST["title"] == "鹏的灵动岛跳舞" and PLIST["title"] == "灵动岛视频背景")
+    "右侧波形独立设置", "展开波形独立设置", "展开专辑独立设置", "专辑样式独立设置",
+    "录屏样式独立设置", "视频背景独立设置", "通知弹幕独立设置"], "reviewed homepage labels and album/recording order")
+require(ROOT_PLIST["title"] == "鹏的灵动岛跳舞" and PLIST["title"] == "视频背景独立设置")
 require(not any(word in str(PLIST) for word in ("DynamicFX", "作者", "授权码", "激活")))
 print("video-background-independent-ui: OK")

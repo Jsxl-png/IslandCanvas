@@ -13,6 +13,7 @@ FOUNDATION_EXPORT NSString * const ICDecorationsChangedNotification;
     X(albumModuleEnabled, NO) X(albumEnabled, NO) X(albumReplacementEnabled, NO) \
     X(albumExpandedReplacementEnabled, YES) X(albumExpandedSyncPlayback, NO) \
     X(albumExpandedHeartbeatEnabled, NO) X(albumExpandedEnabled, NO) X(albumHideBackdrop, NO) \
+    X(albumSideHideBackdrop, NO) \
     X(albumSyncPlayback, NO) X(albumHeartbeatEnabled, NO) \
     X(albumCircle, YES) X(albumRotation, YES) \
     X(albumExpandedCircle, NO) X(albumExpandedRotation, NO) \
@@ -34,6 +35,7 @@ FOUNDATION_EXPORT NSString * const ICDecorationsChangedNotification;
     X(albumHeartbeatSpeed, 1.0, 0.1, 3.0) \
     X(albumLeftScale, 1.0, 0.5, 1.5) \
     X(albumRightScale, 1.0, 0.5, 1.5) \
+    X(albumSideScale, 1.0, 0.5, 1.5) \
     X(albumLeftOffset, 0.0, -5.0, 5.0) \
     X(albumExpandedRightScale, 1.0, 0.5, 5.0) \
     X(albumExpandedHeartbeatSpeed, 1.0, 0.1, 3.0) \

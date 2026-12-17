@@ -192,7 +192,7 @@ class ExpandedPreferencesContracts(unittest.TestCase):
                  if item.get('detail') == 'ICExpandedListController']
         self.assertEqual(len(links), 1)
         self.assertEqual(links[0]['cell'], 'PSLinkCell')
-        self.assertEqual(links[0]['label'], '展开态独立设置')
+        self.assertEqual(links[0]['label'], '展开波形独立设置')
         self.assertNotIn('key', links[0])
         self.assertNotIn('enabled', links[0])
         self.assertEqual([(item['label'], item['cell']) for item in COMPACT_PLIST['items']
@@ -279,7 +279,7 @@ class ExpandedPreferencesContracts(unittest.TestCase):
     def test_parent_lifecycle_refresh_and_dynamic_slider_height_are_inherited(self):
         lifecycle = method(EXPANDED, '- (void)viewDidLoad')
         self.assertIn('[super viewDidLoad];', lifecycle)
-        self.assertIn('self.title = @"展开态独立设置";', lifecycle)
+        self.assertIn('self.title = @"展开波形独立设置";', lifecycle)
         specifiers = method(EXPANDED, '- (NSMutableArray *)specifiers')
         self.assertIn('loadSpecifiersFromPlistName:@"Expanded" target:self', specifiers)
         self.assertIn('return [super specifiers];', specifiers)

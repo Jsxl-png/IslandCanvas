@@ -59,7 +59,7 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
         stopKeys = [NSSet setWithArray:@[@"enabled", @"recordingEnabled", @"heartbeatEnabled",
             @"albumModuleEnabled", @"albumEnabled", @"albumReplacementEnabled", @"albumExpandedEnabled",
             @"albumExpandedReplacementEnabled", @"albumExpandedSyncPlayback", @"albumExpandedHeartbeatEnabled",
-            @"albumHideBackdrop", @"albumRotation", @"albumExpandedRotation", @"albumExpandedHideBackdrop", @"albumExpandedRotationDirection", @"albumExpandedOpacity",
+            @"albumHideBackdrop", @"albumSideHideBackdrop", @"albumRotation", @"albumExpandedRotation", @"albumExpandedHideBackdrop", @"albumExpandedRotationDirection", @"albumExpandedOpacity",
             @"albumSyncPlayback", @"albumHeartbeatEnabled", @"rotationDirection", @"albumRotationDirection"]];
     });
     return [stopKeys containsObject:key] && [value doubleValue] == 0;
@@ -104,8 +104,8 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     if (!self.decorationSnapshot) self.decorationSnapshot = ICDecorationDefaults();
-    self.title = [self.pageName isEqualToString:@"ExpandedAlbumStyle"] ? @"展开态专辑独立设置" :
-        ([self.pageName isEqualToString:@"AlbumStyle"] ? @"专辑样式独立设置" : @"录屏点样式独立设置");
+    self.title = [self.pageName isEqualToString:@"ExpandedAlbumStyle"] ? @"展开专辑独立设置" :
+        ([self.pageName isEqualToString:@"AlbumStyle"] ? @"专辑样式独立设置" : @"录屏样式独立设置");
     __weak typeof(self) weakSelf = self;
     int token = -1;
     if (notify_register_dispatch(ICDecorationsChangedNotification.UTF8String, &token,

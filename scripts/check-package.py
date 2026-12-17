@@ -24,6 +24,27 @@ def require(condition, message='Package contract failed'):
         raise ValueError(message)
 
 
+def check_home_settings(document):
+    require(isinstance(document, dict) and isinstance(document.get('items'), list), 'Invalid homepage')
+    require(document.get('title') == '鹏的灵动岛跳舞', 'Homepage branding changed')
+    routes = [
+        ('Compact', '右侧波形独立设置'),
+        ('Expanded', '展开波形独立设置'),
+        ('ExpandedAlbumStyle', '展开专辑独立设置'),
+        ('AlbumStyle', '专辑样式独立设置'),
+        ('RecordingStyle', '录屏样式独立设置'),
+        ('VideoBackground', '视频背景独立设置'),
+        ('NotificationFlight', '通知弹幕独立设置'),
+    ]
+    require(all(isinstance(item, dict) for item in document['items']), 'Invalid homepage item')
+    links = [item for item in document['items'] if item.get('cell') == 'PSLinkCell']
+    require([(item.get('detail'), item.get('label'), item.get('ICHomeIcon')) for item in links] ==
+            [('IC' + route + 'ListController', label, route) for route, label in routes],
+            'Wrong homepage labels/order/routes/icons')
+    require(not any('key' in item or 'action' in item for item in document['items']),
+            'Homepage must remain navigation-only')
+
+
 def check_postinst(path, expected=None):
     require(path.is_file() and not path.is_symlink(), 'Missing regular control/postinst')
     mode = stat.S_IMODE(path.stat().st_mode)
@@ -234,10 +255,7 @@ def check(scheme, deb):
         require(not (bundle / 'Decorations.plist').exists(), 'Obsolete intermediate settings page')
         require(not any(x.get('action') == 'openExpandedAlbumStyle' for x in album['items']), 'Nested link')
         home = plistlib.loads((bundle / 'Root.plist').read_bytes())
-        routes = ['Compact', 'Expanded', 'ExpandedAlbumStyle', 'RecordingStyle', 'AlbumStyle', 'VideoBackground', 'NotificationFlight']
-        links = [x for x in home['items'] if x.get('cell') == 'PSLinkCell']
-        require([(x.get('detail'), x.get('ICHomeIcon')) for x in links] ==
-                [('IC'+r+'ListController', r) for r in routes], 'Wrong direct settings routes/icons')
+        check_home_settings(home)
         require(not (bundle / 'NotificationFlight.plist').exists(),
                 'Notification settings page is a dynamic controller, not a specifier plist')
         video_settings = plistlib.loads((bundle / 'VideoBackground.plist').read_bytes())

@@ -43,6 +43,10 @@ typedef ICVideoBackgroundLibraryScope ICVideoBackgroundScope;
  * fixed at 1x. */
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *ICVideoBackgroundDefaults(void);
 FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable ICVideoBackgroundReadSettings(void);
+/* Same fail-closed read, with a value-free failure reason for the settings UI.
+ * Empty schema-key copies are valid; failed sync/copy/schema checks are not. */
+FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable ICVideoBackgroundReadSettingsWithError(
+    NSError * _Nullable * _Nullable error);
 FOUNDATION_EXPORT BOOL ICVideoBackgroundWriteSettings(NSDictionary *patch,
     NSError * _Nullable * _Nullable error);
 FOUNDATION_EXPORT NSString *ICVideoBackgroundSelectionKeyForScope(ICVideoBackgroundLibraryScope scope,
@@ -66,6 +70,13 @@ typedef void (^ICVideoBackgroundImportCompletion)(NSString * _Nullable identifie
  * completion is always delivered on main. */
 FOUNDATION_EXPORT void ICVideoBackgroundImportURL(NSURL *url,
     ICVideoBackgroundLibraryScope scope, ICVideoBackgroundImportCompletion completion);
+/* UI cancellation lease: evaluated on the serial worker before staging and
+ * immediately before final linkat commit. Must not touch UIKit; nil preserves
+ * the legacy API. A rejected commit cleans its staging files, not other assets. */
+typedef BOOL (^ICVideoBackgroundImportAuthorization)(void);
+FOUNDATION_EXPORT void ICVideoBackgroundImportAuthorizedURL(NSURL *url,
+    ICVideoBackgroundLibraryScope scope, ICVideoBackgroundImportAuthorization _Nullable authorization,
+    ICVideoBackgroundImportCompletion completion);
 FOUNDATION_EXPORT BOOL ICVideoBackgroundDeleteMaterial(ICVideoBackgroundLibraryScope scope,
     NSString *identifier, NSError * _Nullable * _Nullable error);
 FOUNDATION_EXPORT NSURL * _Nullable ICVideoBackgroundMaterialURL(

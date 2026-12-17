@@ -204,7 +204,7 @@ static NSDictionary *ICExpandedPreferenceDefaults(void) {
 @implementation ICExpandedListController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"展开态独立设置";
+    self.title = @"展开波形独立设置";
 }
 - (NSMutableArray *)specifiers {
     if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:@"Expanded" target:self];

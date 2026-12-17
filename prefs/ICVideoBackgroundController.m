@@ -18,6 +18,12 @@ static dispatch_queue_t ICVBPreferencesQueue(void) {
     dispatch_once(&once, ^{ queue=dispatch_queue_create("com.jsxl.islandcanvas.videobackground.preferences",DISPATCH_QUEUE_SERIAL); });
     return queue;
 }
+// Pure authorization decision, also executed by host C fault-injection tests.
+static int ICVBMaterialTicketValid(int readable, unsigned long long generation,
+    unsigned long long ticket, long activeScope, long requestedScope) {
+    return readable && generation == ticket && activeScope == requestedScope;
+}
+
 static BOOL ICVBSharedBackground(NSDictionary *settings) {
     return [settings[@"sharedBackground"] ?: settings[@"shareBackground"] ?: @YES boolValue];
 }
@@ -290,13 +296,15 @@ static NSArray<NSDictionary *> *ICVBInstalledApplications(NSString **failure) {
 @implementation ICVideoBackgroundController
 - (NSMutableArray *)specifiers {
     if(!self.allVideoSpecifiers)self.allVideoSpecifiers=[self loadSpecifiersFromPlistName:@"VideoBackground" target:self];
+    for (PSSpecifier *specifier in self.allVideoSpecifiers) {
+        if ([[specifier propertyForKey:@"key"] length]) [specifier setProperty:@(self.videoLoaded) forKey:@"enabled"];
+    }
     _specifiers=[self.allVideoSpecifiers mutableCopy];
     return _specifiers;
 }
 - (void)viewDidLoad {
-    self.videoSnapshot=ICVideoBackgroundDefaults();
     [super viewDidLoad];
-    self.title=@"灵动岛视频背景";
+    self.title=@"视频背景独立设置";
     NSString *version=[NSBundle bundleForClass:self.class].infoDictionary[@"CFBundleShortVersionString"];
     for(PSSpecifier *specifier in self.allVideoSpecifiers){
         if([specifier.name isEqualToString:@"关于"]){
@@ -307,19 +315,7 @@ static NSArray<NSDictionary *> *ICVBInstalledApplications(NSString **failure) {
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    NSUInteger revision=++self.videoRevision;
-    __weak typeof(self) weakSelf=self;
-    dispatch_async(ICVBPreferencesQueue(), ^{
-        NSDictionary *snapshot=ICVideoBackgroundReadSettings();
-        dispatch_async(dispatch_get_main_queue(), ^{
-            typeof(self) self=weakSelf;
-            if (!self || revision!=self.videoRevision) return;
-            self.videoLoaded=snapshot!=nil;
-            self.videoSnapshot=snapshot?:ICVideoBackgroundDefaults();
-            [self reloadSpecifiers];
-            if (!snapshot) ICVBPresentError(self,@"无法安全读取独立配置；没有更改其他功能。");
-        });
-    });
+    [self reloadConfiguration];
 }
 - (void)viewWillDisappear:(BOOL)animated {
     ++self.videoRevision;
@@ -336,11 +332,31 @@ static NSArray<NSDictionary *> *ICVBInstalledApplications(NSString **failure) {
     if(!self.videoLoaded){ICVBPresentError(self,@"独立设置尚未读取完成，请稍后重试。");[self reloadSpecifiers];return;}
     if([key isEqualToString:@"opacity"]){double n=[value doubleValue];if(!isfinite(n))return;value=@(fmin(1,fmax(0,n)));}
     if([key isEqualToString:@"triggerMode"]){if(![value isKindOfClass:NSNumber.class]||CFGetTypeID((__bridge CFTypeRef)value)==CFBooleanGetTypeID()||CFNumberIsFloatType((__bridge CFNumberRef)value)||[value integerValue]<0||[value integerValue]>2){ICVBPresentError(self,@"触发模式无效，原设置未更改。");return;} value=@([value integerValue]);}
-    NSMutableDictionary *optimistic=[self.videoSnapshot mutableCopy]; optimistic[key]=value; self.videoSnapshot=optimistic;
+    // Keep videoSnapshot as the last verified snapshot; do not publish optimistic values.
+    self.videoLoaded=NO;
+    self.navigationItem.prompt=@"正在保存独立配置…";
+    [self reloadSpecifiers];
     NSUInteger revision=++self.videoRevision; NSDictionary *patch=@{key:value}; __weak typeof(self) weakSelf=self;
-    dispatch_async(ICVBPreferencesQueue(), ^{ NSError *error=nil; BOOL ok=ICVideoBackgroundWriteSettings(patch,&error); NSDictionary *snapshot=ICVideoBackgroundReadSettings(); dispatch_async(dispatch_get_main_queue(), ^{
-        typeof(self) self=weakSelf;if(!self)return;if(revision==self.videoRevision){self.videoSnapshot=snapshot?:ICVideoBackgroundDefaults();self.videoLoaded=snapshot!=nil;[self reloadSpecifiers];}
-        if(!ok)ICVBPresentError(self,error.localizedDescription?:@"保存失败；请重新读取设置。"); }); });
+    dispatch_async(ICVBPreferencesQueue(), ^{
+        NSError *writeError=nil, *readError=nil;
+        BOOL ok=ICVideoBackgroundWriteSettings(patch,&writeError);
+        NSDictionary *snapshot=ok?ICVideoBackgroundReadSettingsWithError(&readError):nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) self=weakSelf;
+            if (!self || revision!=self.videoRevision) return;
+            self.videoLoaded=ok && snapshot!=nil;
+            if (self.videoLoaded) {
+                self.videoSnapshot=snapshot;
+                self.navigationItem.prompt=nil;
+            } else if (!ok) {
+                self.navigationItem.prompt=[NSString stringWithFormat:@"保存失败：%@；已保留最近一次成功读取的设置，请重新读取。",writeError.localizedDescription?:@"无法写入独立配置。"];
+            } else {
+                self.navigationItem.prompt=[NSString stringWithFormat:@"已保存，但无法验证配置：%@；已暂停编辑，请重新读取。",readError.localizedDescription?:@"无法读取独立配置。"];
+            }
+            [self reloadSpecifiers];
+            if (!self.videoLoaded) ICVBPresentError(self,self.navigationItem.prompt);
+        });
+    });
 }
 - (void)openLibrary { [self openMainLibrary]; }
 - (void)openMainLibrary { [self.navigationController pushViewController:[[ICVideoBackgroundLibraryController alloc]initWithScope:ICVideoBackgroundLibraryScopeMain] animated:YES]; }
@@ -362,9 +378,27 @@ static NSArray<NSDictionary *> *ICVBInstalledApplications(NSString **failure) {
 - (void)openExpandedMaterialDirectory { [ICVideoBackgroundLibraryController openDirectoryForScope:ICVideoBackgroundLibraryScopeExpanded presentingFrom:self]; }
 - (void)openSideMaterialDirectory { [ICVideoBackgroundLibraryController openDirectoryForScope:ICVideoBackgroundLibraryScopeSide presentingFrom:self]; }
 - (void)reloadConfiguration {
-    if(!self.videoLoaded){[self viewWillAppear:NO];return;}
+    self.videoLoaded=NO;
+    self.navigationItem.prompt=@"正在读取独立配置…";
+    [self reloadSpecifiers];
     NSUInteger revision=++self.videoRevision; __weak typeof(self) weakSelf=self;
-    dispatch_async(ICVBPreferencesQueue(),^{NSDictionary *snapshot=ICVideoBackgroundReadSettings();dispatch_async(dispatch_get_main_queue(),^{typeof(self) self=weakSelf;if(!self||revision!=self.videoRevision)return;self.videoSnapshot=snapshot?:ICVideoBackgroundDefaults();self.videoLoaded=snapshot!=nil;[self reloadSpecifiers];if(!snapshot)ICVBPresentError(self,@"无法安全重新读取独立配置；没有更改其他功能。");});});
+    dispatch_async(ICVBPreferencesQueue(), ^{
+        NSError *readError=nil;
+        NSDictionary *snapshot=ICVideoBackgroundReadSettingsWithError(&readError);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) self=weakSelf;
+            if (!self || revision!=self.videoRevision) return;
+            self.videoLoaded=snapshot!=nil;
+            if (snapshot) {
+                self.videoSnapshot=snapshot;
+                self.navigationItem.prompt=nil;
+            } else {
+                self.navigationItem.prompt=[NSString stringWithFormat:@"配置读取失败：%@；已暂停编辑，可重新读取。",readError.localizedDescription?:@"无法读取独立配置。"];
+            }
+            [self reloadSpecifiers];
+            if (!snapshot) ICVBPresentError(self,self.navigationItem.prompt);
+        });
+    });
 }
 @end
 
@@ -474,16 +508,21 @@ static UIImage *ICVBVideoThumbnail(NSURL *url) {
 static NSURL *ICVBStablePhotoCopy(NSURL *source,NSString *typeIdentifier,NSError **error);
 @interface ICVideoBackgroundLibraryController () <UICollectionViewDataSource,UICollectionViewDelegate,UICollectionViewDelegateFlowLayout,UIDocumentPickerDelegate,PHPickerViewControllerDelegate>
 @property(nonatomic) ICVideoBackgroundLibraryScope requestedScope;
-@property(nonatomic) ICVideoBackgroundLibraryScope activeScope;
+@property(atomic) ICVideoBackgroundLibraryScope activeScope;
 @property(nonatomic,copy) NSArray<NSDictionary *> *materials;
 @property(nonatomic,copy) NSString *selectedID;
 @property(nonatomic,strong) NSDictionary *settings;
 @property(nonatomic,strong) UICollectionView *grid;
 @property(nonatomic,strong) NSCache<NSString *,UIImage *> *thumbnails;
 @property(nonatomic,strong) NSOperationQueue *thumbnailQueue;
-@property(nonatomic) NSUInteger generation;
+@property(atomic) NSUInteger generation;
 @property(nonatomic) BOOL busy;
 @property(nonatomic) BOOL editingMaterials;
+@property(nonatomic) BOOL loadingMaterials;
+@property(nonatomic,copy) NSString *libraryError;
+@property(nonatomic,weak) UIViewController *materialPicker;
+@property(nonatomic) NSUInteger pickerGeneration;
+@property(nonatomic) ICVideoBackgroundLibraryScope pickerScope;
 @end
 @implementation ICVideoBackgroundLibraryController
 - (instancetype)initWithScope:(ICVideoBackgroundLibraryScope)scope {
@@ -499,20 +538,59 @@ static NSURL *ICVBStablePhotoCopy(NSURL *source,NSString *typeIdentifier,NSError
     self.grid.backgroundColor=UIColor.clearColor; self.grid.dataSource=self; self.grid.delegate=self; [self.grid registerClass:ICVBVideoGridCell.class forCellWithReuseIdentifier:@"videoGrid"];
     UILongPressGestureRecognizer *hold=[[UILongPressGestureRecognizer alloc]initWithTarget:self action:@selector(longPressGrid:)]; hold.minimumPressDuration=.48; [self.grid addGestureRecognizer:hold];
     [self.view addSubview:self.grid]; [NSLayoutConstraint activateConstraints:@[[self.grid.topAnchor constraintEqualToAnchor:self.view.topAnchor],[self.grid.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],[self.grid.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],[self.grid.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor]]];
-    self.grid.backgroundView=[self emptyView];
+    self.grid.backgroundView=[self statusViewWithText:@"正在读取视频背景配置和素材库…"];
     [self updateNavigation];
 }
+- (UIView *)statusViewWithText:(NSString *)text {
+    UILabel *label=[UILabel new]; label.text=text; label.textAlignment=NSTextAlignmentCenter; label.numberOfLines=0; label.textColor=UIColor.secondaryLabelColor; return label;
+}
 - (UIView *)emptyView {
-    UILabel *label=[UILabel new]; label.text=@"暂无视频或图片素材\n点右上角 + 从照片或文件导入"; label.textAlignment=NSTextAlignmentCenter; label.numberOfLines=0; label.textColor=UIColor.secondaryLabelColor; return label;
+    return [self statusViewWithText:@"暂无视频或图片素材\n点右上角 + 从照片或文件导入"];
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    if (!self.busy) [self refreshMaterials];
+    if (!self.busy && !self.materialPicker) [self refreshMaterials];
 }
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
-    ++self.generation;
+    // Presenting this controller's own picker is not a navigation revocation.
+    BOOL ownsPicker=self.materialPicker && self.presentedViewController==self.materialPicker &&
+        !self.isMovingFromParentViewController && !self.navigationController.isBeingDismissed;
+    if (!ownsPicker) {
+        ++self.generation; self.settings=nil; self.loadingMaterials=NO;
+        self.busy=NO; self.materialPicker=nil; self.editingMaterials=NO;
+    }
     [self.thumbnailQueue cancelAllOperations];
+}
+- (BOOL)materialTicket:(NSUInteger)ticket scope:(ICVideoBackgroundLibraryScope)scope {
+    return ICVBMaterialTicketValid(self.settings!=nil && !self.loadingMaterials,
+        self.generation,ticket,self.activeScope,scope) && !self.isMovingFromParentViewController &&
+        !self.isBeingDismissed && (!self.navigationController || self.navigationController.topViewController==self);
+}
+- (BOOL)queuedMaterialTicket:(NSUInteger)ticket scope:(ICVideoBackgroundLibraryScope)scope {
+    // Queue-side cancellation only reads atomic scalar state, never UIKit.
+    return ICVBMaterialTicketValid(1,self.generation,ticket,self.activeScope,scope);
+}
+- (BOOL)authorizeMaterialCommit:(NSUInteger)ticket scope:(ICVideoBackgroundLibraryScope)scope {
+    // Called on the import worker, including after a potentially long transcode.
+    return [self queuedMaterialTicket:ticket scope:scope] &&
+        ICVideoBackgroundReadSettingsWithError(NULL)!=nil &&
+        [self queuedMaterialTicket:ticket scope:scope];
+}
+- (BOOL)containsMaterialID:(NSString *)identifier {
+    for (NSDictionary *item in self.materials) if ([item[@"id"] isEqualToString:identifier]) return YES;
+    return NO;
+}
+- (void)materialReadOnly:(NSString *)message {
+    ++self.generation;
+    self.settings=nil; self.editingMaterials=NO; self.loadingMaterials=NO;
+    self.libraryError=message;
+    self.navigationItem.prompt=@"读取失败 · 只读；可后退或点重试";
+    self.grid.backgroundView=[self statusViewWithText:message];
+    self.grid.backgroundView.hidden=self.materials.count>0;
+    [self.thumbnailQueue cancelAllOperations];
+    [self.grid reloadData]; [self updateNavigation];
+    ICVBPresentError(self,message);
 }
 - (NSString *)selectedKeyForScope:(ICVideoBackgroundLibraryScope)scope {
     if(scope==ICVideoBackgroundLibraryScopeMain||scope==ICVideoBackgroundLibraryScopeSide||scope==ICVideoBackgroundLibraryScopeLockScreen)
@@ -520,25 +598,45 @@ static NSURL *ICVBStablePhotoCopy(NSURL *source,NSString *typeIdentifier,NSError
     return ICVideoBackgroundSelectionKeyForScope(scope,scope==ICVideoBackgroundLibraryScopeShared);
 }
 - (void)refreshMaterials {
+    if (self.busy) return;
     NSUInteger generation=++self.generation;
     ICVideoBackgroundLibraryScope requestedScope=self.requestedScope;
     self.settings=nil;
+    self.loadingMaterials=YES;
+    self.libraryError=nil;
+    self.editingMaterials=NO;
+    self.navigationItem.prompt=@"正在读取视频背景配置和素材库…";
+    self.grid.backgroundView=[self statusViewWithText:self.navigationItem.prompt];
+    self.grid.backgroundView.hidden=self.materials.count>0;
     [self updateNavigation];
+    [self.grid reloadData];
     [self.thumbnailQueue cancelAllOperations];
     __weak typeof(self) weakSelf=self;
     dispatch_async(ICVBPreferencesQueue(), ^{
-        NSDictionary *settings=ICVideoBackgroundReadSettings();
+        NSError *readError=nil;
+        NSDictionary *settings=ICVideoBackgroundReadSettingsWithError(&readError);
         ICVideoBackgroundLibraryScope scope=requestedScope;
         /* New video UI owns Main/Side/LockScreen scopes. Legacy sharedBackground
          * remapping remains only for the old compact/expanded compatibility entry. */
-        if (requestedScope!=ICVideoBackgroundLibraryScopeMain &&
+        if (settings && requestedScope!=ICVideoBackgroundLibraryScopeMain &&
             requestedScope!=ICVideoBackgroundLibraryScopeSide &&
             requestedScope!=ICVideoBackgroundLibraryScopeLockScreen &&
             ICVBSharedBackground(settings)) scope=ICVideoBackgroundLibraryScopeShared;
         NSArray *items=settings?ICVideoBackgroundListMaterials(scope):nil;
         dispatch_async(dispatch_get_main_queue(), ^{ typeof(self) self=weakSelf; if(!self||generation!=self.generation)return;
-            if (scope!=self.activeScope || !items.count) self.editingMaterials=NO;
-            self.settings=items?settings:nil; self.activeScope=scope; self.materials=items?:@[];
+            self.loadingMaterials=NO;
+            if (!settings || !items) {
+                // Leave the last successful material/selection snapshot intact and read-only.
+                self.libraryError=!settings?[NSString stringWithFormat:@"配置读取失败：%@",readError.localizedDescription?:@"无法读取独立配置。"]:@"素材库读取失败；无法列出素材，未更改当前选择。";
+                self.navigationItem.prompt=@"读取失败 · 只读；可后退或点重试";
+                self.grid.backgroundView=[self statusViewWithText:[NSString stringWithFormat:@"%@\n当前只读，点右上角重试；也可返回。",self.libraryError]];
+                self.grid.backgroundView.hidden=self.materials.count>0;
+                [self.grid reloadData];
+                [self updateNavigation];
+                ICVBPresentError(self,self.libraryError);
+                return;
+            }
+            self.settings=settings; self.activeScope=scope; self.materials=items;
             if(scope==ICVideoBackgroundLibraryScopeMain||scope==ICVideoBackgroundLibraryScopeSide||scope==ICVideoBackgroundLibraryScopeLockScreen)
                 self.selectedID=ICVideoBackgroundSelectedIDForIndependentScope(self.settings,scope)?:@"";
             else self.selectedID=self.settings[[self selectedKeyForScope:scope]]?:@"";
@@ -550,8 +648,11 @@ static NSURL *ICVBStablePhotoCopy(NSURL *source,NSString *typeIdentifier,NSError
                 case ICVideoBackgroundLibraryScopeExpanded:self.title=@"展开态视频素材";break;
                 default:self.title=@"共享视频背景素材";break;
             }
-            self.grid.backgroundView.hidden=self.materials.count>0; [self.grid reloadData]; [self updateNavigation];
-            if(!settings||!items)ICVBPresentError(self,@"无法读取视频背景配置或素材库。");
+            self.navigationItem.prompt=nil;
+            self.libraryError=nil;
+            self.grid.backgroundView=self.materials.count?nil:[self emptyView];
+            [self.grid reloadData];
+            [self updateNavigation];
         });
     });
 }
@@ -559,11 +660,17 @@ static NSURL *ICVBStablePhotoCopy(NSURL *source,NSString *typeIdentifier,NSError
     UIBarButtonItem *add=[[UIBarButtonItem alloc]initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(importOptions)];
     add.enabled=self.settings!=nil && !self.busy && !self.editingMaterials;
     self.grid.allowsSelection=add.enabled;
-    if(self.editingMaterials){UIBarButtonItem *done=[[UIBarButtonItem alloc]initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(finishEditing)];self.navigationItem.rightBarButtonItems=@[done];}
-    else self.navigationItem.rightBarButtonItems=@[add];
+    if(self.editingMaterials){
+        UIBarButtonItem *done=[[UIBarButtonItem alloc]initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(finishEditing)];
+        self.navigationItem.rightBarButtonItems=@[done];
+    } else if (!self.settings) {
+        UIBarButtonItem *retry=[[UIBarButtonItem alloc]initWithTitle:@"重试" style:UIBarButtonItemStylePlain target:self action:@selector(refreshMaterials)];
+        retry.enabled=!self.busy && !self.loadingMaterials;
+        self.navigationItem.rightBarButtonItems=@[add,retry];
+    } else self.navigationItem.rightBarButtonItems=@[add];
 }
 - (void)longPressGrid:(UILongPressGestureRecognizer *)gesture {
-    if(gesture.state!=UIGestureRecognizerStateBegan||self.busy)return;
+    if(gesture.state!=UIGestureRecognizerStateBegan||self.busy||!self.settings)return;
     NSIndexPath *path=[self.grid indexPathForItemAtPoint:[gesture locationInView:self.grid]];
     if(path){self.editingMaterials=YES;[self updateNavigation];[self.grid reloadData];}
 }
@@ -637,81 +744,176 @@ static NSURL *ICVBStablePhotoCopy(NSURL *source,NSString *typeIdentifier,NSError
 }
 - (void)writeSelection:(NSString *)identifier {
     if (!self.settings || self.busy || self.editingMaterials || !identifier) return;
-    self.busy=YES;
-    NSString *key=[self selectedKeyForScope:self.activeScope];
+    self.busy=YES; [self updateNavigation];
+    ICVideoBackgroundLibraryScope scope=self.activeScope;
+    NSString *key=[self selectedKeyForScope:scope];
     NSUInteger generation=self.generation;
     __weak typeof(self) weakSelf=self;
     dispatch_async(ICVBPreferencesQueue(), ^{
-        NSError *error=nil;
-        BOOL ok=ICVideoBackgroundWriteSettings(@{key:identifier},&error);
+        NSError *error=nil, *readError=nil;
+        BOOL ok=[weakSelf queuedMaterialTicket:generation scope:scope] && ICVideoBackgroundWriteSettings(@{key:identifier},&error);
+        NSDictionary *snapshot=ok?ICVideoBackgroundReadSettingsWithError(&readError):nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) self=weakSelf;
             if (!self) return;
+            if (generation!=self.generation || !ICVBVisible(self) || scope!=self.activeScope) return;
             self.busy=NO;
-            if (generation!=self.generation || !ICVBVisible(self)) return;
-            if (ok) { self.selectedID=identifier; [self.grid reloadData]; }
-            else ICVBPresentError(self,error.localizedDescription?:@"未能保存选择。");
+            if (!ok || !snapshot) {
+                NSString *message=ok?[NSString stringWithFormat:@"已保存，但无法验证选择：%@；已暂停编辑，请重试读取。",readError.localizedDescription?:@"配置读取失败。"]:
+                    [NSString stringWithFormat:@"选择保存失败：%@；保留最近成功选择，已暂停编辑。",error.localizedDescription?:@"无法写入配置。"];
+                [self materialReadOnly:message];
+                return;
+            }
+            self.settings=snapshot;
+            self.selectedID=snapshot[key]?:@"";
+            [self.grid reloadData]; [self updateNavigation];
         });
     });
 }
 - (void)confirmDeleteItem:(NSDictionary *)item {
-    if(self.busy||!self.editingMaterials)return; NSString *identifier=item[@"id"];
+    if(!self.settings||self.busy||!self.editingMaterials)return;
+    NSString *identifier=item[@"id"];
+    if (![self containsMaterialID:identifier]) return;
+    NSUInteger ticket=self.generation;
+    ICVideoBackgroundLibraryScope scope=self.activeScope;
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"删除素材？" message:item[@"filename"]?:@"此操作不可撤销。" preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    __weak typeof(self) weakSelf=self; [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action){typeof(self) self=weakSelf;if(!self)return;self.busy=YES;ICVideoBackgroundLibraryScope scope=self.activeScope;
-        dispatch_async(ICVBPreferencesQueue(), ^{NSError *error=nil;BOOL ok=ICVideoBackgroundDeleteMaterial(scope,identifier,&error);dispatch_async(dispatch_get_main_queue(), ^{typeof(self) self=weakSelf;if(!self)return;self.busy=NO;[self refreshMaterials];if(!ok)ICVBPresentError(self,error.localizedDescription?:@"删除失败。");});});
-    }]]; [self presentViewController:alert animated:YES completion:nil];
+    __weak typeof(self) weakSelf=self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action){
+        typeof(self) self=weakSelf;
+        if (!self || self.busy || !self.editingMaterials || ![self materialTicket:ticket scope:scope] || ![self containsMaterialID:identifier]) return;
+        self.busy=YES; [self updateNavigation];
+        dispatch_async(ICVBPreferencesQueue(), ^{
+            NSError *error=nil, *readError=nil;
+            NSDictionary *snapshot=ICVideoBackgroundReadSettingsWithError(&readError);
+            BOOL ok=snapshot && [weakSelf queuedMaterialTicket:ticket scope:scope] && ICVideoBackgroundDeleteMaterial(scope,identifier,&error);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                typeof(self) self=weakSelf;
+                if (!self || ![self materialTicket:ticket scope:scope]) return;
+                self.busy=NO;
+                if (!snapshot) { [self materialReadOnly:readError.localizedDescription?:@"配置读取失败；未删除素材，请重试。"]; return; }
+                [self refreshMaterials];
+                if(!ok) ICVBPresentError(self,error.localizedDescription?:@"删除失败。");
+            });
+        });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)importOptions {
     if(self.busy||self.presentedViewController||!self.settings||self.editingMaterials)return;
+    NSUInteger ticket=self.generation; ICVideoBackgroundLibraryScope scope=self.activeScope;
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"导入视频背景素材" message:@"素材只写入当前生效的共享/独立图库，不会自动启用视频背景。" preferredStyle:UIAlertControllerStyleActionSheet];
-    [menu addAction:[UIAlertAction actionWithTitle:@"照片图库" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a){[self presentPhotoPicker];}]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"文件" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a){[self presentDocumentPicker];}]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"取消当前选择" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a){[self writeSelection:@""];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"照片图库" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a){if ([self materialTicket:ticket scope:scope]) [self presentPhotoPicker];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"文件" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a){if ([self materialTicket:ticket scope:scope]) [self presentDocumentPicker];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"取消当前选择" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a){if ([self materialTicket:ticket scope:scope]) [self writeSelection:@""];}]];
     [menu addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     if(menu.popoverPresentationController){menu.popoverPresentationController.barButtonItem=self.navigationItem.rightBarButtonItems.lastObject;}
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)presentPhotoPicker {
+    if (!self.settings || self.busy || self.editingMaterials || self.loadingMaterials || self.materialPicker) return;
     PHPickerConfiguration *configuration=[[PHPickerConfiguration alloc]init]; configuration.preferredAssetRepresentationMode=PHPickerConfigurationAssetRepresentationModeCurrent; configuration.selectionLimit=1; configuration.filter=[PHPickerFilter anyFilterMatchingSubfilters:@[PHPickerFilter.imagesFilter,PHPickerFilter.videosFilter]];
-    PHPickerViewController *picker=[[PHPickerViewController alloc]initWithConfiguration:configuration]; picker.delegate=self; [self presentViewController:picker animated:YES completion:nil];
+    PHPickerViewController *picker=[[PHPickerViewController alloc]initWithConfiguration:configuration]; picker.delegate=self;
+    self.pickerGeneration=self.generation; self.pickerScope=self.activeScope; self.materialPicker=picker;
+    [self presentViewController:picker animated:YES completion:nil];
 }
 - (void)presentDocumentPicker {
+    if (!self.settings || self.busy || self.editingMaterials || self.loadingMaterials || self.materialPicker) return;
     NSMutableArray<UTType *> *supported=[NSMutableArray array];
     for(NSString *extension in @[@"mp4",@"mov",@"m4v",@"png",@"jpg",@"jpeg",@"heic",@"heif",@"webp",@"tiff",@"tif",@"bmp",@"gif"]){
         UTType *type=[UTType typeWithFilenameExtension:extension conformingToType:UTTypeData]; if(type)[supported addObject:type];
     }
-    UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:supported asCopy:YES]; picker.delegate=self; picker.allowsMultipleSelection=NO; [self presentViewController:picker animated:YES completion:nil];
+    UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:supported asCopy:YES]; picker.delegate=self; picker.allowsMultipleSelection=NO;
+    self.pickerGeneration=self.generation; self.pickerScope=self.activeScope; self.materialPicker=picker;
+    [self presentViewController:picker animated:YES completion:nil];
 }
 - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
-    [picker dismissViewControllerAnimated:YES completion:nil]; PHPickerResult *result=results.firstObject; if(!result)return;
-    NSItemProvider *provider=result.itemProvider; NSString *type=nil;
+    NSUInteger ticket=self.pickerGeneration;
+    ICVideoBackgroundLibraryScope scope=self.pickerScope;
+    BOOL allowed=picker==self.materialPicker && !self.busy && [self materialTicket:ticket scope:scope];
+    PHPickerResult *result=results.firstObject;
+    NSItemProvider *provider=allowed ? result.itemProvider : nil; NSString *type=nil;
     if ([provider hasItemConformingToTypeIdentifier:UTTypeGIF.identifier]) type=UTTypeGIF.identifier;
     if (!type) for(NSString *candidate in provider.registeredTypeIdentifiers){UTType *content=[UTType typeWithIdentifier:candidate];if([content conformsToType:UTTypeMovie]||[content conformsToType:UTTypeImage]){type=candidate;break;}}
-    if(!type){ICVBPresentError(self,@"照片提供方没有可读取的图片或视频文件。");return;}
-    self.busy=YES; self.navigationItem.prompt=@"正在准备照片素材…"; ICVideoBackgroundLibraryScope scope=self.activeScope; __weak typeof(self) weakSelf=self;
-    NSUInteger ticket=self.generation;
+    // Acquire busy before dismiss: UIKit may synchronously send viewWillAppear.
+    // That appearance must not refresh/revoke the ticket of this valid import.
+    BOOL willLoad=allowed && result && type;
+    if (willLoad) { self.busy=YES; self.navigationItem.prompt=@"正在准备照片素材…"; [self updateNavigation]; }
+    if (picker==self.materialPicker) self.materialPicker=nil;
+    [picker dismissViewControllerAnimated:YES completion:^{
+        if (allowed && result && !type) ICVBPresentError(self,@"照片提供方没有可读取的图片或视频文件。");
+    }];
+    if (!willLoad) return;
+    __weak typeof(self) weakSelf=self;
     [provider loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL *temporaryURL,NSError *providerError){
         NSError *copyError=providerError; NSURL *stableURL=temporaryURL?ICVBStablePhotoCopy(temporaryURL,type,&copyError):nil;
-        dispatch_async(dispatch_get_main_queue(), ^{typeof(self) self=weakSelf;if(!self || self.generation!=ticket || self.activeScope!=scope){
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) self=weakSelf;
+            if (!self || ![self materialTicket:ticket scope:scope]) {
                 if (stableURL) dispatch_async(ICVBPreferencesQueue(), ^{ [[NSFileManager defaultManager]removeItemAtURL:stableURL.URLByDeletingLastPathComponent error:nil]; });
-                self.busy=NO; self.navigationItem.prompt=nil; return;
+                if (self && self.generation==ticket) { self.busy=NO; self.navigationItem.prompt=nil; [self updateNavigation]; }
+                return;
             }
-            if(!stableURL){self.busy=NO;self.navigationItem.prompt=nil;ICVBPresentError(self,copyError.localizedDescription?:@"无法复制照片提供方的临时文件。");return;}
+            if(!stableURL){self.busy=NO;self.navigationItem.prompt=nil;[self updateNavigation];ICVBPresentError(self,copyError.localizedDescription?:@"无法复制照片提供方的临时文件。");return;}
             [self importStableURL:stableURL scope:scope];
         });
     }];
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    NSURL *url=urls.firstObject;if(!url||self.busy)return;self.busy=YES;self.navigationItem.prompt=@"正在导入文件…";ICVideoBackgroundLibraryScope scope=self.activeScope;__weak typeof(self) weakSelf=self;
-    dispatch_async(ICVBPreferencesQueue(), ^{ICVideoBackgroundImportURL(url,scope,^(NSString *identifier,NSError *error){typeof(self) self=weakSelf;if(!self)return;self.busy=NO;self.navigationItem.prompt=nil;[self refreshMaterials];if(!identifier)ICVBPresentError(self,error.localizedDescription?:@"导入失败；当前选择未更改。");});});
+    NSUInteger ticket=self.pickerGeneration;
+    ICVideoBackgroundLibraryScope scope=self.pickerScope;
+    BOOL allowed=controller==self.materialPicker && !self.busy && [self materialTicket:ticket scope:scope];
+    if (controller==self.materialPicker) self.materialPicker=nil;
+    NSURL *url=urls.firstObject;
+    if (!url || !allowed) return;
+    self.busy=YES; self.navigationItem.prompt=@"正在导入文件…"; [self updateNavigation];
+    __weak typeof(self) weakSelf=self;
+    dispatch_async(ICVBPreferencesQueue(), ^{
+        NSError *readError=nil;
+        NSDictionary *snapshot=ICVideoBackgroundReadSettingsWithError(&readError);
+        if (!snapshot) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                typeof(self) self=weakSelf; if (!self || ![self materialTicket:ticket scope:scope]) return; self.busy=NO;
+                [self materialReadOnly:readError.localizedDescription?:@"配置读取失败；未导入素材，请重试。"]; });
+            return;
+        }
+        if (![weakSelf queuedMaterialTicket:ticket scope:scope]) return;
+        ICVideoBackgroundImportAuthorizedURL(url,scope,^{return [weakSelf authorizeMaterialCommit:ticket scope:scope];},^(NSString *identifier,NSError *error){
+            typeof(self) self=weakSelf; if(!self || ![self materialTicket:ticket scope:scope])return; self.busy=NO;
+            self.navigationItem.prompt=nil; [self refreshMaterials];
+            if(!identifier)ICVBPresentError(self,error.localizedDescription?:@"导入失败；当前选择未更改。");
+        });
+    });
 }
-- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller { (void)controller; self.busy=NO; self.navigationItem.prompt=nil; }
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    if (controller!=self.materialPicker) return;
+    self.materialPicker=nil; self.navigationItem.prompt=nil; [self updateNavigation];
+}
 - (void)importStableURL:(NSURL *)stableURL scope:(ICVideoBackgroundLibraryScope)scope {
-    __weak typeof(self) weakSelf=self; dispatch_async(ICVBPreferencesQueue(), ^{
-        ICVideoBackgroundImportURL(stableURL,scope,^(NSString *identifier,NSError *error){
+    NSUInteger ticket=self.generation;
+    if (!self.busy || ![self materialTicket:ticket scope:scope]) {
+        dispatch_async(ICVBPreferencesQueue(), ^{ [[NSFileManager defaultManager]removeItemAtURL:stableURL.URLByDeletingLastPathComponent error:nil]; });
+        self.busy=NO; [self updateNavigation]; return;
+    }
+    __weak typeof(self) weakSelf=self;
+    dispatch_async(ICVBPreferencesQueue(), ^{
+        NSError *readError=nil;
+        NSDictionary *snapshot=ICVideoBackgroundReadSettingsWithError(&readError);
+        if (!snapshot) {
+            [[NSFileManager defaultManager]removeItemAtURL:stableURL.URLByDeletingLastPathComponent error:nil];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                typeof(self) self=weakSelf; if (!self || ![self materialTicket:ticket scope:scope]) return; self.busy=NO;
+                [self materialReadOnly:readError.localizedDescription?:@"配置读取失败；未导入素材，请重试。"]; });
+            return;
+        }
+        if (![weakSelf queuedMaterialTicket:ticket scope:scope]) {
+            [[NSFileManager defaultManager]removeItemAtURL:stableURL.URLByDeletingLastPathComponent error:nil]; return;
+        }
+        ICVideoBackgroundImportAuthorizedURL(stableURL,scope,^{return [weakSelf authorizeMaterialCommit:ticket scope:scope];},^(NSString *identifier,NSError *error){
             dispatch_async(ICVBPreferencesQueue(), ^{[[NSFileManager defaultManager]removeItemAtURL:stableURL.URLByDeletingLastPathComponent error:nil];});
-            typeof(self) self=weakSelf;if(!self)return;self.busy=NO;self.navigationItem.prompt=nil;[self refreshMaterials];if(!identifier)ICVBPresentError(self,error.localizedDescription?:@"导入失败；当前选择未更改。");
+            typeof(self) self=weakSelf; if(!self || ![self materialTicket:ticket scope:scope])return; self.busy=NO;
+            self.navigationItem.prompt=nil; [self refreshMaterials];
+            if(!identifier)ICVBPresentError(self,error.localizedDescription?:@"导入失败；当前选择未更改。");
         });
     });
 }

@@ -82,6 +82,30 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>副岛专辑遮罩</string>
+			<key>footerText</key>
+			<string>仅在运行时识别为缩小态右侧副岛专辑、专辑模块与自选素材替换均生效时隐藏原专辑图。关闭开关或条件不满足时恢复原图；无法确认宿主时不修改系统视图。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>隐藏副岛专辑背后遮罩</string>
+			<key>key</key>
+			<string>albumSideHideBackdrop</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>缩小态动画</string>
 			<key>footerText</key>
 			<string>开启同步后，左侧专辑 GIF 跟随缩小态右侧素材的播放速度；关闭后使用下方的播放速度。</string>
@@ -306,7 +330,7 @@
 			<key>label</key>
 			<string>专辑布局</string>
 			<key>footerText</key>
-			<string>左右缩放0.50–1.50；左侧偏移−5.00–5.00。</string>
+			<string>左右与副岛缩放0.50–1.50（100%为1.00）；左侧偏移−5.00–5.00。右侧副岛缩放独立保存，不改变主岛左右缩放。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -339,6 +363,30 @@
 			<string>专辑右侧缩放</string>
 			<key>key</key>
 			<string>albumRightScale</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.jsxl.islandcanvas.decorations</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+			<key>cellClass</key>
+			<string>ICDecorationSliderCell</string>
+			<key>height</key>
+			<integer>100</integer>
+			<key>min</key>
+			<real>0.5</real>
+			<key>max</key>
+			<real>1.5</real>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>label</key>
+			<string>右侧副岛专辑缩放</string>
+			<key>key</key>
+			<string>albumSideScale</string>
 			<key>default</key>
 			<real>1.0</real>
 			<key>defaults</key>

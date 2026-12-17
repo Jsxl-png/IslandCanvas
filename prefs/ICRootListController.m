@@ -399,7 +399,7 @@ static UIImage *ICHomeIcon(NSString *name) {
 @implementation ICCompactListController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"缩小态独立设置";
+    self.title = @"右侧波形独立设置";
 }
 - (NSMutableArray *)specifiers {
     if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:@"Compact" target:self];

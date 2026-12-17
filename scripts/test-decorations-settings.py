@@ -24,7 +24,7 @@ PAGES = {name: plistlib.loads((ROOT / ('prefs/Resources/' + name + '.plist')).re
          for name in ('RecordingStyle', 'AlbumStyle', 'ExpandedAlbumStyle')}
 BOOLS = dict(enabled=False, recordingEnabled=False, recordingSyncCompactPlayback=False, heartbeatEnabled=False,
              albumModuleEnabled=False, albumEnabled=False, albumReplacementEnabled=False, albumExpandedEnabled=False, independentSwitches=False,
-             albumExpandedReplacementEnabled=True, albumExpandedSyncPlayback=False, albumExpandedHeartbeatEnabled=False, albumHideBackdrop=False,
+             albumExpandedReplacementEnabled=True, albumExpandedSyncPlayback=False, albumExpandedHeartbeatEnabled=False, albumHideBackdrop=False, albumSideHideBackdrop=False,
              albumSyncPlayback=False, albumHeartbeatEnabled=False, albumCircle=True,
              albumExpandedRotation=False, albumRotation=True, albumExpandedCircle=False, albumExpandedHideBackdrop=False)
 NUMBERS = dict(recordingPlaybackSpeed=(1,.25,4), recordingOpacity=(1,.25,1),
@@ -32,7 +32,7 @@ NUMBERS = dict(recordingPlaybackSpeed=(1,.25,4), recordingOpacity=(1,.25,1),
                shortcutScale=(1, .5, 5), shortcutOffset=(0, -5, 5),
                ccLeftScale=(1, .5, 5), ccRightScale=(1, .5, 5), ccOffset=(-1, -5, 5),
                albumSpeed=(.25, .1, 3), albumLeftScale=(1, .5, 1.5),
-               albumRightScale=(1, .5, 1.5), albumLeftOffset=(0, -5, 5),
+               albumRightScale=(1, .5, 1.5), albumSideScale=(1, .5, 1.5), albumLeftOffset=(0, -5, 5),
                albumExpandedSpeed=(.25, .1, 3), albumExpandedPlaybackSpeed=(1, .25, 4),
                albumExpandedOpacity=(1, 0, 1), albumExpandedScale=(1, .5, 5),
                albumExpandedRightScale=(1, .5, 5), albumExpandedHeartbeatSpeed=(1, .1, 3),
@@ -52,7 +52,7 @@ def fields(kind):
 class DecorationsContracts(unittest.TestCase):
     def test_closed_schema_and_exact_defaults(self):
         self.assertEqual({k: v == 'YES' for k, v in fields('BOOL')}, BOOLS)
-        self.assertEqual(sum(len(fields(kind)) for kind in ('BOOL', 'NUMBER', 'DIRECTION', 'SELECTION')), 51)
+        self.assertEqual(sum(len(fields(kind)) for kind in ('BOOL', 'NUMBER', 'DIRECTION', 'SELECTION')), 53)
         self.assertEqual({k: tuple(map(float, values))
                           for k, *values in fields('NUMBER')}, NUMBERS)
         self.assertEqual({k: int(v) for k, v in fields('DIRECTION')}, DIRECTIONS)

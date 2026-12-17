@@ -970,7 +970,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (!self.asset && section == 0) return @"此素材已被移除，请返回素材库。";
     if (section == 0) return self.expandedSelection ?
-        @"此处放大预览仅使用展开态的速度、裁切与旋转设置；实际大小、位置和透明度请返回展开态独立设置调整。仅支持静态图片/GIF，不支持视频。" :
+        @"此处放大预览仅使用展开态的速度、裁切与旋转设置；实际大小、位置和透明度请返回展开波形独立设置调整。仅支持静态图片/GIF，不支持视频。" :
         @"此处为当前小岛放大预览，使用当前小岛的速度和适配方式；实际大小、位置和透明度请返回主设置调整。仅支持静态图片/GIF，不支持视频。";
     if (section == 2) return self.expandedSelection ?
         @"选用只改变展开态素材，不影响当前小岛，也不会打开任何开关。重命名和删除针对共用素材；删除会清空引用此素材的选用项，不改变开关或其他参数，且不可撤销。" :

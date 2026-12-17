@@ -129,6 +129,13 @@ static int ICVBIntegerWithinRange(int isNumber, int isBoolean, int isFloating,
     if (result) *result = (int)value;
     return 1;
 }
+static int ICVBLegacyFitModeNumber(int isNumber, int isBoolean, double value, int *result) {
+    // Beta18/20's own writer stored @(double) for this retired UI option.
+    // Accept only its exact 0/1 representation on read, never arbitrary floats.
+    if (!isNumber || isBoolean || !isfinite(value) || (value != 0.0 && value != 1.0)) return 0;
+    if (result) *result = (int)value;
+    return 1;
+}
 static int ICVBValidSwitchNumber(int isNumber, int isBoolean, int isFloating, double value) {
     return (isBoolean || (isNumber && !isFloating)) && isfinite(value) &&
         (value == 0.0 || value == 1.0);
@@ -237,8 +244,11 @@ static NSDictionary *ICVBNormalize(NSDictionary *raw) {
     }
     id fit = raw[@"fitMode"];
     if (fit) {
-        NSInteger mode = 0;
-        if (!ICVBStrictInteger(fit,0,1,&mode)) return nil;
+        if (![fit isKindOfClass:NSNumber.class]) return nil;
+        CFTypeID type = CFGetTypeID((__bridge CFTypeRef)fit);
+        int mode = 0;
+        if (!ICVBLegacyFitModeNumber(type == CFNumberGetTypeID(),type == CFBooleanGetTypeID(),
+            [fit doubleValue],&mode)) return nil;
         result[@"fitMode"] = @(mode);
     }
     result[@"selectedID"] = result[@"sharedSelectedID"];
@@ -249,13 +259,104 @@ static BOOL ICVBSync(void) {
     return CFPreferencesSynchronize((__bridge CFStringRef)ICVideoBackgroundDomain,
         kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
 }
-static NSDictionary *ICVBReadRawLocked(void) {
-    if (!ICVBSync()) return nil;
-    CFDictionaryRef copied = CFPreferencesCopyMultiple(NULL,(__bridge CFStringRef)ICVideoBackgroundDomain,
+// Keep the CF control flow plain C so the actual sync/copy/type/ownership
+// branches can run against host test doubles, not a reimplemented model.
+static CFDictionaryRef ICVBCopyRawPreferences(CFStringRef domain, CFArrayRef keys, int *failure) {
+    if (failure) *failure = 0;
+    if (!CFPreferencesSynchronize(domain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost)) {
+        if (failure) *failure = 4;
+        return NULL;
+    }
+    CFDictionaryRef copied = CFPreferencesCopyMultiple(NULL,domain,
         kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
-    // An empty domain is an empty dictionary, not a failed copy. Never turn
-    // a failed preferences read into defaults that a later write can overwrite.
-    return copied ? CFBridgingRelease(copied) : nil;
+    if (!copied) {
+        // A schema-only retry must not turn a failed whole-domain read into a
+        // partial snapshot. Enumerate and copy every stored key, including
+        // unknown keys needed to preserve raw transaction/rollback evidence.
+        if (!keys || CFArrayGetCount(keys) == 0) {
+            if (failure) *failure = 3;
+            return NULL;
+        }
+        CFArrayRef listed = CFPreferencesCopyKeyList(domain,
+            kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
+        if (listed && CFGetTypeID(listed) != CFArrayGetTypeID()) {
+            CFRelease(listed);
+            if (failure) *failure = 3;
+            return NULL;
+        }
+        CFIndex count = listed ? CFArrayGetCount(listed) : 0;
+        copied = CFPreferencesCopyMultiple(count ? listed : keys,domain,
+            kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
+        int complete = copied && CFGetTypeID(copied) == CFDictionaryGetTypeID() &&
+            CFDictionaryGetCount(copied) == count;
+        for (CFIndex index = 0; complete && index < count; ++index) {
+            CFTypeRef key = CFArrayGetValueAtIndex(listed,index);
+            complete = key && CFGetTypeID(key) == CFStringGetTypeID() &&
+                CFDictionaryContainsKey(copied,key);
+        }
+        if (listed) CFRelease(listed);
+        // Re-enumerate: additions/removals or a partial explicit-key copy are
+        // not proof of an empty domain. Retry later instead of using defaults.
+        CFArrayRef confirmed = complete ? CFPreferencesCopyKeyList(domain,
+            kCFPreferencesCurrentUser,kCFPreferencesAnyHost) : NULL;
+        if (complete) {
+            complete = (!confirmed && count == 0) ||
+                (confirmed && CFGetTypeID(confirmed) == CFArrayGetTypeID() &&
+                 CFArrayGetCount(confirmed) == count);
+            for (CFIndex index = 0; complete && index < count; ++index) {
+                CFTypeRef key = CFArrayGetValueAtIndex(confirmed,index);
+                complete = key && CFGetTypeID(key) == CFStringGetTypeID() &&
+                    CFDictionaryContainsKey(copied,key);
+            }
+        }
+        if (complete && !confirmed && count == 0) {
+            // NULL key lists alone cannot distinguish empty from unreadable.
+            // Require a successfully copied application list that positively
+            // excludes this domain before accepting the schema-only empty copy.
+            CFArrayRef domains = CFPreferencesCopyApplicationList(
+                kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
+            complete = domains && CFGetTypeID(domains) == CFArrayGetTypeID();
+            for (CFIndex index = 0; complete && index < CFArrayGetCount(domains); ++index) {
+                CFTypeRef item = CFArrayGetValueAtIndex(domains,index);
+                complete = item && CFGetTypeID(item) == CFStringGetTypeID() && !CFEqual(item,domain);
+            }
+            if (domains) CFRelease(domains);
+        }
+        if (confirmed) CFRelease(confirmed);
+        if (!complete) {
+            if (copied) CFRelease(copied);
+            if (failure) *failure = 3;
+            return NULL;
+        }
+    }
+    if (!copied) {
+        if (failure) *failure = 3;
+        return NULL;
+    }
+    if (CFGetTypeID(copied) != CFDictionaryGetTypeID()) {
+        CFRelease(copied);
+        if (failure) *failure = 3;
+        return NULL;
+    }
+    return copied;
+}
+static NSDictionary *ICVBReadRawLockedWithError(NSError **error) {
+    // Include the obsolete key so a failed explicit edit can restore its raw
+    // value too. Reads never delete it, material selections or unknown keys.
+    NSArray *keys = [[ICVBSettingKeys() allObjects] arrayByAddingObject:@"speed"];
+    int failure = 0;
+    CFDictionaryRef copied = ICVBCopyRawPreferences((__bridge CFStringRef)ICVideoBackgroundDomain,
+        (__bridge CFArrayRef)keys,&failure);
+    if (!copied) {
+        if (error) *error = ICVBError(failure,failure == 4 ?
+            @"视频背景配置同步失败，暂不可读取；没有清除或覆盖原配置。" :
+            @"视频背景配置复制失败或格式异常；没有清除或覆盖原配置。");
+        return nil;
+    }
+    return CFBridgingRelease(copied);
+}
+static NSDictionary *ICVBReadRawLocked(void) {
+    return ICVBReadRawLockedWithError(NULL);
 }
 // Caller holds ICVBSettingsLock across read, commit and any rollback. A failed
 // synchronize may leave dirty values in the process cache; restore only touched
@@ -276,21 +377,31 @@ static BOOL ICVBApplySettingsLocked(NSDictionary *raw, NSDictionary *changes, NS
     (void)ICVBSync(); // Best effort disk rollback; never claim the failed edit succeeded.
     return NO;
 }
-static NSDictionary *ICVBReadLocked(void) {
-    NSDictionary *raw = ICVBReadRawLocked();
+static NSDictionary *ICVBReadLocked(NSError **error) {
+    NSDictionary *raw = ICVBReadRawLockedWithError(error);
     if (!raw) return nil;
     NSDictionary *normal = ICVBNormalize(raw);
-    if (!normal) return nil;
+    if (!normal) {
+        if (error) *error = ICVBError(2,@"视频背景已保存配置中存在不兼容的字段类型、数值或素材标识；原配置未更改。");
+        return nil;
+    }
     // Reads are side-effect free; unsupported raw keys are ignored and legacy
     // speed is removed only by a later explicit write.
     return normal;
 }
-NSDictionary *ICVideoBackgroundReadSettings(void) {
-    if (NSThread.isMainThread || !ICVBAllowedActor()) return nil;
+NSDictionary *ICVideoBackgroundReadSettingsWithError(NSError **error) {
+    if (error) *error = nil;
+    if (NSThread.isMainThread || !ICVBAllowedActor()) {
+        if (error) *error = ICVBError(1,@"视频背景配置仅允许 mobile 身份的系统设置与 SpringBoard 在后台读取；当前访问检查未通过。");
+        return nil;
+    }
     pthread_mutex_lock(&ICVBSettingsLock);
-    NSDictionary *raw = ICVBReadLocked();
+    NSDictionary *settings = ICVBReadLocked(error);
     pthread_mutex_unlock(&ICVBSettingsLock);
-    return raw;
+    return settings;
+}
+NSDictionary *ICVideoBackgroundReadSettings(void) {
+    return ICVideoBackgroundReadSettingsWithError(NULL);
 }
 BOOL ICVideoBackgroundWriteSettings(NSDictionary *patch, NSError **error) {
     if (error) *error = nil;
@@ -301,6 +412,12 @@ BOOL ICVideoBackgroundWriteSettings(NSDictionary *patch, NSError **error) {
     for (id key in patch) if (![key isKindOfClass:NSString.class] ||
         (![ICVBSettingKeys() containsObject:key] && ![key isEqual:@"speed"])) {
         if(error)*error=ICVBError(2,@"配置字段、UUID 或值类型无效。"); return NO;
+    }
+    // New edits still obey the current strict integer schema; only reads of
+    // the legacy writer's exact real 0/1 fitMode representation are adapted.
+    if (patch[@"fitMode"] && !ICVBStrictInteger(patch[@"fitMode"],0,1,NULL)) {
+        if (error) *error = ICVBError(2,@"新设置的 fitMode 必须是 0 或 1 的整数；原配置未更改。");
+        return NO;
     }
     NSDictionary *valid = ICVBNormalize(patch);
     if (!valid) { if(error)*error=ICVBError(2,@"配置字段、UUID 或值类型无效。"); return NO; }
@@ -641,7 +758,9 @@ static BOOL ICVBOptimizeMovie(NSURL *input, NSURL *output, BOOL *converted, NSEr
 static BOOL ICVBExtensionAllowed(NSString *ext) {
     return [@[@"png",@"jpg",@"jpeg",@"heic",@"heif",@"webp",@"tiff",@"tif",@"bmp",@"gif",@"mp4",@"mov",@"m4v"] containsObject:ext];
 }
-static NSString *ICVBImportStaged(NSURL *source,ICVideoBackgroundScope scope,NSError **error) {
+static NSString *ICVBImportStaged(NSURL *source,ICVideoBackgroundScope scope,
+    ICVideoBackgroundImportAuthorization authorization,NSError **error) {
+    if (authorization && !authorization()) { if(error)*error=ICVBError(25,@"素材导入授权已失效；未提交素材。"); return nil; }
     if (!ICVBKnownScope(scope)) { if(error)*error=ICVBError(17,@"素材范围无效。"); return nil; }
     if(NSThread.isMainThread||!ICVBAllowedActor()){if(error)*error=ICVBError(17,@"导入仅允许授权的后台进程。");return nil;}
     NSString *ext=source.pathExtension.lowercaseString;if(!ICVBExtensionAllowed(ext)){if(error)*error=ICVBError(17,@"文件扩展名不在支持列表内。");return nil;}
@@ -674,6 +793,9 @@ static NSString *ICVBImportStaged(NSURL *source,ICVideoBackgroundScope scope,NSE
             if(valid){chosenStage=pngStage;finalExt=@"png";}else (void)unlinkat(root,pngStage.fileSystemRepresentation,0);
         }
     }
+    if (valid && authorization && !authorization()) {
+        valid=NO; if(error)*error=ICVBError(25,@"素材导入授权已失效；未提交素材。");
+    }
     if(valid){NSString *uuid=NSUUID.UUID.UUIDString;NSString *name=[NSString stringWithFormat:@"%@.%@",uuid,finalExt];
         if(linkat(root,chosenStage.fileSystemRepresentation,root,name.fileSystemRepresentation,0)==0){(void)unlinkat(root,chosenStage.fileSystemRepresentation,0);if(![chosenStage isEqual:stage])(void)unlinkat(root,stage.fileSystemRepresentation,0);if(fsync(root)==0)result=uuid;else(void)unlinkat(root,name.fileSystemRepresentation,0);}
         if(!result&&error&&!*error)*error=ICVBError(20,@"提交素材失败；没有覆盖现有素材。");
@@ -682,14 +804,19 @@ static NSString *ICVBImportStaged(NSURL *source,ICVideoBackgroundScope scope,NSE
     close(root);return result;
 }
 void ICVideoBackgroundImportURL(NSURL *url,ICVideoBackgroundLibraryScope scope,ICVideoBackgroundImportCompletion completion) {
+    ICVideoBackgroundImportAuthorizedURL(url,scope,nil,completion);
+}
+void ICVideoBackgroundImportAuthorizedURL(NSURL *url,ICVideoBackgroundLibraryScope scope,
+    ICVideoBackgroundImportAuthorization authorization,ICVideoBackgroundImportCompletion completion) {
     ICVideoBackgroundImportCompletion callback=[completion copy];
+    ICVideoBackgroundImportAuthorization guard=[authorization copy];
     if (!ICVBKnownScope(scope)) {
         NSError *error=ICVBError(17,@"素材范围无效。");
         dispatch_async(dispatch_get_main_queue(),^{if(callback)callback(nil,error);});
         return;
     }
     BOOL scoped=[url startAccessingSecurityScopedResource];NSURL *stable=[url copy];
-    dispatch_async(ICVBQueue(),^{@autoreleasepool{NSError *error=nil;NSString *identifier=ICVBImportStaged(stable,scope,&error);if(scoped)[stable stopAccessingSecurityScopedResource];dispatch_async(dispatch_get_main_queue(),^{if(callback)callback(identifier,error);});}});
+    dispatch_async(ICVBQueue(),^{@autoreleasepool{NSError *error=nil;NSString *identifier=ICVBImportStaged(stable,scope,guard,&error);if(scoped)[stable stopAccessingSecurityScopedResource];dispatch_async(dispatch_get_main_queue(),^{if(callback)callback(identifier,error);});}});
 }
 BOOL ICVideoBackgroundDeleteMaterial(ICVideoBackgroundLibraryScope scope,NSString *identifier,NSError **error) {
     if(error)*error=nil;if(NSThread.isMainThread||!ICVBAllowedActor()){if(error)*error=ICVBError(22,@"删除仅允许授权的后台进程。");return NO;}

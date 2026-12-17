@@ -8,15 +8,15 @@ def page(n):return plistlib.loads((R/'prefs/Resources'/f'{n}.plist').read_bytes(
 class CompactPane(unittest.TestCase):
  def test_home_is_navigation_without_compact_keys(self):
   home=page('Root'); self.assertFalse(any('key' in x for x in home['items']))
-  routes=[('Compact','缩小态独立设置'),('Expanded','展开态独立设置'),
-          ('ExpandedAlbumStyle','展开态专辑独立设置'),('RecordingStyle','录屏点样式独立设置'),
-          ('AlbumStyle','专辑样式独立设置'),('VideoBackground','灵动岛视频背景')]
+  routes=[('Compact','右侧波形独立设置'),('Expanded','展开波形独立设置'),
+          ('ExpandedAlbumStyle','展开专辑独立设置'),('AlbumStyle','专辑样式独立设置'),
+          ('RecordingStyle','录屏样式独立设置'),('VideoBackground','视频背景独立设置')]
   links=[x for x in home['items'] if x.get('cell')=='PSLinkCell']
   self.assertEqual([(x['detail'],x['label'],x['ICHomeIcon']) for x in links],
                    [('IC'+name+'ListController',title,name) for name,title in routes] +
                    [('ICNotificationFlightListController','通知弹幕独立设置','NotificationFlight')])
   for name,title in routes:
-   with self.subTest(page=name):self.assertEqual(page(name)['title'],'灵动岛视频背景' if name=='VideoBackground' else title)
+   with self.subTest(page=name):self.assertEqual(page(name)['title'],title)
   nf=(R/'prefs/ICNotificationFlightListController.m').read_text()
   self.assertIn('self.title=@"通知弹幕独立设置"',nf)
   visible_literals=__import__('re').findall(r'@"([^"]*)"',nf)
@@ -33,7 +33,7 @@ class CompactPane(unittest.TestCase):
   self.assertFalse((R/'prefs/Resources/Decorations.plist').exists())
   self.assertEqual(home['title'],'鹏的灵动岛跳舞')
  def test_page_uses_old_keys_without_migration_or_auto_enable(self):
-  p=page('Compact');self.assertEqual(p['title'],'缩小态独立设置')
+  p=page('Compact');self.assertEqual(p['title'],'右侧波形独立设置')
   items=[x for x in p['items'] if 'key' in x]
   original=['enabled','mode','speed','size','opacity','fitMode','showWhenPaused','rotateArtwork','rotationDuration','offsetX','offsetY']
   keys=[x['key'] for x in items]
@@ -56,7 +56,7 @@ class CompactPane(unittest.TestCase):
   s=(R/'prefs/ICRootListController.m').read_text();h=(R/'prefs/ICRootListController.h').read_text()
   self.assertIn('ICCompactListController : ICRootListController',h)
   c=s.split('@implementation ICCompactListController',1)[1]
-  self.assertIn('self.title = @"缩小态独立设置"',c)
+  self.assertIn('self.title = @"右侧波形独立设置"',c)
   self.assertIn('loadSpecifiersFromPlistName:@"Compact" target:self',c)
   self.assertIn('return [super specifiers]',c)
   self.assertNotRegex(c,r'ICWriteSettings|ICWriteDecorations|setPreferenceValue:|selectedID|expandedSelection')

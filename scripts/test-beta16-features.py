@@ -25,6 +25,14 @@ class Features(unittest.TestCase):
   a={v['key']:v for v in page('AlbumStyle')['items'] if 'key'in v}
   r={v['key']:v for v in page('RecordingStyle')['items'] if 'key'in v}
   self.assertIs(a['albumHideBackdrop']['default'],False)
+  self.assertIs(a['albumSideHideBackdrop']['default'],False)
+  self.assertEqual((a['albumSideScale']['default'],a['albumSideScale']['min'],a['albumSideScale']['max']),(1,.5,1.5))
+  self.assertEqual(a['albumSideScale']['label'],'右侧副岛专辑缩放')
+  self.assertNotIn('albumSideScale',r)
+  self.assertNotIn('albumSideHideBackdrop',r)
+  for name in ('Expanded','ExpandedAlbumStyle'):
+   keys={v['key'] for v in page(name)['items'] if 'key' in v}
+   self.assertTrue({'albumSideScale','albumSideHideBackdrop'}.isdisjoint(keys))
   self.assertNotIn('albumExpandedEnabled',a)
   self.assertIs(next(x for x in page('ExpandedAlbumStyle')['items'] if x.get('key')=='albumExpandedEnabled')['default'],False)
   for d,prefix in [(a,'album'),(r,'recording')]:
@@ -57,9 +65,12 @@ class Features(unittest.TestCase):
  def test_album_replacement_and_original_restoration(self):
   s=(R/'src/ICAlbumDecorations.m').read_text()
   apply=body(s,'static void ICADApply(ICADState *state) {')
-  for k in ['state.expanded','albumExpandedEnabled','[state restore]','albumHideBackdrop','left && replace && stateFrames',
+  for k in ['state.expanded','albumExpandedEnabled','[state restore]','albumHideBackdrop',
+            'ICAlbumBackdropAllowed(state.side,left,replace,stateFrames!=nil,hideBackdrop)', 'albumSideHideBackdrop',
             '[base applyOpacity:0]','[base restoreOpacity]','[state detachArt]']:
    self.assertIn(k,apply)
+  policy=(R/'Shared/ICAlbumSidePolicy.h').read_text()
+  self.assertIn('(side || left) && replace && frames && hide',policy)
   self.assertLess(apply.index('if (!art.contents'),apply.index('[base applyOpacity:0]'))
   self.assertIn('layer.opacity == self.appliedOpacity',body(s,'- (void)restoreOpacity {'))
   self.assertIn('[self detachArt]',body(s,'- (void)restore {\n    [self detachArt]'))

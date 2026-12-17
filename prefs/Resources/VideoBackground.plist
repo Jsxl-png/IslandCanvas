@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>title</key><string>灵动岛视频背景</string>
+<key>title</key><string>视频背景独立设置</string>
 <key>items</key><array>
 <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>视频背景</string><key>footerText</key><string>独立视频背景设置。模块默认关闭；导入素材或调整选项不会自动启用。偏好项保存到专用配置域。</string></dict>
 <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用视频背景</string><key>key</key><string>enabled</string><key>default</key><false/><key>defaults</key><string>com.jsxl.islandcanvas.videobackground</string><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>

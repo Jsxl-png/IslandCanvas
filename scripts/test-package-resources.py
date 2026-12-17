@@ -141,6 +141,62 @@ class PlistResourceContracts(unittest.TestCase):
         self.assertNotRegex(source, r'(?m)^\s*assert ')
 
 
+class HomeSettingsPackageContracts(unittest.TestCase):
+    def setUp(self):
+        self.document = plistlib.loads((ROOT / 'prefs/Resources/Root.plist').read_bytes())
+
+    def check_formats(self, value, rejected=False):
+        for fmt in (plistlib.FMT_XML, plistlib.FMT_BINARY):
+            with self.subTest(format=fmt):
+                parsed = plistlib.loads(plistlib.dumps(value, fmt=fmt))
+                if rejected:
+                    with self.assertRaises(ValueError): CHECKER.check_home_settings(parsed)
+                else:
+                    CHECKER.check_home_settings(parsed)
+
+    def test_reviewed_labels_and_order_accept_xml_and_binary(self):
+        self.check_formats(self.document)
+
+    def test_old_order_or_labels_only_swap_are_rejected(self):
+        for labels_only in (False, True):
+            value = copy.deepcopy(self.document)
+            links = [item for item in value['items'] if item.get('cell') == 'PSLinkCell']
+            if labels_only:
+                links[3]['label'], links[4]['label'] = links[4]['label'], links[3]['label']
+            else:
+                a, b = value['items'].index(links[3]), value['items'].index(links[4])
+                value['items'][a], value['items'][b] = value['items'][b], value['items'][a]
+            self.check_formats(value, rejected=True)
+
+    def test_each_wrong_label_route_and_icon_is_rejected(self):
+        for index in range(7):
+            for field in ('label', 'detail', 'ICHomeIcon'):
+                value = copy.deepcopy(self.document)
+                links = [item for item in value['items'] if item.get('cell') == 'PSLinkCell']
+                links[index][field] = 'Wrong binding'
+                self.check_formats(value, rejected=True)
+
+    def test_missing_duplicate_and_non_navigation_controls_are_rejected(self):
+        first = next(item for item in self.document['items'] if item.get('cell') == 'PSLinkCell')
+        value = copy.deepcopy(self.document)
+        value['items'].remove(first)
+        self.check_formats(value, rejected=True)
+        value = copy.deepcopy(self.document)
+        value['items'].append(copy.deepcopy(first))
+        self.check_formats(value, rejected=True)
+        for field in ('key', 'action'):
+            value = copy.deepcopy(self.document)
+            value['items'][0][field] = 'Unrequested mutation'
+            self.check_formats(value, rejected=True)
+
+    def test_production_package_check_calls_home_contract(self):
+        import ast
+        tree = ast.parse((ROOT / 'scripts/check-package.py').read_text())
+        production = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'check')
+        self.assertTrue(any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and
+                            node.func.id == 'check_home_settings' for node in ast.walk(production)))
+
+
 class VideoSettingsPackageContracts(unittest.TestCase):
     def setUp(self):
         self.document = plistlib.loads((ROOT / 'prefs/Resources/VideoBackground.plist').read_bytes())
