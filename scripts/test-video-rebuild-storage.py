@@ -33,7 +33,7 @@ def c_enum(source, marker):
 class VideoRebuildStorage(unittest.TestCase):
     def test_independent_scope_and_defaults_contract(self):
         for name, value in (('Shared', 0), ('Compact', 1), ('Expanded', 2),
-                            ('Side', 3), ('Main', 4), ('LockScreen', 5)):
+                            ('Side', 3), ('Main', 4), ('LockScreen', 5), ('ControlCenter', 6)):
             self.assertRegex(HEADER, rf'ICVideoBackgroundLibraryScope{name}\s*=\s*{value}')
         self.assertIn('#define ICVideoBackgroundScopeMain ICVideoBackgroundLibraryScopeMain', HEADER)
         self.assertIn('#define ICVideoBackgroundScopeLockScreen ICVideoBackgroundLibraryScopeLockScreen', HEADER)
@@ -42,9 +42,10 @@ class VideoRebuildStorage(unittest.TestCase):
         defaults = c_function(SOURCE, 'NSDictionary<NSString *, id> *ICVideoBackgroundDefaults(')
         for key, value in (
             ('enabled', '@NO'), ('mainEnabled', '@YES'), ('notificationEnabled', '@NO'),
-            ('lockScreenEnabled', '@NO'), ('glassEnabled', '@NO'), ('loopEnabled', '@YES'),
+            ('lockScreenEnabled', '@NO'), ('controlCenterEnabled', '@NO'), ('glassEnabled', '@NO'), ('loopEnabled', '@YES'),
             ('diagnosticLogging', '@NO'), ('triggerMode', '@0'), ('selectedApps', '@[]'),
-            ('mainSelectedID', '@""'), ('lockScreenSelectedID', '@""'),
+            ('mainSelectedID', '@""'), ('compactSelectedID', '@""'),
+            ('expandedSelectedID', '@""'), ('lockScreenSelectedID', '@""'), ('controlCenterSelectedID', '@""'),
             ('hideWhenLocked', '@YES'), ('sharedBackground', '@YES'),
         ):
             self.assertIn(f'@"{key}":{value}', defaults)
@@ -56,8 +57,9 @@ class VideoRebuildStorage(unittest.TestCase):
 
     def test_explicit_new_selection_api_and_legacy_behavior(self):
         helper = c_function(SOURCE, 'NSString *ICVideoBackgroundIndependentSelectionKeyForScope(')
-        for scope, key in (('Main', 'mainSelectedID'), ('Side', 'selectedSideID'),
-                           ('LockScreen', 'lockScreenSelectedID')):
+        for scope, key in (('Main', 'mainSelectedID'), ('Compact', 'compactSelectedID'),
+                           ('Expanded', 'expandedSelectedID'), ('Side', 'selectedSideID'),
+                           ('LockScreen', 'lockScreenSelectedID'), ('ControlCenter', 'controlCenterSelectedID')):
             self.assertIn(f'case ICVideoBackgroundLibraryScope{scope}: return @"{key}";', helper)
         selected = c_function(SOURCE, 'NSString *ICVideoBackgroundSelectedIDForIndependentScope(')
         self.assertIn('ICVideoBackgroundIndependentSelectionKeyForScope(scope)', selected)
@@ -69,14 +71,62 @@ class VideoRebuildStorage(unittest.TestCase):
         self.assertIn('@"selectedSideID"', normalize)
         self.assertIn('result[key] = uuid', normalize)
         self.assertNotIn('result[@"selectedSideID"] = result[@"selectedSharedID"]', normalize)
+        self.assertIn('if (!value && scope == ICVideoBackgroundLibraryScopeMain)', selected)
+        self.assertIn('return ICVBCanonicalID(value,YES)', selected)
+        self.assertNotIn('sharedBackground', selected)
+        # Only Main can inherit Shared: its root is the same physical directory.
+        self.assertEqual(selected.count('value = settings[@"selectedSharedID"]'), 1)
+        self.assertNotIn('result[@"compactSelectedID"] = result[@"selectedSharedID"]', normalize)
+        self.assertNotIn('result[@"expandedSelectedID"] = result[@"selectedSharedID"]', normalize)
         self.assertNotIn('selectedSideID"] = result[@"selectedSharedID"]', SOURCE)
+
+    def test_production_selection_keys_and_catalogues_for_both_legacy_modes(self):
+        # Execute the production switch/branch bodies as C strings; no Foundation
+        # emulation, and no duplicate Python routing implementation under test.
+        enums = '\n'.join(f'  ICVideoBackgroundLibraryScope{name}={value},'
+            for name, value in (('Shared', 0), ('Compact', 1), ('Expanded', 2),
+                                ('Side', 3), ('Main', 4), ('LockScreen', 5), ('ControlCenter', 6)))
+        prelude = ('#include <string.h>\n#include <stddef.h>\n'
+            'typedef enum {\n' + enums + '\n} ICVideoBackgroundLibraryScope;\n'
+            'typedef ICVideoBackgroundLibraryScope ICVideoBackgroundScope;\n')
+        helpers = [c_function(SOURCE, signature) for signature in (
+            'static int ICVBKnownScope(long long',
+            'static const char *ICVBChildFolderForScope(',
+            'NSString *ICVideoBackgroundIndependentSelectionKeyForScope(',
+            'NSString *ICVideoBackgroundSelectionKeyForScope(')]
+        helpers = [body.replace('NSString *', 'const char *').replace('@"', '"')
+                   .replace('BOOL shared', 'int shared') for body in helpers]
+        harness = r'''
+int main(void) {
+  const char *keys[]={"", "compactSelectedID", "expandedSelectedID", "selectedSideID", "mainSelectedID", "lockScreenSelectedID", "controlCenterSelectedID"};
+  const char *folders[]={"", "Compact", "Expanded", "Side", "", "LockScreen", "ControlCenter"};
+  for (int shared=0;shared<=1;++shared) for (int scope=0;scope<=6;++scope) {
+    const char *key=ICVideoBackgroundIndependentSelectionKeyForScope(scope);
+    if (strcmp(key,keys[scope])) return 1;
+    if (strcmp(ICVBChildFolderForScope(scope),folders[scope])) return 2;
+    const char *legacy=(scope==0 || (shared && scope!=4 && scope!=5 && scope!=6))?"selectedSharedID":keys[scope];
+    if (strcmp(ICVideoBackgroundSelectionKeyForScope(scope,shared),legacy)) return 3;
+  }
+  if (ICVideoBackgroundIndependentSelectionKeyForScope(-1)[0] ||
+      ICVideoBackgroundIndependentSelectionKeyForScope(7)[0]) return 4;
+  return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'selection.c'
+            src.write_text(prelude + '\n'.join(helpers) + harness)
+            for opt in ('-O0', '-O2'):
+                binary = Path(td) / ('selection' + opt[2:])
+                subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', opt,
+                                str(src), '-o', str(binary)], check=True)
+                subprocess.run([str(binary)], check=True, timeout=10)
 
     def test_fixed_child_mapping_is_shared_main_side_lock_screen(self):
         known = c_function(SOURCE, 'static int ICVBKnownScope(long long')
         child = c_function(SOURCE, 'static const char *ICVBChildFolderForScope(long long')
         path = c_function(SOURCE, 'static NSString *ICVBPathForScope(')
         root = c_function(SOURCE, 'static BOOL ICVBOpenRoot(')
-        self.assertIn('scope >= 0 && scope <= 5', known)
+        self.assertIn('scope >= 0 && scope <= 6', known)
         self.assertIn('case 0: case 4: return ""', child)
         self.assertIn('case 3: return "Side"', child)
         self.assertIn('case 5: return "LockScreen"', child)
@@ -96,7 +146,7 @@ class VideoRebuildStorage(unittest.TestCase):
 
     def test_schema_is_allowlisted_and_rejects_malformed_new_values(self):
         allow = c_function(SOURCE, 'static NSSet *ICVBSettingKeys(')
-        for key in ('mainSelectedID', 'lockScreenSelectedID', 'mainEnabled', 'notificationEnabled',
+        for key in ('mainSelectedID', 'lockScreenSelectedID', 'controlCenterSelectedID', 'controlCenterEnabled', 'mainEnabled', 'notificationEnabled',
                     'lockScreenEnabled', 'glassEnabled', 'loopEnabled', 'diagnosticLogging',
                     'triggerMode', 'selectedApps'):
             self.assertIn(f'@"{key}"', allow)
@@ -219,30 +269,32 @@ int main(void) {
   if (ICVBValidBundleIDBytes((const unsigned char *)long_label,sizeof(long_label))) return 52;
   if (ICVBValidBundleIDBytes(NULL,0)) return 53;
 
-  if (!ICVBKnownScope(0)||!ICVBKnownScope(1)||!ICVBKnownScope(2)||!ICVBKnownScope(3)||!ICVBKnownScope(4)||!ICVBKnownScope(5)) return 60;
-  if (ICVBKnownScope(-1)||ICVBKnownScope(6)||ICVBKnownScope(0x100000000LL)||
+  if (!ICVBKnownScope(0)||!ICVBKnownScope(1)||!ICVBKnownScope(2)||!ICVBKnownScope(3)||!ICVBKnownScope(4)||!ICVBKnownScope(5)||!ICVBKnownScope(6)) return 60;
+  if (ICVBKnownScope(-1)||ICVBKnownScope(7)||ICVBKnownScope(0x100000000LL)||
       ICVBKnownScope(LLONG_MIN)||ICVBKnownScope(LLONG_MAX)) return 61;
   if (!ICVBBytesEqual(ICVBChildFolderForScope(0),"")||!ICVBBytesEqual(ICVBChildFolderForScope(4),"")) return 62;
-  if (!ICVBBytesEqual(ICVBChildFolderForScope(3),"Side")||!ICVBBytesEqual(ICVBChildFolderForScope(5),"LockScreen")) return 63;
-  if (ICVBChildFolderForScope(-1)||ICVBChildFolderForScope(6)||ICVBChildFolderForScope(0x100000004LL)||
+  if (!ICVBBytesEqual(ICVBChildFolderForScope(3),"Side")||!ICVBBytesEqual(ICVBChildFolderForScope(5),"LockScreen")||!ICVBBytesEqual(ICVBChildFolderForScope(6),"ControlCenter")) return 63;
+  if (ICVBChildFolderForScope(-1)||ICVBChildFolderForScope(7)||ICVBChildFolderForScope(0x100000004LL)||
       ICVBChildFolderForScope(LLONG_MIN)||ICVBChildFolderForScope(LLONG_MAX)) return 64;
   if (!ICVBShouldUseLegacyMainSelection(0)||ICVBShouldUseLegacyMainSelection(1)) return 65;
 
   const char *a="AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
   const char *b="BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB";
   unsigned char clear[ICVBDeletePlanCount];
-  ICVBDeletedSelectionPlan(4,a,0,NULL,1,a,1,a,1,a,NULL,NULL,NULL,NULL,clear);
+  ICVBDeletedSelectionPlan(4,a,0,NULL,1,a,1,a,1,a,NULL,NULL,NULL,NULL,NULL,clear);
   if (!clear[ICVBDeleteMainSelection]||!clear[ICVBDeleteSelectedSharedID]||!clear[ICVBDeleteSharedSelectedID]||!clear[ICVBDeleteSelectedID]) return 70;
-  ICVBDeletedSelectionPlan(4,a,1,b,1,a,1,a,1,a,NULL,NULL,NULL,NULL,clear);
+  ICVBDeletedSelectionPlan(4,a,1,b,1,a,1,a,1,a,NULL,NULL,NULL,NULL,NULL,clear);
   if (clear[ICVBDeleteMainSelection]||!clear[ICVBDeleteSelectedSharedID]||!clear[ICVBDeleteSharedSelectedID]||!clear[ICVBDeleteSelectedID]) return 71;
-  ICVBDeletedSelectionPlan(3,a,1,a,1,a,1,a,1,a,NULL,NULL,a,a,clear);
+  ICVBDeletedSelectionPlan(3,a,1,a,1,a,1,a,1,a,NULL,NULL,a,a,NULL,clear);
   if (clear[ICVBDeleteSideSelection]!=1||clear[ICVBDeleteMainSelection]||clear[ICVBDeleteLockScreenSelection]) return 72;
-  ICVBDeletedSelectionPlan(5,a,1,a,1,a,1,a,1,a,NULL,NULL,a,a,clear);
+  ICVBDeletedSelectionPlan(5,a,1,a,1,a,1,a,1,a,NULL,NULL,a,a,NULL,clear);
   if (clear[ICVBDeleteLockScreenSelection]!=1||clear[ICVBDeleteMainSelection]||clear[ICVBDeleteSideSelection]) return 73;
-  ICVBDeletedSelectionPlan(2,a,0,NULL,0,NULL,0,NULL,0,NULL,NULL,a,NULL,NULL,clear);
+  ICVBDeletedSelectionPlan(2,a,0,NULL,0,NULL,0,NULL,0,NULL,NULL,a,NULL,NULL,NULL,clear);
   if (clear[ICVBDeleteExpandedSelection]!=1||clear[ICVBDeleteMainSelection]) return 74;
-  ICVBDeletedSelectionPlan(0x100000004LL,a,1,a,1,a,1,a,1,a,NULL,NULL,NULL,NULL,clear);
+  ICVBDeletedSelectionPlan(0x100000004LL,a,1,a,1,a,1,a,1,a,NULL,NULL,NULL,NULL,NULL,clear);
   for (int i=0;i<ICVBDeletePlanCount;i++) if (clear[i]) return 76;
+  ICVBDeletedSelectionPlan(6,a,1,a,1,a,1,a,1,a,NULL,NULL,NULL,NULL,a,clear);
+  if (clear[ICVBDeleteControlCenterSelection]!=1||clear[ICVBDeleteMainSelection]||clear[ICVBDeleteLockScreenSelection]) return 77;
 
   int result=-1;
   if (!ICVBIntegerWithinRange(1,0,0,2.0,0,2,&result)||result!=2) return 80;

@@ -110,12 +110,34 @@ def check_video_settings(document):
                 item.get('set') == 'setPreferenceValue:specifier:',
                 ('Independent video preference domain/accessors mismatch', key))
     actions = {item['action'] for item in items if 'action' in item}
-    require({'openAppPicker', 'openMainLibrary', 'openSideLibrary', 'openLockScreenLibrary',
-             'openMainMaterialDirectory', 'openSideMaterialDirectory',
-             'openLockScreenMaterialDirectory', 'reloadConfiguration'} <= actions,
+    require({'openAppPicker', 'openMainLibrary', 'openCompactLibrary', 'openExpandedLibrary',
+             'openSideLibrary', 'openLockScreenLibrary',
+             'openMainMaterialDirectory', 'openCompactMaterialDirectory', 'openExpandedMaterialDirectory',
+             'openSideMaterialDirectory', 'openLockScreenMaterialDirectory', 'reloadConfiguration'} <= actions,
             'Independent video dynamic settings routes missing from packaged plist')
     # selectedApps and the three selected IDs are intentionally not plist controls.
     # Their validated writers are reached through the app picker/library routes.
+    return document
+
+
+def check_control_center_video_settings(document):
+    """The CC controls only store intent; runtime attachment is deliberately gated."""
+    require(isinstance(document, dict) and isinstance(document.get('items'), list),
+            'Invalid Control Center video settings document')
+    items = document['items']
+    controls = [item for item in items if 'key' in item]
+    require(len(controls) == 1 and controls[0].get('key') == 'controlCenterEnabled' and
+            controls[0].get('default') is False and
+            controls[0].get('defaults') == 'com.jsxl.islandcanvas.videobackground' and
+            controls[0].get('get') == 'readPreferenceValue:' and
+            controls[0].get('set') == 'setPreferenceValue:specifier:',
+            'Control Center video toggle must be isolated and default-off')
+    actions = {item['action'] for item in items if 'action' in item}
+    require({'openControlCenterLibrary', 'openControlCenterMaterialDirectory',
+             'reloadConfiguration'} <= actions,
+            'Control Center material settings routes missing')
+    require('不会挂载背景' in str(items[0].get('footerText', '')),
+            'Control Center page must disclose runtime host is not verified')
     return document
 
 
@@ -228,7 +250,7 @@ def check(scheme, deb):
         entry_icon = library / 'PreferenceLoader/Preferences/IslandCanvas.png'
         bundle_icon = bundle / 'IslandCanvas.png'
         home_badge = bundle / 'HomeBadge.png'
-        for file in (dylib, prefs, bundle / 'Root.plist', bundle / 'Expanded.plist', bundle / 'VideoBackground.plist', bundle / 'Info.plist', bundle_icon, home_badge, entry_icon,
+        for file in (dylib, prefs, bundle / 'Root.plist', bundle / 'Expanded.plist', bundle / 'VideoBackground.plist', bundle / 'ControlCenterVideoBackground.plist', bundle / 'Info.plist', bundle_icon, home_badge, entry_icon,
                      library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist',
                      library / 'PreferenceLoader/Preferences/IslandCanvas.plist'):
             require(file.is_file() and file.stat().st_size > 0, str(file))
@@ -260,6 +282,9 @@ def check(scheme, deb):
                 'Notification settings page is a dynamic controller, not a specifier plist')
         video_settings = plistlib.loads((bundle / 'VideoBackground.plist').read_bytes())
         check_video_settings(video_settings)
+        cc_video_settings = check_plist_resource(bundle / 'ControlCenterVideoBackground.plist',
+            source_root / 'prefs/Resources/ControlCenterVideoBackground.plist')
+        check_control_center_video_settings(cc_video_settings)
         notification_markers = (
             b'ICNotificationFlightListController',
             b'com.jsxl.islandcanvas.notificationflight',
@@ -277,7 +302,7 @@ def check(scheme, deb):
         for item in expanded_album['items']:
             if item.get('key') in ('albumExpandedScale', 'albumExpandedRightScale'):
                 require(item.get('max') == 5, 'Expanded scale cap mismatch')
-        for name in ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist'):
+        for name in ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist', 'ControlCenterVideoBackground.plist'):
             check_plist_resource(bundle / name, source_root / 'prefs/Resources' / name)
         for binary in macho_slices(dylib.read_bytes()):
             for marker in (b'ICRState', b'ICADState', b'ICDecorationImageView',
@@ -287,7 +312,7 @@ def check(scheme, deb):
         for binary in macho_slices(prefs.read_bytes()):
             for marker in (b'ICDecorationsListController', b'ICRecordingStyleListController',
                            b'ICAlbumStyleListController', b'ICExpandedAlbumStyleListController', b'ICCompactListController', b'ICDecorationMaterialController',
-                           b'ICVideoBackgroundController',
+                           b'ICVideoBackgroundController', b'ICControlCenterVideoController',
                            b'ICDecorationImageView'):
                 require(marker in binary, ('Decoration integration missing in Preferences slice', marker))
         loader = plistlib.loads((library / 'PreferenceLoader/Preferences/IslandCanvas.plist').read_bytes())

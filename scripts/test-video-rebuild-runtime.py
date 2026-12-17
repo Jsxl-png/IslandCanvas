@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Executable regression tests for the pure production video policy helpers."""
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -28,9 +29,39 @@ int main(void) {
     /* Retain a decoder only for a selected item actively presented somewhere. */
     if (ICVBShouldParkPlayer(1, 1)) return 12;
     if (!ICVBShouldParkPlayer(1, 0) || !ICVBShouldParkPlayer(0, 1) || !ICVBShouldParkPlayer(0, 0)) return 13;
+    /* Empty overrides preserve common Main material; explicit Compact/Expanded
+     * selections must never collide with notification Main=4, even for one UUID. */
+    for (int small=0; small<2; ++small) for (int inside=0; inside<2; ++inside) {
+        int compact=ICVBMaterialScopeForRole(1,small);
+        int expanded=ICVBMaterialScopeForRole(2,inside);
+        int compactExpected=small?1:4;
+        int expandedExpected=inside?2:4;
+        if (compact!=compactExpected || expanded!=expandedExpected) return 14;
+        if (small && compact==4) return 15;
+        if (inside && expanded==4) return 16;
+        if (small && inside && compact==expanded) return 17;
+        /* The notification and lock-screen selections ignore override flags. */
+        for (int role=3; role<=5; ++role)
+            if (ICVBMaterialScopeForRole(role,small)!=role) return 18;
+    }
+    for (int override=0; override<2; ++override)
+        if (ICVBMaterialScopeForRole(0,override)!=-1 ||
+            ICVBMaterialScopeForRole(-1,override)!=-1 ||
+            ICVBMaterialScopeForRole(6,override)!=-1) return 19;
     return 0;
 }
 '''
+
+def function(signature):
+    start = S.index(signature)
+    opening = S.index('{', start)
+    depth = 0
+    for pos in range(opening, len(S)):
+        depth += (S[pos] == '{') - (S[pos] == '}')
+        if depth == 0:
+            return S[start:pos + 1]
+    raise AssertionError(f'unclosed production helper: {signature}')
+
 
 class RuntimePolicy(unittest.TestCase):
     def test_production_c_helpers_at_o0_and_o2(self):
@@ -55,6 +86,21 @@ class RuntimePolicy(unittest.TestCase):
         self.assertIn("current.completed=YES", S)
         self.assertIn("state.imageView.image=current.finalFrame", S)
         self.assertIn("if (media.completed) return YES", S)
+
+    def test_material_scope_resolves_before_cache_and_load(self):
+        resolver = function("static ICVideoBackgroundScope ICVBSelectionScopeForRole(")
+        self.assertIn("ICVideoBackgroundSelectedIDForIndependentScope(settings,role)", resolver)
+        self.assertIn("ICVBMaterialScopeForRole((int)role,hasOverride)", resolver)
+        self.assertNotIn("sharedBackground", resolver)
+        reader = function("static void ICVBRead(void) {")
+        self.assertIn("NSString *identifier=ICVideoBackgroundSelectedIDForIndependentScope(settings,scope)", reader)
+        self.assertIn("ICVBLoad(storageScope,identifier,previous[key]", reader)
+        self.assertIn("ICVideoBackgroundScope storageScope=scope", reader)
+        self.assertNotIn("storageScope=ICVideoBackgroundScopeShared", reader)
+        host = function("static ICVBMedia *ICVBForHost(")
+        self.assertIn("ICVBSelectionScopeForRole(ICVBConfig,role)", host)
+        self.assertIn("ICVideoBackgroundSelectedIDForIndependentScope(ICVBConfig,scope)", host)
+        self.assertIn("NSNumber *key=@(scope)", host)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

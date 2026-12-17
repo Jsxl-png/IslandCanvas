@@ -37,5 +37,17 @@ static inline int ICVBRoleEnabled(int role, int mainEnabled, int compactEnabled,
         default: return 0;
     }
 }
+/* A presentation role is not always a material/cache scope. Empty Compact or
+ * Expanded overrides use Main's common catalogue/selection, never a Shared UUID
+ * transplanted into a child directory. The caller still gates the original role
+ * on a verified host. Unknown roles fail closed. Numeric scopes match the public
+ * ICVideoBackgroundLibraryScope ABI (1/2/3/4/5). */
+static inline int ICVBMaterialScopeForRole(int role, int hasOverride) {
+    switch (role) {
+        case 1: case 2: return hasOverride ? role : 4;
+        case 3: case 4: case 5: return role;
+        default: return -1;
+    }
+}
 static inline int ICVBLoopEnabled(int loopEnabled) { return !!loopEnabled; }
 #endif

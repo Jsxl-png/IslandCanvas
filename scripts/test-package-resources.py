@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('package_checker', ROOT / 'scripts/check-package.py')
 CHECKER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECKER)
-NAMES = ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist')
+NAMES = ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist', 'ControlCenterVideoBackground.plist')
 
 
 class PlistResourceContracts(unittest.TestCase):
@@ -129,10 +129,11 @@ class PlistResourceContracts(unittest.TestCase):
         (root / 'NotificationFlight').mkdir(parents=True)
         with self.assertRaises(ValueError): CHECKER.check_notification_assets(root, ROOT)
 
-    def test_package_loop_checks_all_seven_resources(self):
+    def test_package_loop_checks_all_eight_resources(self):
         source = (ROOT / 'scripts/check-package.py').read_text()
-        self.assertIn("for name in ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist'):", source)
-        self.assertIn("bundle / 'VideoBackground.plist'", source)
+        self.assertIn("for name in ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist', 'ControlCenterVideoBackground.plist'):", source)
+        self.assertIn("bundle / 'ControlCenterVideoBackground.plist'", source)
+        self.assertIn("b'ICControlCenterVideoController'", source)
         self.assertIn("b'ICVideoBackgroundController'", source)
         self.assertIn("'NotificationFlight'", source)
         self.assertIn("b'ICNotificationFlightListController'", source)
@@ -195,6 +196,38 @@ class HomeSettingsPackageContracts(unittest.TestCase):
         production = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'check')
         self.assertTrue(any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and
                             node.func.id == 'check_home_settings' for node in ast.walk(production)))
+
+
+class ControlCenterVideoSettingsPackageContracts(unittest.TestCase):
+    def setUp(self):
+        self.document = plistlib.loads((ROOT / 'prefs/Resources/ControlCenterVideoBackground.plist').read_bytes())
+
+    def test_xml_and_binary_settings_are_accepted(self):
+        for fmt in (plistlib.FMT_XML, plistlib.FMT_BINARY):
+            CHECKER.check_control_center_video_settings(plistlib.loads(plistlib.dumps(self.document, fmt=fmt)))
+
+    def test_default_on_is_rejected(self):
+        value = copy.deepcopy(self.document)
+        next(item for item in value['items'] if item.get('key') == 'controlCenterEnabled')['default'] = True
+        with self.assertRaises(ValueError): CHECKER.check_control_center_video_settings(value)
+
+    def test_required_library_route_and_runtime_disclosure(self):
+        for action in ('openControlCenterLibrary', 'openControlCenterMaterialDirectory', 'reloadConfiguration'):
+            value = copy.deepcopy(self.document)
+            value['items'] = [item for item in value['items'] if item.get('action') != action]
+            with self.assertRaises(ValueError): CHECKER.check_control_center_video_settings(value)
+        value = copy.deepcopy(self.document)
+        value['items'][0]['footerText'] = 'runtime is ready'
+        with self.assertRaises(ValueError): CHECKER.check_control_center_video_settings(value)
+
+    def test_actual_package_flow_calls_control_center_contract(self):
+        import ast
+        tree = ast.parse((ROOT / 'scripts/check-package.py').read_text())
+        production = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'check')
+        self.assertTrue(any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and
+                            node.func.id == 'check_control_center_video_settings' and len(node.args) == 1 and
+                            isinstance(node.args[0], ast.Name) and node.args[0].id == 'cc_video_settings'
+                            for node in ast.walk(production)))
 
 
 class VideoSettingsPackageContracts(unittest.TestCase):

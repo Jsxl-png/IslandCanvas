@@ -80,21 +80,33 @@ require("NSUInteger generation=++self.loadGeneration" in SOURCE and "generation!
         "async app enumeration/save callbacks reject stale view generations")
 
 expected_routes = {"openMainLibrary": "ICVideoBackgroundLibraryScopeMain",
+                   "openCompactLibrary": "ICVideoBackgroundLibraryScopeCompact",
+                   "openExpandedLibrary": "ICVideoBackgroundLibraryScopeExpanded",
                    "openSideLibrary": "ICVideoBackgroundLibraryScopeSide",
-                   "openLockScreenLibrary": "ICVideoBackgroundLibraryScopeLockScreen"}
+                   "openLockScreenLibrary": "ICVideoBackgroundLibraryScopeLockScreen",
+                   "openMainMaterialDirectory": "ICVideoBackgroundLibraryScopeMain",
+                   "openCompactMaterialDirectory": "ICVideoBackgroundLibraryScopeCompact",
+                   "openExpandedMaterialDirectory": "ICVideoBackgroundLibraryScopeExpanded",
+                   "openSideMaterialDirectory": "ICVideoBackgroundLibraryScopeSide",
+                   "openLockScreenMaterialDirectory": "ICVideoBackgroundLibraryScopeLockScreen"}
 require(set(expected_routes) <= actions)
 for selector, scope in expected_routes.items():
-    require(re.search(rf"-\s*\(void\){selector}\b", SOURCE), selector)
-    require(scope in SOURCE, scope)
+    body = re.search(rf"-\s*\(void\){selector}\b[^{{]*\{{([^}}]*)\}}", SOURCE)
+    require(body is not None and scope in body.group(1), f"{selector} must use {scope}")
+    require(selector in HEADER, f"missing public selector {selector}")
+    require(sum(item.get("action") == selector for item in items) == 1, f"one button for {selector}")
 require("ICVideoBackgroundIndependentSelectionKeyForScope(scope)" in SOURCE)
 require("ICVideoBackgroundSelectedIDForIndependentScope(self.settings,scope)" in SOURCE)
-require("ICVBSharedBackground(settings)" in SOURCE, "legacy compact/expanded mapping remains scoped to old route")
-for scope in ("Main", "Side", "LockScreen"):
+require("ICVBSharedBackground" not in SOURCE, "new picker must not remap through legacy sharing")
+refresh = SOURCE.split("- (void)refreshMaterials {", 1)[1].split("- (void)updateNavigation", 1)[0]
+require("ICVideoBackgroundLibraryScope scope=requestedScope;" in refresh and
+        "scope=ICVideoBackgroundLibraryScopeShared" not in refresh,
+        "all picker scopes retain their own physical catalogue for either sharing value")
+require("if(scope!=ICVideoBackgroundLibraryScopeShared)" in refresh,
+        "only explicit Shared uses its legacy selection, all other pickers use independent keys")
+for scope in ("Main", "Compact", "Expanded", "Side", "LockScreen"):
     require(f"ICVideoBackgroundLibraryScope{scope}" in SOURCE)
-require("requestedScope!=ICVideoBackgroundLibraryScopeMain" in SOURCE and
-        "requestedScope!=ICVideoBackgroundLibraryScopeSide" in SOURCE and
-        "requestedScope!=ICVideoBackgroundLibraryScopeLockScreen" in SOURCE,
-        "new Main/Side/LockScreen libraries bypass legacy sharing")
+require("未设置覆盖时沿用主界面素材" in str(PLIST), "explain legacy common material fallback")
 for action in actions:
     require(re.search(rf"-\s*\(void\){re.escape(action)}\b", SOURCE), f"unhandled plist action {action}")
 require("legacyCompatibility" not in str(PLIST))

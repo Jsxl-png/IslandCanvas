@@ -24,9 +24,6 @@ static int ICVBMaterialTicketValid(int readable, unsigned long long generation,
     return readable && generation == ticket && activeScope == requestedScope;
 }
 
-static BOOL ICVBSharedBackground(NSDictionary *settings) {
-    return [settings[@"sharedBackground"] ?: settings[@"shareBackground"] ?: @YES boolValue];
-}
 static BOOL ICVBVisible(UIViewController *controller) {
     return controller.viewIfLoaded.window && !controller.isMovingFromParentViewController &&
         !controller.isBeingDismissed && (!controller.navigationController ||
@@ -294,8 +291,10 @@ static NSArray<NSDictionary *> *ICVBInstalledApplications(NSString **failure) {
 @property(nonatomic) BOOL videoLoaded;
 @end
 @implementation ICVideoBackgroundController
+- (NSString *)videoSettingsResourceName { return @"VideoBackground"; }
+- (NSString *)videoSettingsTitle { return @"视频背景独立设置"; }
 - (NSMutableArray *)specifiers {
-    if(!self.allVideoSpecifiers)self.allVideoSpecifiers=[self loadSpecifiersFromPlistName:@"VideoBackground" target:self];
+    if(!self.allVideoSpecifiers)self.allVideoSpecifiers=[self loadSpecifiersFromPlistName:[self videoSettingsResourceName] target:self];
     for (PSSpecifier *specifier in self.allVideoSpecifiers) {
         if ([[specifier propertyForKey:@"key"] length]) [specifier setProperty:@(self.videoLoaded) forKey:@"enabled"];
     }
@@ -304,7 +303,7 @@ static NSArray<NSDictionary *> *ICVBInstalledApplications(NSString **failure) {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=@"视频背景独立设置";
+    self.title=[self videoSettingsTitle];
     NSString *version=[NSBundle bundleForClass:self.class].infoDictionary[@"CFBundleShortVersionString"];
     for(PSSpecifier *specifier in self.allVideoSpecifiers){
         if([specifier.name isEqualToString:@"关于"]){
@@ -593,9 +592,8 @@ static NSURL *ICVBStablePhotoCopy(NSURL *source,NSString *typeIdentifier,NSError
     ICVBPresentError(self,message);
 }
 - (NSString *)selectedKeyForScope:(ICVideoBackgroundLibraryScope)scope {
-    if(scope==ICVideoBackgroundLibraryScopeMain||scope==ICVideoBackgroundLibraryScopeSide||scope==ICVideoBackgroundLibraryScopeLockScreen)
-        return ICVideoBackgroundIndependentSelectionKeyForScope(scope);
-    return ICVideoBackgroundSelectionKeyForScope(scope,scope==ICVideoBackgroundLibraryScopeShared);
+    NSString *key=ICVideoBackgroundIndependentSelectionKeyForScope(scope);
+    return key.length?key:ICVideoBackgroundSelectionKeyForScope(scope,scope==ICVideoBackgroundLibraryScopeShared);
 }
 - (void)refreshMaterials {
     if (self.busy) return;
@@ -615,13 +613,10 @@ static NSURL *ICVBStablePhotoCopy(NSURL *source,NSString *typeIdentifier,NSError
     dispatch_async(ICVBPreferencesQueue(), ^{
         NSError *readError=nil;
         NSDictionary *settings=ICVideoBackgroundReadSettingsWithError(&readError);
+        // Each picker owns its selection and physical scope even when legacy
+        // sharedBackground is enabled. Shared remains an explicit legacy route;
+        // Main still aliases its root without rewriting the old catalogue.
         ICVideoBackgroundLibraryScope scope=requestedScope;
-        /* New video UI owns Main/Side/LockScreen scopes. Legacy sharedBackground
-         * remapping remains only for the old compact/expanded compatibility entry. */
-        if (settings && requestedScope!=ICVideoBackgroundLibraryScopeMain &&
-            requestedScope!=ICVideoBackgroundLibraryScopeSide &&
-            requestedScope!=ICVideoBackgroundLibraryScopeLockScreen &&
-            ICVBSharedBackground(settings)) scope=ICVideoBackgroundLibraryScopeShared;
         NSArray *items=settings?ICVideoBackgroundListMaterials(scope):nil;
         dispatch_async(dispatch_get_main_queue(), ^{ typeof(self) self=weakSelf; if(!self||generation!=self.generation)return;
             self.loadingMaterials=NO;
@@ -637,7 +632,7 @@ static NSURL *ICVBStablePhotoCopy(NSURL *source,NSString *typeIdentifier,NSError
                 return;
             }
             self.settings=settings; self.activeScope=scope; self.materials=items;
-            if(scope==ICVideoBackgroundLibraryScopeMain||scope==ICVideoBackgroundLibraryScopeSide||scope==ICVideoBackgroundLibraryScopeLockScreen)
+            if(scope!=ICVideoBackgroundLibraryScopeShared)
                 self.selectedID=ICVideoBackgroundSelectedIDForIndependentScope(self.settings,scope)?:@"";
             else self.selectedID=self.settings[[self selectedKeyForScope:scope]]?:@"";
             switch(scope){

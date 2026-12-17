@@ -6,10 +6,11 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSString * const ICVideoBackgroundDomain;
 FOUNDATION_EXPORT NSString * const ICVideoBackgroundChangedNotification;
 
-/* Shared is the beta18 flat-root compatibility library. Compact/Expanded/Side use
- * independent roots unless sharedBackground is enabled. Main shares the physical
- * Shared root but has independent selection; deleting a shared-root asset clears
- * only matching Main/legacy Shared selection values. */
+/* The legacy Shared catalogue is the physical Main root. New Compact/Expanded
+ * overrides, Side and LockScreen keep separate roots; empty Compact/Expanded
+ * overrides use Main at runtime. The old sharedBackground projection remains
+ * for legacy API callers only. ControlCenter is a separate storage scope, but
+ * its runtime host is deliberately not attached until verified. */
 typedef NS_ENUM(NSInteger, ICVideoBackgroundLibraryScope) {
     ICVideoBackgroundLibraryScopeShared = 0,
     ICVideoBackgroundLibraryScopeCompact = 1,
@@ -17,6 +18,7 @@ typedef NS_ENUM(NSInteger, ICVideoBackgroundLibraryScope) {
     ICVideoBackgroundLibraryScopeSide = 3,
     ICVideoBackgroundLibraryScopeMain = 4,
     ICVideoBackgroundLibraryScopeLockScreen = 5,
+    ICVideoBackgroundLibraryScopeControlCenter = 6,
 };
 /* Source-compatible aliases for callers using the shorter beta20 spelling. */
 typedef ICVideoBackgroundLibraryScope ICVideoBackgroundScope;
@@ -26,8 +28,12 @@ typedef ICVideoBackgroundLibraryScope ICVideoBackgroundScope;
 #define ICVideoBackgroundScopeSide ICVideoBackgroundLibraryScopeSide
 #define ICVideoBackgroundScopeMain ICVideoBackgroundLibraryScopeMain
 #define ICVideoBackgroundScopeLockScreen ICVideoBackgroundLibraryScopeLockScreen
+#define ICVideoBackgroundScopeControlCenter ICVideoBackgroundLibraryScopeControlCenter
 /* Main uses the legacy Shared files under an independent mainSelectedID key;
- * Side and LockScreen keep their own roots/selection keys. */
+ * Side and LockScreen keep their own roots/selection keys. ControlCenter always
+ * uses its own root and controlCenterSelectedID; no legacy fallback or sharing.
+ * controlCenterEnabled defaults to NO and is independent of enabled. Its saved
+ * intent is settings/storage only until an exact runtime host is verified. */
 
 /* Canonical settings: sharedBackground=YES, selectedSharedID (also projected as
  * sharedSelectedID and selectedID), mainSelectedID (falls back to the legacy
@@ -53,8 +59,9 @@ FOUNDATION_EXPORT NSString *ICVideoBackgroundSelectionKeyForScope(ICVideoBackgro
     BOOL sharedBackground);
 FOUNDATION_EXPORT NSString * _Nullable ICVideoBackgroundSelectedIDForScope(
     NSDictionary<NSString *, id> *settings, ICVideoBackgroundLibraryScope scope);
-/* New UI/runtime callers use these for Main/Side/LockScreen, bypassing the
- * legacy sharedBackground projection. Unsupported scopes return nil/empty. */
+/* New UI/runtime callers use these for Main/Compact/Expanded/Side/LockScreen/ControlCenter.
+ * They bypass the legacy sharedBackground projection. Empty Compact/Expanded values
+ * are resolved to Main only by the runtime role resolver, not by this API. */
 FOUNDATION_EXPORT NSString *ICVideoBackgroundIndependentSelectionKeyForScope(
     ICVideoBackgroundLibraryScope scope);
 FOUNDATION_EXPORT NSString * _Nullable ICVideoBackgroundSelectedIDForIndependentScope(

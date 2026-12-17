@@ -36,11 +36,11 @@ static NSError *ICVBError(NSInteger code, NSString *message) {
 }
 NSDictionary<NSString *, id> *ICVideoBackgroundDefaults(void) {
     return @{@"enabled":@NO, @"selectedID":@"", @"selectedSharedID":@"", @"sharedSelectedID":@"",
-        @"mainSelectedID":@"", @"compactSelectedID":@"", @"expandedSelectedID":@"", @"selectedSideID":@"", @"lockScreenSelectedID":@"",
+        @"mainSelectedID":@"", @"compactSelectedID":@"", @"expandedSelectedID":@"", @"selectedSideID":@"", @"lockScreenSelectedID":@"", @"controlCenterSelectedID":@"",
         @"sideEnabled":@NO, @"sharedBackground":@YES, @"shareBackground":@YES, @"opacity":@1.0,
         @"compactEnabled":@YES, @"expandedEnabled":@YES, @"fitMode":@0,
         @"hideWhenLocked":@YES, @"hideBlackPill":@YES,
-        @"mainEnabled":@YES, @"notificationEnabled":@NO, @"lockScreenEnabled":@NO,
+        @"mainEnabled":@YES, @"notificationEnabled":@NO, @"lockScreenEnabled":@NO, @"controlCenterEnabled":@NO,
         @"glassEnabled":@NO, @"loopEnabled":@YES, @"diagnosticLogging":@NO,
         @"triggerMode":@0, @"selectedApps":@[]};
 }
@@ -68,7 +68,7 @@ static int ICVBValidBundleIDBytes(const unsigned char *s, size_t n) {
     }
     return labels > 0 && labelLength > 0 && previous != '-';
 }
-static int ICVBKnownScope(long long scope) { return scope >= 0 && scope <= 5; }
+static int ICVBKnownScope(long long scope) { return scope >= 0 && scope <= 6; }
 static int ICVBShouldUseLegacyMainSelection(int mainSelectionPresent) { return !mainSelectionPresent; }
 static const char *ICVBChildFolderForScope(long long scope) {
     switch (scope) {
@@ -77,6 +77,7 @@ static const char *ICVBChildFolderForScope(long long scope) {
         case 2: return "Expanded";
         case 3: return "Side";
         case 5: return "LockScreen";
+        case 6: return "ControlCenter";
         default: return NULL;
     }
 }
@@ -92,7 +93,8 @@ enum {
     ICVBDeleteExpandedSelection = 5,
     ICVBDeleteSideSelection = 6,
     ICVBDeleteLockScreenSelection = 7,
-    ICVBDeletePlanCount = 8
+    ICVBDeleteControlCenterSelection = 8,
+    ICVBDeletePlanCount = 9
 };
 static void ICVBDeletedSelectionPlan(long long scope, const char *identifier,
     int mainPresent, const char *mainID,
@@ -100,7 +102,7 @@ static void ICVBDeletedSelectionPlan(long long scope, const char *identifier,
     int sharedSelectedPresent, const char *sharedSelectedID,
     int selectedIDPresent, const char *selectedID,
     const char *compactID, const char *expandedID, const char *sideID,
-    const char *lockScreenID, unsigned char *clear) {
+    const char *lockScreenID, const char *controlCenterID, unsigned char *clear) {
     if (!clear) return;
     memset(clear,0,ICVBDeletePlanCount);
     if (!ICVBKnownScope(scope) || !identifier) return;
@@ -120,6 +122,8 @@ static void ICVBDeletedSelectionPlan(long long scope, const char *identifier,
         clear[ICVBDeleteSideSelection] = ICVBBytesEqual(sideID,identifier);
     } else if (scope == 5) {
         clear[ICVBDeleteLockScreenSelection] = ICVBBytesEqual(lockScreenID,identifier);
+    } else if (scope == 6) {
+        clear[ICVBDeleteControlCenterSelection] = ICVBBytesEqual(controlCenterID,identifier);
     }
 }
 static int ICVBIntegerWithinRange(int isNumber, int isBoolean, int isFloating,
@@ -178,7 +182,7 @@ static BOOL ICVBStrictSwitch(id value, BOOL *result) {
 static NSSet *ICVBSettingKeys(void) {
     static NSSet *keys; static dispatch_once_t once;
     dispatch_once(&once, ^{ keys = [NSSet setWithArray:@[@"enabled",@"selectedID",@"selectedSharedID",@"sharedSelectedID",
-        @"compactSelectedID",@"expandedSelectedID",@"selectedSideID",@"mainSelectedID",@"lockScreenSelectedID",@"sideEnabled",
+        @"compactSelectedID",@"expandedSelectedID",@"selectedSideID",@"mainSelectedID",@"lockScreenSelectedID",@"controlCenterSelectedID",@"controlCenterEnabled",@"sideEnabled",
         @"sharedBackground",@"shareBackground",@"opacity",@"compactEnabled",@"expandedEnabled",@"fitMode",
         @"hideWhenLocked",@"hideBlackPill",@"hideNotificationBackground",@"mainEnabled",@"notificationEnabled",
         @"lockScreenEnabled",@"glassEnabled",@"loopEnabled",@"diagnosticLogging",@"triggerMode",@"selectedApps"]]; });
@@ -196,7 +200,7 @@ static NSDictionary *ICVBNormalize(NSDictionary *raw) {
     NSDictionary *defaults = ICVideoBackgroundDefaults();
     NSMutableDictionary *result = [defaults mutableCopy];
     for (NSString *key in @[@"enabled",@"compactEnabled",@"expandedEnabled",@"sideEnabled",@"hideWhenLocked",
-        @"hideBlackPill",@"mainEnabled",@"notificationEnabled",@"lockScreenEnabled",@"glassEnabled",
+        @"hideBlackPill",@"mainEnabled",@"notificationEnabled",@"lockScreenEnabled",@"controlCenterEnabled",@"glassEnabled",
         @"loopEnabled",@"diagnosticLogging"]) {
         id value = raw[key]; if (value) {
             BOOL enabled = NO;
@@ -218,7 +222,7 @@ static NSDictionary *ICVBNormalize(NSDictionary *raw) {
         result[@"sharedBackground"] = @(enabled);
     }
     result[@"shareBackground"] = result[@"sharedBackground"];
-    for (NSString *key in @[@"compactSelectedID",@"expandedSelectedID",@"selectedSideID",@"mainSelectedID",@"lockScreenSelectedID"]) {
+    for (NSString *key in @[@"compactSelectedID",@"expandedSelectedID",@"selectedSideID",@"mainSelectedID",@"lockScreenSelectedID",@"controlCenterSelectedID"]) {
         id value = raw[key]; if (value) { NSString *uuid = ICVBCanonicalID(value,YES); if (!uuid) return nil; result[key] = uuid; }
     }
     id selectedShared = raw[@"selectedSharedID"] ?: raw[@"sharedSelectedID"] ?: raw[@"selectedID"];
@@ -473,7 +477,8 @@ static BOOL ICVBClearSelectionForDeletedMaterial(ICVideoBackgroundLibraryScope s
         raw[@"sharedSelectedID"] != nil,ICVBRawStringBytes(raw,@"sharedSelectedID"),
         raw[@"selectedID"] != nil,ICVBRawStringBytes(raw,@"selectedID"),
         ICVBRawStringBytes(raw,@"compactSelectedID"),ICVBRawStringBytes(raw,@"expandedSelectedID"),
-        ICVBRawStringBytes(raw,@"selectedSideID"),ICVBRawStringBytes(raw,@"lockScreenSelectedID"),clear);
+        ICVBRawStringBytes(raw,@"selectedSideID"),ICVBRawStringBytes(raw,@"lockScreenSelectedID"),
+        ICVBRawStringBytes(raw,@"controlCenterSelectedID"),clear);
     NSMutableDictionary *changes = [NSMutableDictionary dictionary];
     NSMutableArray *remove = [NSMutableArray array];
     if (clear[ICVBDeleteMainSelection]) changes[@"mainSelectedID"] = @"";
@@ -484,6 +489,7 @@ static BOOL ICVBClearSelectionForDeletedMaterial(ICVideoBackgroundLibraryScope s
     if (clear[ICVBDeleteExpandedSelection]) changes[@"expandedSelectedID"] = @"";
     if (clear[ICVBDeleteSideSelection]) changes[@"selectedSideID"] = @"";
     if (clear[ICVBDeleteLockScreenSelection]) changes[@"lockScreenSelectedID"] = @"";
+    if (clear[ICVBDeleteControlCenterSelection]) changes[@"controlCenterSelectedID"] = @"";
     if (!changes.count && !remove.count) {
         pthread_mutex_unlock(&ICVBSettingsLock);
         return YES;
@@ -501,8 +507,11 @@ static BOOL ICVBClearSelectionForDeletedMaterial(ICVideoBackgroundLibraryScope s
 NSString *ICVideoBackgroundIndependentSelectionKeyForScope(ICVideoBackgroundLibraryScope scope) {
     switch (scope) {
         case ICVideoBackgroundLibraryScopeMain: return @"mainSelectedID";
+        case ICVideoBackgroundLibraryScopeCompact: return @"compactSelectedID";
+        case ICVideoBackgroundLibraryScopeExpanded: return @"expandedSelectedID";
         case ICVideoBackgroundLibraryScopeSide: return @"selectedSideID";
         case ICVideoBackgroundLibraryScopeLockScreen: return @"lockScreenSelectedID";
+        case ICVideoBackgroundLibraryScopeControlCenter: return @"controlCenterSelectedID";
         default: return @"";
     }
 }
@@ -517,7 +526,8 @@ NSString *ICVideoBackgroundSelectedIDForIndependentScope(NSDictionary<NSString *
 }
 NSString *ICVideoBackgroundSelectionKeyForScope(ICVideoBackgroundScope scope, BOOL shared) {
     if (!ICVBKnownScope(scope)) return @"";
-    if (scope == ICVideoBackgroundLibraryScopeMain || scope == ICVideoBackgroundLibraryScopeLockScreen)
+    if (scope == ICVideoBackgroundLibraryScopeMain || scope == ICVideoBackgroundLibraryScopeLockScreen ||
+        scope == ICVideoBackgroundLibraryScopeControlCenter)
         return ICVideoBackgroundIndependentSelectionKeyForScope(scope);
     if (shared || scope == ICVideoBackgroundLibraryScopeShared) return @"selectedSharedID";
     switch (scope) {

@@ -700,12 +700,21 @@ static void ICVBTrackActivePlayer(NSMutableSet *active, ICVBState *state) {
 }
 
 static void ICVBPowerChanged(void);
+// NSNumber cache keys always identify the resolved selection AND directory.
+// Empty Compact/Expanded overrides use Main's common material; explicit
+// overrides own keys 1/2. Notifications keep Main=4 (or LockScreen=5).
+static ICVideoBackgroundScope ICVBSelectionScopeForRole(NSDictionary *settings, ICVideoBackgroundScope role) {
+    BOOL hasOverride=ICVideoBackgroundSelectedIDForIndependentScope(settings,role).length>0;
+    return (ICVideoBackgroundScope)ICVBMaterialScopeForRole((int)role,hasOverride);
+}
 static BOOL ICVBRoleAvailable(NSDictionary *settings, ICVideoBackgroundScope scope) {
     BOOL main=[settings[@"mainEnabled"] boolValue], compact=[settings[@"compactEnabled"] boolValue];
     BOOL expanded=[settings[@"expandedEnabled"] boolValue], side=[settings[@"sideEnabled"] boolValue];
     BOOL notification=[settings[@"notificationEnabled"] boolValue], lockScreen=[settings[@"lockScreenEnabled"] boolValue];
     if (scope==ICVideoBackgroundScopeMain) return ICVBRoleEnabled(1,main,compact,expanded,side,notification,lockScreen) ||
         ICVBRoleEnabled(2,main,compact,expanded,side,notification,lockScreen) || ICVBRoleEnabled(4,main,compact,expanded,side,notification,lockScreen);
+    if (scope==ICVideoBackgroundScopeCompact) return ICVBRoleEnabled(1,main,compact,expanded,side,notification,lockScreen);
+    if (scope==ICVideoBackgroundScopeExpanded) return ICVBRoleEnabled(2,main,compact,expanded,side,notification,lockScreen);
     if (scope==ICVideoBackgroundScopeSide) return ICVBRoleEnabled(3,main,compact,expanded,side,notification,lockScreen);
     if (scope==ICVideoBackgroundScopeLockScreen) return ICVBRoleEnabled(5,main,compact,expanded,side,notification,lockScreen);
     return NO;
@@ -725,7 +734,8 @@ static void ICVBRead(void) {
                 if (!ICVBRoleAvailable(settings,scope)) continue;
                 NSString *identifier=ICVideoBackgroundSelectedIDForIndependentScope(settings,scope);
                 if (!identifier.length) continue;
-                ICVBMedia *media=ICVBLoad(scope,identifier,previous[key],[settings[@"loopEnabled"] boolValue]);
+                ICVideoBackgroundScope storageScope=scope;
+                ICVBMedia *media=ICVBLoad(storageScope,identifier,previous[key],[settings[@"loopEnabled"] boolValue]);
                 if (media) loaded[key]=media;
                 else ICVBLog(ICVBLogLoadFailed);
             }
@@ -775,19 +785,11 @@ static void ICVBRead(void) {
     }});
 }
 static ICVBMedia *ICVBForHost(ICVBState *state, ICVideoBackgroundScope role, NSMutableSet *wanted) {
-    if (!state) return nil;
-    BOOL main=[ICVBConfig[@"mainEnabled"] boolValue];
-    if (role==ICVideoBackgroundScopeSide) {
-        if (!ICVBRoleEnabled(3,main,[ICVBConfig[@"compactEnabled"] boolValue],[ICVBConfig[@"expandedEnabled"] boolValue],
-                              [ICVBConfig[@"sideEnabled"] boolValue],[ICVBConfig[@"notificationEnabled"] boolValue],
-                              [ICVBConfig[@"lockScreenEnabled"] boolValue])) return nil;
-    } else {
-        int policyRole=(role==ICVideoBackgroundScopeExpanded)?2:1;
-        if (!ICVBRoleEnabled(policyRole,main,[ICVBConfig[@"compactEnabled"] boolValue],[ICVBConfig[@"expandedEnabled"] boolValue],
-                              [ICVBConfig[@"sideEnabled"] boolValue],[ICVBConfig[@"notificationEnabled"] boolValue],
-                              [ICVBConfig[@"lockScreenEnabled"] boolValue])) return nil;
-    }
-    ICVideoBackgroundScope scope=(role==ICVideoBackgroundScopeSide)?ICVideoBackgroundScopeSide:ICVideoBackgroundScopeMain;
+    // Only verified island states dispatch these three presentation roles.
+    // Main/LockScreen are handled by the separately verified notification path.
+    if (!state || (role!=ICVideoBackgroundScopeCompact && role!=ICVideoBackgroundScopeExpanded &&
+                   role!=ICVideoBackgroundScopeSide) || !ICVBRoleAvailable(ICVBConfig,role)) return nil;
+    ICVideoBackgroundScope scope=ICVBSelectionScopeForRole(ICVBConfig,role);
     NSString *identifier=ICVideoBackgroundSelectedIDForIndependentScope(ICVBConfig,scope);
     if (!identifier.length) return nil;
     NSNumber *key=@(scope); [wanted addObject:key];
@@ -871,7 +873,7 @@ static void ICVBRefresh(void) {
         if (main) {
             ICVideoBackgroundScope scope=main.host.bounds.size.height>64?ICVideoBackgroundScopeExpanded:ICVideoBackgroundScopeCompact;
             ICVBMedia *media=ICVBForHost(main,scope,wanted);
-            NSNumber *key=@(ICVideoBackgroundScopeMain);
+            NSNumber *key=@(ICVBSelectionScopeForRole(ICVBConfig,scope));
             if (!media && [wanted containsObject:key]) ICVBApplyPending(main);
             else ICVBApply(main,media);
         }

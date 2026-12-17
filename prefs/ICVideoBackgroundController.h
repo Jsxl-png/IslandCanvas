@@ -5,6 +5,9 @@
 @class PSSpecifier;
 
 @interface ICVideoBackgroundController : PSListController
+/* Subclass presentation only; persistence remains on the verified serial flow. */
+- (NSString *)videoSettingsResourceName;
+- (NSString *)videoSettingsTitle;
 - (id)readPreferenceValue:(PSSpecifier *)specifier;
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier;
 - (void)openLibrary;
@@ -24,6 +27,11 @@
 @end
 
 @interface ICVideoBackgroundListController : ICVideoBackgroundController
+@end
+
+@interface ICControlCenterVideoController : ICVideoBackgroundController
+- (void)openControlCenterLibrary;
+- (void)openControlCenterMaterialDirectory;
 @end
 
 @interface ICVideoBackgroundLibraryController : UIViewController
