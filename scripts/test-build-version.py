@@ -15,7 +15,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED = ('0.1.0-beta.16', 16, '0.1.0~beta16+fix3')
+EXPECTED = ('0.1.0-beta.16', 16, '0.1.0~beta16+fix4')
 
 
 def read(path):
@@ -55,7 +55,7 @@ class BuildVersionContracts(unittest.TestCase):
             '#ifndef IC_BUILD_VERSION_H #define IC_BUILD_VERSION_H '
             '#define IC_BUILD_VERSION "0.1.0-beta.16" '
             '#define IC_BUILD_NUMBER 16u '
-            '#define IC_DEBIAN_VERSION "0.1.0~beta16+fix3" #endif').split())
+            '#define IC_DEBIAN_VERSION "0.1.0~beta16+fix4" #endif').split())
         self.assertGreater(EXPECTED[1], 0)
         self.assertLessEqual(EXPECTED[1], 255)
 
@@ -142,7 +142,7 @@ class BuildVersionContracts(unittest.TestCase):
 #include "Shared/ICExpandedDiagnostics.h"
 int main(void) {
     if (strcmp(IC_BUILD_VERSION, "0.1.0-beta.16") || IC_BUILD_NUMBER != 16u ||
-        strcmp(IC_DEBIAN_VERSION, "0.1.0~beta16+fix3") || ICD_BUILD != IC_BUILD_NUMBER ||
+        strcmp(IC_DEBIAN_VERSION, "0.1.0~beta16+fix4") || ICD_BUILD != IC_BUILD_NUMBER ||
         ICD_BUILD == 0 || ICD_BUILD > 255) return 1;
     uint64_t p = ICDStagePacket(1000, ICD_BUILD, 0, 0, 0, 0, 0);
     if (!ICDValid(p, 0) || ((p >> 24) & 255u) != IC_BUILD_NUMBER) return 2;
@@ -164,7 +164,7 @@ int main(void) {
                     result = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual(result.stdout.strip(),
-                                     'compiled=0.1.0-beta.16 build=16 debian=0.1.0~beta16+fix3 wire-build=16')
+                                     'compiled=0.1.0-beta.16 build=16 debian=0.1.0~beta16+fix4 wire-build=16')
                     print('[' + optimization + '] ' + result.stdout.strip(), flush=True)
 
 

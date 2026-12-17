@@ -80,6 +80,13 @@ class RealCSystemSupport(unittest.TestCase):
                     # Deliberately enumerate accepted 17.x minor versions.
                     expected = int(minor in (0, 1, 2) or (minor == 3 and patch in (0, 1)))
             cases.append(f'{major} {minor} {patch} {expected}\n')
+        # Named regression targets: 16.6.1 is a priority device version, not
+        # an exclusive branch or a reason to drop the remaining supported OSes.
+        for major, minor, patch, expected in (
+                (16, 0, 0, 1), (16, 6, 1, 1), (16, 6, 0, 1), (16, 7, 0, 1),
+                (17, 0, 0, 1), (17, 2, 1, 1), (17, 3, 0, 1), (17, 3, 1, 1),
+                (15, 8, 3, 0), (17, 3, 2, 0), (17, 4, 0, 0), (18, 0, 0, 0)):
+            cases.append(f'{major} {minor} {patch} {expected}\n')
         with tempfile.TemporaryDirectory(prefix='ic-system-support-') as tmp:
             source = Path(tmp) / 'system.c'
             executable = Path(tmp) / 'system'

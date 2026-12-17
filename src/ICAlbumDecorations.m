@@ -14,6 +14,7 @@
 #import <limits.h>
 #import <math.h>
 #import <string.h>
+#import <stdint.h>
 #import <stdlib.h>
 #import "../Shared/ICShared.h"
 #import "../Shared/ICDeviceSupport.h"
@@ -78,6 +79,58 @@ typedef struct {
     double publishedAt, deadline;
     int exhausted;
 } ICADLeaseHistory;
+
+// BEGIN PORTABLE ALBUM TRANSITION HELPERS
+// Identity arguments are opaque object identities; no UIKit is used here.
+typedef struct {
+    unsigned long root, package, window, roleLayer, roleParent;
+    const char *roleName;
+    unsigned long requestID, installedRequestID;
+    double publishedAt, deadline;
+    int role, compact, expanded, left, pending;
+} ICADTransitionLease;
+static double ICADTransitionDeadline(double now, double leaseDeadline) {
+    if (!isfinite(now) || !isfinite(leaseDeadline) || leaseDeadline <= now) return 0;
+    double deadline = now + .4;
+    return deadline < leaseDeadline ? deadline : leaseDeadline;
+}
+static int ICADTransitionBegin(ICADTransitionLease *lease,
+                               unsigned long root, unsigned long package, unsigned long window,
+                               unsigned long roleLayer, unsigned long roleParent,
+                               const char *roleName, unsigned long requestID,
+                               unsigned long installedRequestID, double publishedAt,
+                               int role, int compact, int expanded, int left,
+                               int ownership, int authority, double now, double leaseDeadline) {
+    if (!lease || lease->pending || !root || !package || !window || !roleLayer || !roleParent ||
+        !roleName || !requestID || !installedRequestID || !isfinite(publishedAt) ||
+        publishedAt <= 0 || !ownership || !authority) return 0;
+    double deadline = ICADTransitionDeadline(now, leaseDeadline);
+    if (!deadline) return 0;
+    *lease = (ICADTransitionLease){root, package, window, roleLayer, roleParent, roleName,
+        requestID, installedRequestID, publishedAt, deadline, role, compact, expanded, left, 1};
+    return 1;
+}
+static int ICADTransitionMatch(const ICADTransitionLease *lease,
+                               unsigned long root, unsigned long package, unsigned long window,
+                               unsigned long roleLayer, unsigned long roleParent,
+                               const char *roleName, unsigned long requestID,
+                               unsigned long installedRequestID, double publishedAt,
+                               int role, int compact, int expanded, int left,
+                               int ownership, int authority) {
+    return lease && lease->pending && lease->root == root && lease->package == package &&
+        lease->window == window && lease->roleLayer == roleLayer && lease->roleParent == roleParent &&
+        lease->roleName && roleName && !strcmp(lease->roleName, roleName) &&
+        lease->requestID == requestID && lease->installedRequestID == installedRequestID &&
+        lease->publishedAt == publishedAt && lease->role == role && lease->compact == compact &&
+        lease->expanded == expanded && lease->left == left && ownership && authority;
+}
+static int ICADTransitionExpired(const ICADTransitionLease *lease, double now) {
+    return lease && lease->pending && isfinite(now) && now >= lease->deadline;
+}
+static void ICADTransitionClear(ICADTransitionLease *lease) {
+    if (lease) lease->pending = 0;
+}
+// END PORTABLE ALBUM TRANSITION HELPERS
 static void ICADHistoryReset(ICADLeaseHistory *history) {
     *history = (ICADLeaseHistory){0};
 }
@@ -118,7 +171,7 @@ static NSString * const ICADAnimationOwnerKey = @"icAlbumDecorationOwner";
 static char ICADStateKey, ICADLayerKey;
 static NSHashTable *ICADStates, *ICADOwnedLayers;
 static Class ICADArtworkClass, ICADPackageClass, ICADWindowClass;
-static IMP ICADLayoutOriginal, ICADPackageOriginal, ICADImageOriginal, ICADMoveOriginal;
+static IMP ICADLayoutOriginal, ICADPackageOriginal, ICADImageOriginal, ICADMoveOriginal, ICADSuperviewOriginal;
 static NSDictionary *ICADConfiguration;
 static ICDecorationFrames *ICADFrames;
 static ICDecorationAsset *ICADAsset;
@@ -137,6 +190,14 @@ static void ICADRestoreAll(void);
 static void ICADRefresh(void);
 
 @class ICADState;
+@interface ICADTransitionRole : NSObject
+@property(nonatomic, weak) CALayer *layer;
+@property(nonatomic, weak) CALayer *parent;
+@property(nonatomic, copy) NSString *name;
+@property(nonatomic, copy) NSString *parentName;
+@property(nonatomic) int role;
+@end
+@implementation ICADTransitionRole @end
 @interface ICADLayerSnapshot : NSObject
 @property(nonatomic, weak) CALayer *layer;
 @property(nonatomic, weak) UIView *clipView;
@@ -231,7 +292,20 @@ static void ICADRefresh(void);
 @property(nonatomic, weak) UIView *root;
 @property(nonatomic, strong) NSMutableArray<ICADLayerSnapshot *> *snapshots;
 @property(nonatomic) NSUInteger hookDepth;
-@property(nonatomic) BOOL expanded, left, transitionQueued;
+@property(nonatomic) BOOL expanded, left, transitionQueued, transitionRejected;
+@property(nonatomic) BOOL savedCompact;
+@property(nonatomic, weak) UIView *savedPackage;
+@property(nonatomic, weak) UIWindow *savedWindow;
+@property(nonatomic, weak) CALayer *savedRoleLayer, *savedRoleParent;
+@property(nonatomic, copy) NSString *savedRoleName;
+@property(nonatomic) int savedRole;
+@property(nonatomic, copy) NSString *savedRequestID, *savedInstalledRequestID;
+@property(nonatomic) double savedPublishedAt;
+@property(nonatomic, copy) NSArray<ICADTransitionRole *> *savedRoles;
+@property(nonatomic) ICADTransitionLease transition;
+@property(nonatomic, copy) NSString *transitionRoleName;
+@property(nonatomic) NSUInteger transitionSerial;
+@property(nonatomic, strong) ICDecorationAsset *transitionAsset;
 @property(nonatomic, strong) CALayer *clearArt;
 - (void)detachArt;
 - (void)restore;
@@ -246,6 +320,11 @@ static void ICADRefresh(void);
     // Registry, not tree matching: detached, renamed and non-square layers too.
     for (ICADLayerSnapshot *snapshot in self.snapshots) [snapshot restore];
     [self.snapshots removeAllObjects];
+    ICADTransitionClear(&_transition);
+    ++_transitionSerial;
+    _savedPackage = nil; _savedWindow = nil; _savedRoleLayer = nil; _savedRoleParent = nil;
+    _savedRoleName = nil; _transitionRoleName = nil; _transitionAsset = nil;
+    _savedRequestID = nil; _savedInstalledRequestID = nil; _savedPublishedAt = 0; _savedRoles = nil;
 }
 - (void)detachArt {
     [self.clearArt removeFromSuperlayer]; self.clearArt = nil;
@@ -315,7 +394,8 @@ static UIView *ICADMatch(UIView *root) {
         package = child;
     }
     ICADLayerSnapshot *base = objc_getAssociatedObject(package.layer,&ICADLayerKey);
-    BOOL owned = base.hasOpacity && base.state.clearArt.superlayer == root.layer && base.originalOpacity > .001 &&
+    BOOL owned = base && base.state == ICADStateFor(root, NO) && base.hasOpacity &&
+        base.state.clearArt && base.state.clearArt.superlayer == root.layer && base.originalOpacity > .001 &&
         base.appliedOpacity == 0 && package.layer.opacity == 0;
     return package && !package.hidden && isfinite(package.alpha) && (package.alpha > .001 || owned) &&
         ICADFiniteRect(package.bounds) ? package : nil;
@@ -487,9 +567,183 @@ static void ICADDecorateLayer(ICADState *state, CALayer *layer, int role) {
         [layer addAnimation:animation forKey:ICADContentsKey];
     }
 }
+static unsigned long ICADIdentity(id object) { return (unsigned long)(uintptr_t)(__bridge void *)object; }
+static BOOL ICADStateTransitionExpired(ICADState *state, CFTimeInterval now) {
+    ICADTransitionLease lease = state.transition; return ICADTransitionExpired(&lease, now);
+}
+static BOOL ICADStateTransitionMatch(ICADState *state, unsigned long root, unsigned long package,
+    unsigned long window, unsigned long roleLayer, unsigned long roleParent, const char *roleName,
+    unsigned long requestID, unsigned long installedRequestID, double publishedAt, int role,
+    int compact, int expanded, int left, int ownership, int authority) {
+    ICADTransitionLease lease = state.transition;
+    return ICADTransitionMatch(&lease, root, package, window, roleLayer, roleParent, roleName,
+        requestID, installedRequestID, publishedAt, role, compact, expanded, left, ownership, authority);
+}
+static BOOL ICADStateTransitionBegin(ICADState *state, unsigned long root, unsigned long package,
+    unsigned long window, unsigned long roleLayer, unsigned long roleParent, const char *roleName,
+    unsigned long requestID, unsigned long installedRequestID, double publishedAt, int role,
+    int compact, int expanded, int left, int ownership, int authority, double now, double leaseDeadline) {
+    ICADTransitionLease lease = state.transition;
+    if (!ICADTransitionBegin(&lease, root, package, window, roleLayer, roleParent, roleName,
+        requestID, installedRequestID, publishedAt, role, compact, expanded, left,
+        ownership, authority, now, leaseDeadline)) return NO;
+    state.transition = lease; return YES;
+}
+static void ICADStateTransitionClear(ICADState *state) {
+    ICADTransitionLease lease = state.transition; ICADTransitionClear(&lease); state.transition = lease;
+}
+static BOOL ICADTransitionLayerUnderPackage(CALayer *layer, CALayer *package) {
+    for (NSUInteger depth = 0; layer && depth < 32; ++depth, layer = layer.superlayer)
+        if (layer == package) return YES;
+    return NO;
+}
+static BOOL ICADTransitionRolesOwned(ICADState *state) {
+    if (!state.savedRoles.count) return NO;
+    for (ICADTransitionRole *evidence in state.savedRoles) {
+        CALayer *layer = evidence.layer, *parent = evidence.parent;
+        ICADLayerSnapshot *snapshot = layer ? objc_getAssociatedObject(layer, &ICADLayerKey) : nil;
+        BOOL ownedClearArt = snapshot && evidence.role == 2 && layer == state.clearArt &&
+            layer.superlayer == state.root.layer && snapshot.state == state && snapshot.hasContents &&
+            snapshot.frames == state.transitionAsset.frames && layer.contents == snapshot.appliedContents;
+        BOOL ownedRole = snapshot && snapshot.state == state && snapshot.hasContents &&
+            snapshot.frames == state.transitionAsset.frames && layer.contents == snapshot.appliedContents &&
+            layer.superlayer == parent && ICADTransitionLayerUnderPackage(layer, state.savedPackage.layer) &&
+            [layer.name isEqualToString:evidence.name] &&
+            [parent.name isEqualToString:evidence.parentName] &&
+            ICADRole(layer.name.UTF8String, parent.name.UTF8String) == evidence.role;
+        if (!(ownedClearArt || ownedRole)) return NO;
+    }
+    return YES;
+}
+static BOOL ICADTransitionPackageOwned(ICADState *state) {
+    UIView *root = state.root, *package = state.savedPackage;
+    if (!root || !package || package.superview != root ||
+        object_getClass(package) != ICADPackageClass || package.hidden ||
+        !isfinite(package.alpha) || package.alpha <= .001 || !ICADFiniteRect(package.bounds)) return NO;
+    UIView *unique = nil;
+    for (UIView *child in root.subviews) {
+        if (object_getClass(child) != ICADPackageClass) continue;
+        if (unique) return NO;
+        unique = child;
+    }
+    return unique == package;
+}
+static BOOL ICADTransitionOpacityOwned(ICADState *state) {
+    if (!ICADTransitionPackageOwned(state)) return NO;
+    UIView *package = state.savedPackage;
+    ICADLayerSnapshot *base = package ? objc_getAssociatedObject(package.layer, &ICADLayerKey) : nil;
+    if (base && base.hasOpacity && base.appliedOpacity == 0)
+        return base.state == state && package.layer.opacity == 0 && state.clearArt &&
+            state.clearArt.superlayer == state.root.layer;
+    return !state.clearArt || state.clearArt.superlayer == state.root.layer;
+}
+static BOOL ICADTransitionAuthorized(ICADState *state) {
+    return state && ICADFresh() && state.transitionAsset && state.transitionAsset == ICADAsset &&
+        state.savedRequestID && [state.savedRequestID isEqualToString:ICADRequestID] &&
+        state.savedInstalledRequestID && [state.savedInstalledRequestID isEqualToString:ICADInstalledRequestID] &&
+        state.savedPublishedAt == ICADHistory.publishedAt && ICADTransitionRolesOwned(state) &&
+        ICADTransitionOpacityOwned(state) && state.root.window == state.savedWindow &&
+        !ICADStateTransitionExpired(state, CACurrentMediaTime()) &&
+        ICADStateTransitionMatch(state, ICADIdentity(state.root), ICADIdentity(state.savedPackage),
+            ICADIdentity(state.savedWindow), ICADIdentity(state.savedRoleLayer), ICADIdentity(state.savedRoleParent),
+            state.transitionRoleName.UTF8String, ICADIdentity(state.savedRequestID), ICADIdentity(state.savedInstalledRequestID),
+            ICADHistory.publishedAt, state.savedRole, state.savedCompact,
+            state.expanded, state.left, 1, 1);
+}
+static BOOL ICADTransitionDetachedAuthorized(ICADState *state) {
+    return state && state.root && !state.root.window &&
+        objc_getAssociatedObject(state.root, &ICADStateKey) == state && ICADFresh() &&
+        state.transitionAsset && state.transitionAsset == ICADAsset &&
+        state.savedRequestID && [state.savedRequestID isEqualToString:ICADRequestID] &&
+        state.savedInstalledRequestID && [state.savedInstalledRequestID isEqualToString:ICADInstalledRequestID] &&
+        state.savedPublishedAt == ICADHistory.publishedAt && ICADTransitionRolesOwned(state) &&
+        ICADTransitionOpacityOwned(state) && !ICADStateTransitionExpired(state, CACurrentMediaTime()) &&
+        ICADStateTransitionMatch(state, ICADIdentity(state.root), ICADIdentity(state.savedPackage),
+            ICADIdentity(state.savedWindow), ICADIdentity(state.savedRoleLayer), ICADIdentity(state.savedRoleParent),
+            state.transitionRoleName.UTF8String, ICADIdentity(state.savedRequestID), ICADIdentity(state.savedInstalledRequestID),
+            ICADHistory.publishedAt, state.savedRole, state.savedCompact, state.expanded, state.left, 1, 1);
+}
+static void ICADForgetTransitionEvidence(ICADState *state) {
+    state.savedPackage = nil; state.savedWindow = nil; state.savedRoleLayer = nil;
+    state.savedRoleParent = nil; state.savedRoleName = nil; state.savedRoles = nil;
+    state.savedRequestID = nil; state.savedInstalledRequestID = nil; state.savedPublishedAt = 0;
+    state.transitionRoleName = nil; state.transitionAsset = nil;
+}
+static void ICADCaptureTransitionEvidence(ICADState *state, UIView *root, UIView *package,
+                                          int presentation, BOOL left) {
+    if (!ICADFresh() || !ICADRequestID || ![ICADRequestID isEqualToString:ICADInstalledRequestID] ||
+        !ICADFrames || !root.window || !package || state.hookDepth) return;
+    NSMutableArray *roles = [NSMutableArray array];
+    ICADTransitionRole *primary = nil;
+    for (ICADLayerSnapshot *snapshot in state.snapshots) {
+        CALayer *layer = snapshot.layer, *parent = layer.superlayer;
+        if (!layer || objc_getAssociatedObject(layer, &ICADLayerKey) != snapshot ||
+            !snapshot.hasContents || snapshot.frames != ICADFrames || layer.contents != snapshot.appliedContents) continue;
+        int role = ICADRole(layer.name.UTF8String, parent.name.UTF8String);
+        BOOL clearArt = layer == state.clearArt && parent == root.layer;
+        if (!clearArt && role != 2 && role != -2) continue;
+        ICADTransitionRole *e = [ICADTransitionRole new]; e.layer = layer; e.parent = parent;
+        e.name = layer.name ?: @"__owned_clear_art__"; e.parentName = parent.name ?: @"";
+        e.role = clearArt ? 2 : role; [roles addObject:e]; if (!primary) primary = e;
+    }
+    if (!primary) return;
+    state.savedPackage = package; state.savedWindow = root.window;
+    state.savedRoleLayer = primary.layer; state.savedRoleParent = primary.parent;
+    state.savedRoleName = primary.name; state.savedRole = primary.role;
+    state.savedCompact = ICADCompact(root.bounds.size.width, root.bounds.size.height);
+    state.savedRoles = [roles copy]; state.savedRequestID = [ICADRequestID copy];
+    state.savedInstalledRequestID = [ICADInstalledRequestID copy];
+    state.savedPublishedAt = ICADHistory.publishedAt; state.transitionAsset = ICADAsset;
+    (void)presentation; (void)left;
+}
+static BOOL ICADBeginDetachedTransition(ICADState *state, UIView *root) {
+    if (!state || root != state.root || objc_getAssociatedObject(root, &ICADStateKey) != state ||
+        root.window || !state.savedPackage || !state.savedWindow ||
+        !ICADFresh() || state.transition.pending || !ICADRequestID ||
+        ![state.savedRequestID isEqualToString:ICADRequestID] || !ICADInstalledRequestID ||
+        ![state.savedInstalledRequestID isEqualToString:ICADInstalledRequestID] ||
+        state.savedPublishedAt != ICADHistory.publishedAt || state.transitionAsset != ICADAsset ||
+        !ICADTransitionRolesOwned(state) || !ICADTransitionOpacityOwned(state)) return NO;
+    state.transitionRoleName = [state.savedRoleName copy];
+    if (!ICADStateTransitionBegin(state, ICADIdentity(root), ICADIdentity(state.savedPackage),
+        ICADIdentity(state.savedWindow), ICADIdentity(state.savedRoleLayer), ICADIdentity(state.savedRoleParent),
+        state.transitionRoleName.UTF8String, ICADIdentity(state.savedRequestID),
+        ICADIdentity(state.savedInstalledRequestID), state.savedPublishedAt, state.savedRole,
+        state.savedCompact, state.expanded, state.left, 1, 1, CACurrentMediaTime(), ICADHistory.deadline)) return NO;
+    NSUInteger serial = ++state.transitionSerial;
+    CFTimeInterval wait = MAX(0, state.transition.deadline - CACurrentMediaTime());
+    __weak ICADState *weakState = state;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ICADState *current = weakState;
+        if (!current || current.transitionSerial != serial || !current.transition.pending) return;
+        [current restore];
+    });
+    return YES;
+}
+static BOOL ICADResumeAttachedTransition(ICADState *state, UIView *root) {
+    if (!state.transition.pending) return YES;
+    UIView *package = ICADMatch(root); BOOL left = NO;
+    int presentation = package ? ICADPresentation(root, package, &left) : -1;
+    BOOL valid = package == state.savedPackage && root.window == state.savedWindow &&
+        presentation == (state.expanded ? 1 : 0) && left == state.left &&
+        ICADCompact(root.bounds.size.width, root.bounds.size.height) == state.savedCompact &&
+        ICADTransitionAuthorized(state);
+    if (valid) {
+        ICADStateTransitionClear(state); ++state.transitionSerial;
+        state.transitionRoleName = nil; return YES;
+    }
+    [state restore];
+    return NO;
+}
 static void ICADApply(ICADState *state) {
     UIView *root = state.root;
     if (state.hookDepth) return;
+    if (state.transition.pending) {
+        if (!root.window && ICADTransitionDetachedAuthorized(state)) return;
+        if (root.window) { if (!ICADResumeAttachedTransition(state, root)) return; }
+        else { [state restore]; return; }
+    }
+    ICADForgetTransitionEvidence(state);
     if (!root || !ICADFresh() || ![ICADConfiguration[@"enabled"] boolValue]) { [state restore]; return; }
     UIView *package = ICADMatch(root);
     if (!package) { [state restore]; return; }
@@ -559,6 +813,7 @@ static void ICADApply(ICADState *state) {
                 [snapshot restore]; [state.snapshots removeObject:snapshot];
             }
         }
+        ICADCaptureTransitionEvidence(state, root, package, presentation, left);
     } @catch (__unused NSException *exception) { [state restore]; }
     @finally { [CATransaction commit]; }
 }
@@ -592,18 +847,27 @@ static ICADState *ICADBefore(id object, BOOL structural) {
     if (!state) return nil;
     BOOL outermost = state.hookDepth++ == 0;
     if (outermost || structural) {
-        if (!structural && ICADFresh() && ICADMatch(object)) {
-            // Remove geometry feedback from native layout, not live contents
-            // or rotation. Invalid layout still restores in ICADApply after.
+        UIView *root = (UIView *)object;
+        if (state.transition.pending) {
+            if (!root.window && ICADTransitionDetachedAuthorized(state)) return state;
+            if (root.window) {
+                if (!ICADResumeAttachedTransition(state, root)) { state.transitionRejected = YES; return state; }
+            } else { [state restore]; state.transitionRejected = YES; return state; }
+        }
+        // Keep a verified, same-host presentation alive across native package,
+        // image and movement updates; post-detach callbacks get only the local
+        // identity-pinned transition lease above.
+        if (ICADFresh() && ICADMatch(root)) {
             ICADPrepareNativeLayout(state);
             return state;
         }
+        if (ICADBeginDetachedTransition(state, root)) return state;
         [state restore];
         // Reuse may move an owned layer here from another artwork state. Use
         // the full weak registry, not a depth-limited discovery of the new tree.
         for (CALayer *layer in ICADOwnedLayers.allObjects) {
             for (CALayer *parent = layer; parent; parent = parent.superlayer) {
-                if (parent == ((UIView *)object).layer) {
+                if (parent == root.layer) {
                     [(ICADLayerSnapshot *)objc_getAssociatedObject(layer, &ICADLayerKey) restore];
                     break;
                 }
@@ -614,6 +878,9 @@ static ICADState *ICADBefore(id object, BOOL structural) {
 }
 static void ICADAfter(ICADState *state) {
     if (!state || --state.hookDepth != 0) return;
+    if (state.transitionRejected) {
+        state.transitionRejected = NO; [state restore]; return;
+    }
     ICADApply(state);
     // A minimal/leading hand-off can finish after this layout. Re-evaluate
     // the current host, never a retained old material or lease.
@@ -663,6 +930,13 @@ static void ICADMove(id object, SEL command) {
     @try { ((void (*)(id, SEL))ICADMoveOriginal)(object, command); }
     @finally { ICADAfter(state); if (transaction) [CATransaction commit]; }
 }
+static void ICADSuperview(id object, SEL command) {
+    BOOL transaction = NSThread.isMainThread && ICADFrames && ICADFresh();
+    if (transaction) { [CATransaction begin]; [CATransaction setDisableActions:YES]; }
+    ICADState *state = ICADBefore(object, YES);
+    @try { ((void (*)(id, SEL))ICADSuperviewOriginal)(object, command); }
+    @finally { ICADAfter(state); if (transaction) [CATransaction commit]; }
+}
 static BOOL ICADType(Method method, unsigned index, const char *expected, BOOL result) {
     char *type = result ? method_copyReturnType(method) : method_copyArgumentType(method, index);
     BOOL valid = type && strcmp(type, expected) == 0;
@@ -691,16 +965,19 @@ static BOOL ICADInstall(void) {
         !ICADSubclass(accessory, UIView.class) || !ICADSubclass(package, UIView.class) ||
         !ICADSubclass(window, UIWindow.class)) return NO;
     SEL selectors[] = {@selector(layoutSubviews), NSSelectorFromString(@"updatePackageState"),
-        NSSelectorFromString(@"setCurrentImage:animated:"), @selector(didMoveToWindow)};
-    Method methods[4];
-    for (unsigned i = 0; i < 4; ++i) {
+        NSSelectorFromString(@"setCurrentImage:animated:"), @selector(didMoveToWindow),
+        @selector(didMoveToSuperview)};
+    Method methods[5];
+    for (unsigned i = 0; i < 5; ++i) {
         methods[i] = class_getInstanceMethod(artwork, selectors[i]);
         if (!ICADSignature(methods[i], i == 2)) return NO;
     }
     ICADArtworkClass = artwork; ICADPackageClass = package; ICADWindowClass = window;
-    IMP replacements[] = {(IMP)ICADLayout, (IMP)ICADPackage, (IMP)ICADImage, (IMP)ICADMove};
-    IMP *originals[] = {&ICADLayoutOriginal, &ICADPackageOriginal, &ICADImageOriginal, &ICADMoveOriginal};
-    for (unsigned i = 0; i < 4; ++i) {
+    IMP replacements[] = {(IMP)ICADLayout, (IMP)ICADPackage, (IMP)ICADImage, (IMP)ICADMove,
+        (IMP)ICADSuperview};
+    IMP *originals[] = {&ICADLayoutOriginal, &ICADPackageOriginal, &ICADImageOriginal,
+        &ICADMoveOriginal, &ICADSuperviewOriginal};
+    for (unsigned i = 0; i < 5; ++i) {
         *originals[i] = method_getImplementation(methods[i]);
         // Add a class-local override for inherited methods; never swizzle UIView.
         if (!class_addMethod(artwork, selectors[i], replacements[i], method_getTypeEncoding(methods[i])))

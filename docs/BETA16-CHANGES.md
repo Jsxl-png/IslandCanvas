@@ -35,6 +35,17 @@ beta16 fix2 延续并收紧这项修复：录屏／专辑设置保存不再读�
 
 这针对录屏中呈现的读取失败症状，但在未取得设备侧 CFPreferences 返回值、安装双包或实机验证前，不能证明是该设备的唯一根因，也不能声称设置已生效。严格 mobile/宿主身份门和同步写入校验仍保留；若设备侧身份门或写同步失败，仍需实机诊断。
 
+### fix4 录屏交接恢复与专辑转场连续性（本地候选）
+
+用户反馈录屏点主岛／副岛素材均不替换，以及专辑在切换 App、下拉控制中心等宿主结构变化时闪回原生封面。fix4 针对以下可由源码确认的路径修补：
+
+- 录屏同一个 Scene accessory 同时由 leading/minimal getter 返回时采用确定性的 leading 优先规则；仅 leading getter 显式返回 nil 才允许有限 handoff，旧异步回调以 binding token 复核，不能恢复或覆盖新 owner。区分 `UIApplication` 前后台与已识别且仍可见的 SpringBoard 宿主；同宿主不同元素、隐藏、脱窗、身份／素材／授权失效仍撤销。
+- 录屏解码失败素材不再进入单项缓存；双次配置读取均可读且确有变化才快速追赶，读取／素材失败使用 2–30 秒有界退避。无现存快照时轮询也会重查设置及素材，弥补通知未投递或临时读取失败的恢复路径。诊断只输出固定原因并限量，不记录 UUID、路径、配置或素材字节。
+- 专辑 structural package/image/move 更新前，若当前来源 lease 仍 fresh 且 artwork/package/window 身份有效，采用原生模型暂时恢复并同一禁隐式动作事务重新应用；同一 artwork 短暂脱离时只以已验证 root/package/window/role、请求 ID、publication 和 layer ownership 延续当前帧，过渡租期最多 400ms 且不晚于原来源 lease。租期不能续期、刷新或采纳新素材；新请求、角色／包／窗口变化、ownership 失效或期限到达都恢复原生。对精确 `MRUActivityArtworkView` 增加 ABI 校验后的 `didMoveToSuperview` 本地钩子，及时处理重挂；未扩展到通用 UIView。
+- 版本约束及硬件闭集不变：**iOS 16.0–17.3.1**；新增明确的 **16.6.1** 范围回归值。16.6.1 设备上的系统私有类行为与视觉结果仍需真机验收。
+
+以上为源码候选原因及对策，不能据此声称已证明用户设备命中了某一个根因，也不能把 host/helper 模拟测试当成 UIKit、SpringBoard 或零闪现验收。fix4 未推送、未构建 DEB、未安装。
+
 ## 四个素材入口
 
 缩小态、展开态共用普通库；录屏和专辑共用目录、独立选择。两个控制器现在均调用 prefs-only `ICImageImport.h`：

@@ -50,6 +50,19 @@ static int ICRGate(int enabled, int recordingEnabled, int material, int identity
                    int foreground, int attached) {
     return enabled && recordingEnabled && material && identity && foreground && attached;
 }
+// SpringBoard may be inactive/background while its identified island remains
+// visible over another app. Process activity alone must not revoke that host.
+static int ICRPresentationAllowed(int appActive, int visibleHost) {
+    return appActive || visibleHost;
+}
+static double ICRRetryDelay(unsigned failures) {
+    if (!failures) return 2.0;
+    return failures >= 5 ? 30.0 : (double)(1u << failures);
+}
+static int ICRSettingsChanged(int beforeReadable, int afterReadable, int equal) {
+    // Unreadable is not a change event. Retry it with backoff, not at 40ms.
+    return beforeReadable && afterReadable && !equal;
+}
 static double ICRScale(double value) {
     return isfinite(value) ? fmin(5.0, fmax(0.5, value)) : 1.0;
 }
@@ -68,6 +81,14 @@ static int ICRAcceptGeneration(unsigned long captured, unsigned long current) {
 static int ICRNeedsRestore(int pending, int sameElement, int sameRole,
                            int sameSnapshot, int foreground) {
     return pending || !sameElement || !sameRole || !sameSnapshot || !foreground;
+}
+// A scene host has one authoritative getter slot. Leading wins duplicate
+// results unless its getter explicitly began a bounded nil handoff.
+static int ICRSceneTakesSlot(int incomingLeading, int sameOtherHost, int otherHandingOver) {
+    return incomingLeading || !sameOtherHost || otherHandingOver;
+}
+static int ICRSceneSlotOwner(int leadingHere, int minimalHere) {
+    return leadingHere ? 1 : (minimalHere ? 2 : 0);
 }
 // END PORTABLE RECORDING HELPERS
 
@@ -117,7 +138,21 @@ static BOOL ICRForeground, ICRLoading, ICRReloadQueued;
 static NSUInteger ICRGeneration;
 static int ICRNotifyToken = -1, ICRLibraryNotifyToken = -1;
 static BOOL ICRValidationLoading;
+static NSDictionary *ICRLastSettings; // main queue, last completed readable source
+static NSUInteger ICRReadFailures;
+static CFTimeInterval ICRNextValidation;
 static NSMutableArray *ICRObservers;
+static BOOL ICRVisible(UIView *view);
+// Bounded, fixed-reason diagnostics: no UUIDs, paths, image data or user settings.
+static void ICRReport(NSString *reason) {
+    static NSMutableDictionary<NSString *, NSNumber *> *counts;
+    if (!NSThread.isMainThread) return;
+    if (!counts) counts = [NSMutableDictionary dictionary];
+    NSUInteger count = [counts[reason] unsignedIntegerValue];
+    if (count >= 3) return;
+    counts[reason] = @(count + 1);
+    NSLog(@"[IslandCanvas recording] %@", reason);
+}
 
 @interface ICRSnapshot : NSObject
 @property(nonatomic, readonly, copy) NSDictionary *settings;
@@ -137,6 +172,7 @@ static NSMutableArray *ICRObservers;
 static ICRSnapshot *ICRCurrent;
 @interface ICRBinding : NSObject
 @property(nonatomic, weak) UIView *host;
+@property(nonatomic) BOOL handingOver;
 @end
 @implementation ICRBinding @end
 @interface ICRPortal : NSObject
@@ -231,7 +267,8 @@ static void ICRObservedLayout(id object, SEL selector) {
 static void ICRTransition(ICRState *state) {
     if (!state || state.busy || !NSThread.isMainThread) return;
     [state reconcile];
-    if (!state.host.window || !state.element || !ICRCurrent || !ICRForeground) return;
+    if (!state.host.window || !state.element || !ICRCurrent ||
+        !ICRPresentationAllowed(ICRForeground, ICRVisible(state.host))) return;
     NSUInteger ticket = ++state.transition;
     __weak ICRState *weak = state;
     __weak id element = state.element;
@@ -241,7 +278,8 @@ static void ICRTransition(ICRState *state) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,wait),dispatch_get_main_queue(), ^{
             ICRState *now = weak;
             if (now && ticket == now.transition && element && element == now.element && window &&
-                now.host.window == window && ICRForeground && ICRCurrent) {
+                now.host.window == window && ICRCurrent &&
+                ICRPresentationAllowed(ICRForeground, ICRVisible(now.host))) {
                 now.retryingTransition = YES;
                 [now reconcile];
                 now.retryingTransition = NO;
@@ -425,14 +463,16 @@ static UIView *ICRUniquePortal(UIView *host) {
     ICRBinding *l = objc_getAssociatedObject(self.element, &ICRLeadingKey);
     ICRBinding *r = objc_getAssociatedObject(self.element, &ICRMinimalKey);
     BOOL identity = self.element && ICRMatches(self.element, scene) &&
-        (scene ? (self.role == ICRLeft ? l.host : r.host) == host :
+        (scene ? (ICRSceneSlotOwner(l.host == host, r.host == host) ==
+                    (self.role == ICRLeft ? 1 : 2)) :
                  (l.host == host || r.host == host));
     if (scene) {
-        identity = identity && !(l.host && l.host == r.host) &&
+        identity = identity &&
             ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView");
     }
     if (!ICRGate([settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue],
-        ICRCurrent.frames != nil, identity, ICRForeground, ICRVisible(host))) {
+        ICRCurrent.frames != nil, identity,
+        ICRPresentationAllowed(ICRForeground, ICRVisible(host)), ICRVisible(host))) {
         [self restore]; return;
     }
     UIView *portal = scene ? ICRUniquePortal(host) : nil;
@@ -488,7 +528,8 @@ static UIView *ICRUniquePortal(UIView *host) {
     if (overlay.hidden) overlay.hidden = NO;
     // UIKit insertion may re-enter getters and retire/rebind this host.
     if (ICRNeedsRestore(self.pendingRestore, self.element == expectedElement,
-        self.role == expectedRole, ICRCurrent == expectedSnapshot, ICRForeground)) {
+        self.role == expectedRole, ICRCurrent == expectedSnapshot,
+        ICRPresentationAllowed(ICRForeground, ICRVisible(host)))) {
         self.mutating = NO; self.busy = NO; [self restore]; return;
     }
     if (overlay.superview != host || !overlay.window || !ICRVisible(overlay) ||
@@ -527,7 +568,8 @@ static UIView *ICRUniquePortal(UIView *host) {
     // The LAST native setter (and animation activation) can re-enter too.
     // Retire/reload requests made while busy must be fulfilled before return.
     if (ICRNeedsRestore(self.pendingRestore, self.element == expectedElement,
-        self.role == expectedRole, ICRCurrent == expectedSnapshot, ICRForeground))
+        self.role == expectedRole, ICRCurrent == expectedSnapshot,
+        ICRPresentationAllowed(ICRForeground, ICRVisible(host))))
         [self restore];
 }
 - (void)dealloc {
@@ -560,38 +602,140 @@ static void ICRRetire(UIView *host, id element) {
 }
 static void ICRBind(id element, id result, ICRRole role, const void *slot) {
     if (!NSThread.isMainThread) return;
-    ICRBinding *old = objc_getAssociatedObject(element, slot);
-    UIView *host = [result isKindOfClass:UIView.class] ? result : nil;
-    BOOL scene = role != ICRShortcut;
-    BOOL match = ICRMatches(element, scene) &&
-        (scene ? ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView") :
-                 [host isKindOfClass:UIImageView.class]);
-    if (old.host && (old.host != host || !match)) ICRRetire(old.host, element);
-    if (!match) {
-        // A reused return value must lose its OLD identity, not just pixels.
-        ICRState *stale = objc_getAssociatedObject(host, &ICRStateKey);
-        ICRRetire(host, stale.element);
-        objc_setAssociatedObject(element, slot, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-    ICRBinding *binding = [ICRBinding new]; binding.host = host;
-    objc_setAssociatedObject(element, slot, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (!ICRObserve(host, scene ? 2 : 1)) {
-        ICRState *stale = objc_getAssociatedObject(host, &ICRStateKey);
-        ICRRetire(host, stale.element);
-        objc_setAssociatedObject(element, slot, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-    ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
-    if (!state) {
-        state = [ICRState new]; state.host = host;
-        objc_setAssociatedObject(host, &ICRStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [ICRHosts addObject:host];
-    }
-    BOOL changed = state.element != element || state.role != role;
-    if (changed) [state restore];
-    state.element = element; state.role = role;
-    if (changed) ICRTransition(state); else [state reconcile];
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    @try {
+        ICRBinding *old = objc_getAssociatedObject(element, slot);
+        UIView *host = [result isKindOfClass:UIView.class] ? result : nil;
+        BOOL scene = role != ICRShortcut;
+        BOOL match = host && ICRMatches(element, scene) &&
+            (scene ? ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView") :
+                     [host isKindOfClass:UIImageView.class]);
+        // A nil result gets one short lease, only for output we still own.
+        // Repeated nil getters never renew it; a real result replaces its token.
+        if (!result && old.host && ICRCurrent &&
+            ICRPresentationAllowed(ICRForeground, ICRVisible(old.host)) && ICRMatches(element, scene)) {
+            ICRState *prior = objc_getAssociatedObject(old.host, &ICRStateKey);
+            BOOL owns = scene ? (prior.portal.owner == prior && prior.portal.ownsHidden &&
+                objc_getAssociatedObject(prior.portal.view, &ICRPortalKey) == prior.portal &&
+                prior.portal.view.hidden && prior.portal.view.superview == old.host &&
+                ICRUniquePortal(old.host) == prior.portal.view) :
+                (prior.ownsImage && [old.host isKindOfClass:UIImageView.class] &&
+                 ((UIImageView *)old.host).image == prior.transparent);
+            if (prior.element == element && prior.role == role && !prior.pendingRestore && owns &&
+                prior.overlay.owner == prior && prior.overlay.active && prior.overlay.frames &&
+                prior.overlay.superview == old.host && ICRVisible(prior.overlay)) {
+                if (old.handingOver) return;
+                old.handingOver = YES;
+                __weak id weakElement = element;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 140 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                    id current = weakElement;
+                    if (!current || objc_getAssociatedObject(current, slot) != old) return;
+                    [CATransaction begin]; [CATransaction setDisableActions:YES];
+                    @try {
+                        // The object token is checked BEFORE any mutation or restore.
+                        if (objc_getAssociatedObject(old.host, &ICRStateKey) != prior ||
+                            prior.element != current || prior.role != role) {
+                            objc_setAssociatedObject(current, slot, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                            return;
+                        }
+                        const void *other = slot == &ICRLeadingKey ? &ICRMinimalKey : &ICRLeadingKey;
+                        ICRBinding *successor = objc_getAssociatedObject(current, other);
+                        if (successor.host == old.host && !successor.handingOver) {
+                            objc_setAssociatedObject(current, slot, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                            [prior reconcile];
+                        } else ICRRetire(old.host, current);
+                    } @finally { [CATransaction commit]; }
+                });
+                return;
+            }
+        }
+        if (!match) {
+            if (old.host) ICRRetire(old.host, element);
+            // A reused return value must lose its OLD identity, not just pixels.
+            ICRState *stale = objc_getAssociatedObject(host, &ICRStateKey);
+            ICRRetire(host, stale.element);
+            if (objc_getAssociatedObject(element, slot) == old)
+                objc_setAssociatedObject(element, slot, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+        // Reject a duplicate minimal getter before allocating/publishing a token.
+        // A previously distinct minimal host still has to retire its own lease.
+        if (scene && slot == &ICRMinimalKey) {
+            ICRBinding *leading = objc_getAssociatedObject(element, &ICRLeadingKey);
+            if (leading.host == host && !ICRSceneTakesSlot(NO, YES, leading.handingOver)) {
+                if (old.host && old.host != host) ICRRetire(old.host, element);
+                if (old && objc_getAssociatedObject(element, slot) == old)
+                    objc_setAssociatedObject(element, slot, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                return;
+            }
+        }
+        // Stable getters retain their binding object, not a fresh rebind each layout.
+        ICRBinding *binding = old.host == host && !old.handingOver ? old : [ICRBinding new];
+        binding.host = host;
+        if (binding != old)
+            objc_setAssociatedObject(element, slot, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (old.host && old.host != host) ICRRetire(old.host, element);
+        if (objc_getAssociatedObject(element, slot) != binding) return;
+        ICRState *previous = objc_getAssociatedObject(host, &ICRStateKey);
+        if (previous.element && previous.element != element) ICRRetire(host, previous.element);
+        if (objc_getAssociatedObject(element, slot) != binding) return;
+        if (scene) {
+            const void *other = slot == &ICRLeadingKey ? &ICRMinimalKey : &ICRLeadingKey;
+            ICRBinding *otherBinding = objc_getAssociatedObject(element, other);
+            if (otherBinding.host == host) {
+                if (!ICRSceneTakesSlot(slot == &ICRLeadingKey, YES, otherBinding.handingOver)) {
+                    // Minimal cannot steal a live leading host or change its role.
+                    objc_setAssociatedObject(element, slot, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    return;
+                }
+                // Invalidate the old nil callback in the same transaction.
+                objc_setAssociatedObject(element, other, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+        if (!ICRObserve(host, scene ? 2 : 1)) {
+            ICRState *stale = objc_getAssociatedObject(host, &ICRStateKey);
+            ICRRetire(host, stale.element);
+            if (objc_getAssociatedObject(element, slot) == binding)
+                objc_setAssociatedObject(element, slot, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+        if (objc_getAssociatedObject(element, slot) != binding) return;
+        ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
+        if (!state) {
+            state = [ICRState new]; state.host = host;
+            objc_setAssociatedObject(host, &ICRStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [ICRHosts addObject:host];
+        }
+        BOOL changed = state.element != element || state.role != role;
+        if (state.busy) {
+            if (!changed && !state.pendingRestore) return;
+            // Do not retarget a state whose native setter is still on the stack.
+            // Let that transaction restore first, then retry only this exact token.
+            [state restore];
+            __weak id weakElement = element; __weak UIView *weakHost = host;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                id current = weakElement; UIView *currentHost = weakHost;
+                if (!current || !currentHost || objc_getAssociatedObject(current, slot) != binding ||
+                    binding.host != currentHost || binding.handingOver) return;
+                ICRBind(current, currentHost, role, slot);
+            });
+            return;
+        }
+        BOOL ownsOutput = scene ? (state.portal.owner == state && state.portal.ownsHidden &&
+            objc_getAssociatedObject(state.portal.view, &ICRPortalKey) == state.portal &&
+            state.portal.view.hidden && state.portal.view.superview == host &&
+            ICRUniquePortal(host) == state.portal.view) :
+            (state.ownsImage && [host isKindOfClass:UIImageView.class] &&
+             ((UIImageView *)host).image == state.transparent);
+        BOOL keepFrameForSameVisibleHost = changed && state.element == element && state.host == host &&
+            !state.pendingRestore && state.overlay.owner == state && state.overlay.active && state.overlay.frames &&
+            state.overlay.superview == host && ICRVisible(state.overlay) && ownsOutput && ICRCurrent &&
+            ICRPresentationAllowed(ICRForeground, ICRVisible(host));
+        if (changed && !keepFrameForSameVisibleHost) [state restore];
+        if (objc_getAssociatedObject(element, slot) != binding) return;
+        state.element = element; state.role = role;
+        if (changed) ICRTransition(state); else [state reconcile];
+    } @finally { [CATransaction commit]; }
 }
 static IMP ICRPillLeadingOriginal, ICRPillMinimalOriginal;
 static IMP ICRSceneLeadingOriginal, ICRSceneMinimalOriginal, ICRSceneLayoutOriginal;
@@ -615,14 +759,19 @@ static void ICRSceneLayout(id self, SEL cmd) {
     ((void (*)(id, SEL))ICRSceneLayoutOriginal)(self, cmd);
     [(ICRState *)objc_getAssociatedObject(self, &ICRStateKey) reconcile];
 }
+static unsigned ICRInstalledHooks;
 static BOOL ICRHook(NSString *name, SEL selector, IMP replacement, IMP *original, char result) {
     Class cls = NSClassFromString(name);
     Method method = cls ? class_getInstanceMethod(cls, selector) : NULL;
-    if (!ICRSignature(method, result, 0)) return NO;
+    if (!ICRSignature(method, result, 0)) {
+        ICRReport(@"hook-signature-unavailable"); return NO;
+    }
     // Copy an inherited method onto the target class before MSHookMessageEx;
     // never replace UIView's Method or assume an inherited method is local.
     class_addMethod(cls, selector, method_getImplementation(method), method_getTypeEncoding(method));
     MSHookMessageEx(cls, selector, replacement, original);
+    if (*original) ++ICRInstalledHooks;
+    else ICRReport(@"hook-original-unavailable");
     return *original != NULL;
 }
 static void ICRVisit(BOOL restore) {
@@ -666,37 +815,68 @@ static void ICRStartReload(void) {
                 }
             });
             ICDecorationAsset *asset = data ? ICDecorationPrepareAsset(uuid, data, ICRCachedAsset) : nil;
-            if (asset) ICRCachedAsset = asset; // disable/missing input does not flush the one-entry decode cache
+            BOOL assetValid = ICRFramesValid(asset.frames);
+            // Failed decodes must not poison the one-entry cache forever.
+            if (assetValid) ICRCachedAsset = asset;
             // Source may change while decoding. Do not install a now-disabled
             // or superseded snapshot even before its notification is delivered.
             NSDictionary *finalSettings = ICRIsActor() ? ICReadDecorations() : nil;
-            ICRSnapshot *snapshot = [settings isEqual:finalSettings] && ICRFramesValid(asset.frames) ?
+            BOOL stableSettings = settings && finalSettings && [settings isEqual:finalSettings];
+            BOOL changedSettings = ICRSettingsChanged(settings != nil, finalSettings != nil,
+                [settings isEqual:finalSettings]);
+            ICRSnapshot *snapshot = stableSettings && enabled && assetValid ?
                 [[ICRSnapshot alloc] initWithSettings:settings asset:asset] : nil;
+            BOOL complete = stableSettings && (!enabled || !uuid.length || assetValid);
             dispatch_async(dispatch_get_main_queue(), ^{
                 ICRLoading = NO;
                 if (ICRAcceptGeneration(generation, ICRGeneration)) {
+                    ICRLastSettings = finalSettings;
                     ICRCurrent = snapshot; ICRVisit(NO);
-                    if (![settings isEqual:finalSettings]) ICRReload();
+                    ICRReadFailures = complete ? 0 : MIN(ICRReadFailures + 1, (NSUInteger)5);
+                    ICRNextValidation = CACurrentMediaTime() + ICRRetryDelay((unsigned)ICRReadFailures);
+                    if (!settings || !finalSettings) ICRReport(@"source-read-unavailable; recovery scheduled");
+                    else if (enabled && uuid.length && !data) ICRReport(@"material-read-unavailable; recovery scheduled");
+                    else if (enabled && uuid.length && !assetValid) ICRReport(@"material-decode-unavailable; recovery scheduled");
+                    // Only two readable, different snapshots justify fast catch-up.
+                    if (changedSettings) ICRReload();
                 }
                 if (ICRReloadQueued) ICRStartReload();
             });
         }
     });
 }
+static BOOL ICRHasVisibleHost(void) {
+    for (UIView *host in ICRHosts.allObjects) {
+        ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
+        if (state.element && ICRMatches(state.element, state.role != ICRShortcut) && ICRVisible(host)) return YES;
+    }
+    return NO;
+}
 static void ICRValidateMaterial(void) {
-    // Bounded two-second fallback for lost notifications or silent deletion.
-    // No UIKit or ImageIO on this path; unchanged bytes do not restart animation.
-    if (ICRValidationLoading || !ICRCurrent || !ICRForeground) return;
+    // Recover even when there is no snapshot, and read the settings as well as
+    // bytes so a lost enable/selection notification cannot strand either role.
+    // No ImageIO/decoding here. Failures retry at 2/4/8/16/30s, never at 40ms.
+    if (ICRValidationLoading || ICRLoading || ICRReloadQueued ||
+        !ICRPresentationAllowed(ICRForeground, ICRHasVisibleHost()) ||
+        CACurrentMediaTime() < ICRNextValidation) return;
     ICRValidationLoading = YES;
-    ICRSnapshot *snapshot = ICRCurrent; NSUInteger generation = ICRGeneration;
+    ICRNextValidation = CACurrentMediaTime() + 2;
+    ICRSnapshot *snapshot = ICRCurrent;
+    NSDictionary *lastSettings = ICRLastSettings;
+    NSUInteger generation = ICRGeneration;
     dispatch_async(ICRQueue, ^{
         @autoreleasepool {
-            NSData *current = ICRIsActor() ? ICDecorationReadMaterial(snapshot.settings[@"recordingSelectedID"]) : nil;
-            BOOL valid = current && [current isEqualToData:snapshot.material];
+            NSDictionary *settings = ICRIsActor() ? ICReadDecorations() : nil;
+            BOOL sameSettings = settings && [settings isEqual:lastSettings];
+            NSData *current = snapshot && sameSettings ?
+                ICDecorationReadMaterial(snapshot.settings[@"recordingSelectedID"]) : nil;
+            BOOL valid = sameSettings && (!snapshot || (current && [current isEqualToData:snapshot.material]));
+            BOOL needsMaterial = !snapshot && [settings[@"enabled"] boolValue] &&
+                [settings[@"recordingEnabled"] boolValue] && [settings[@"recordingSelectedID"] length];
             dispatch_async(dispatch_get_main_queue(), ^{
                 ICRValidationLoading = NO;
-                if (ICRAcceptGeneration(generation, ICRGeneration) && ICRCurrent == snapshot && !valid)
-                    ICRReload();
+                if (ICRAcceptGeneration(generation, ICRGeneration) && ICRCurrent == snapshot &&
+                    (!valid || needsMaterial)) ICRReload();
             });
         }
     });
@@ -719,20 +899,33 @@ static void ICRInstall(void) {
         (IMP)ICRSceneMinimal, &ICRSceneMinimalOriginal, '@');
     ICRHook(@"SBSystemApertureSceneElementAccessoryView", @selector(layoutSubviews),
         (IMP)ICRSceneLayout, &ICRSceneLayoutOriginal, 'v');
+    NSLog(@"[IslandCanvas recording] hook-count=%u/5", ICRInstalledHooks);
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSString *name in @[UIApplicationDidEnterBackgroundNotification]) {
         [ICRObservers addObject:[center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
-            usingBlock:^(__unused NSNotification *note) { ICRForeground = NO; ICRVisit(YES); }]];
+            usingBlock:^(__unused NSNotification *note) {
+                ICRForeground = NO;
+                // Do not confuse SpringBoard backgrounding with removal of an
+                // already visible recording island. Hidden/detached hosts still
+                // restore through their own visibility/window/identity checks.
+                ICRVisit(NO);
+            }]];
     }
     [ICRObservers addObject:[center addObserverForName:UIApplicationDidBecomeActiveNotification
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
             ICRForeground = YES; ICRReload();
         }]];
-    notify_register_dispatch(ICDecorationsChangedNotification.UTF8String, &ICRNotifyToken,
+    uint32_t sourceStatus = notify_register_dispatch(ICDecorationsChangedNotification.UTF8String, &ICRNotifyToken,
         dispatch_get_main_queue(), ^(__unused int token) { ICRReload(); });
+    if (sourceStatus != NOTIFY_STATUS_OK) {
+        ICRNotifyToken = -1; ICRReport(@"source-notify-unavailable; polling enabled");
+    }
     // Shared library events invalidate material, never supply decoration config.
-    notify_register_dispatch(ICSettingsNotification.UTF8String, &ICRLibraryNotifyToken,
+    uint32_t libraryStatus = notify_register_dispatch(ICSettingsNotification.UTF8String, &ICRLibraryNotifyToken,
         dispatch_get_main_queue(), ^(__unused int token) { ICRReload(); });
+    if (libraryStatus != NOTIFY_STATUS_OK) {
+        ICRLibraryNotifyToken = -1; ICRReport(@"library-notify-unavailable; polling enabled");
+    }
     NSTimer *validation = [NSTimer timerWithTimeInterval:2 repeats:YES block:^(__unused NSTimer *tick) {
         ICRValidateMaterial();
     }];

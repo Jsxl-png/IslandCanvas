@@ -181,7 +181,9 @@ class ObjectiveCSourceContracts(unittest.TestCase):
         self.assertLess(start.index('dispatch_async(ICRQueue'), start.index('ICReadDecorations()'))
         self.assertLess(start.index('if (!same)'), start.index('ICDecorationPrepareAsset('))
         self.assertIn('[data isEqualToData:previous.material]', start)
-        self.assertIn('if (asset) ICRCachedAsset = asset', start)
+        self.assertIn('BOOL assetValid = ICRFramesValid(asset.frames);', start)
+        self.assertIn('if (assetValid) ICRCachedAsset = asset', start)
+        self.assertNotIn('if (asset) ICRCachedAsset = asset', start)
         self.assertIn('ICRAcceptGeneration(generation, ICRGeneration)', start)
         self.assertIn('[settings isEqual:finalSettings]', start)
         reconcile = RECORDING.split('- (void)reconcile {', 1)[1].split('- (void)dealloc', 1)[0]
@@ -241,9 +243,10 @@ class ObjectiveCSourceContracts(unittest.TestCase):
         layout = block(ALBUM, 'ICADLayout')
         self.assertIn('ICADBefore(object, NO)', layout)
         before = block(ALBUM, 'ICADBefore')
-        fast = before.split('if (!structural', 1)[1].split('[state restore];', 1)[0]
-        self.assertIn('ICADFresh() && ICADMatch(object)', fast)
-        self.assertIn('ICADPrepareNativeLayout(state)', fast)
+        fast = before.split('if (state.transition.pending)', 1)[1].split('[state restore];', 1)[0]
+        self.assertIn('ICADTransitionDetachedAuthorized(state)', fast)
+        self.assertIn('ICADFresh() && ICADMatch(root)', before)
+        self.assertIn('ICADPrepareNativeLayout(state)', before)
         prepare = block(ALBUM, 'ICADPrepareNativeLayout')
         self.assertIn('[snapshot restoreGeometry]', prepare)
         self.assertIn('layer.contents = snapshot.originalContents', prepare)
@@ -251,7 +254,7 @@ class ObjectiveCSourceContracts(unittest.TestCase):
         self.assertIn('[CATransaction setDisableActions:YES]', layout)
         self.assertNotIn('restoreContents', fast)
         self.assertNotIn('restoreRotation', fast)
-        for hook in ('ICADImage', 'ICADMove', 'ICADPackage'):
+        for hook in ('ICADImage', 'ICADMove', 'ICADPackage', 'ICADSuperview'):
             self.assertIn('ICADBefore(object, YES)', block(ALBUM, hook))
         apply = block(ALBUM, 'ICADApply')
         for token in ('if (!package) { [state restore]; return; }', '!snapshot.seen',

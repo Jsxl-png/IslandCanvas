@@ -27,6 +27,17 @@ class LeaseHistory(ctypes.Structure):
                 ('exhausted', ctypes.c_int)]
 
 
+class TransitionLease(ctypes.Structure):
+    _fields_ = [('root', ctypes.c_ulong), ('package', ctypes.c_ulong),
+                ('window', ctypes.c_ulong), ('roleLayer', ctypes.c_ulong),
+                ('roleParent', ctypes.c_ulong), ('roleName', ctypes.c_char_p),
+                ('requestID', ctypes.c_ulong), ('installedRequestID', ctypes.c_ulong),
+                ('publishedAt', ctypes.c_double), ('deadline', ctypes.c_double),
+                ('role', ctypes.c_int), ('compact', ctypes.c_int),
+                ('expanded', ctypes.c_int), ('left', ctypes.c_int),
+                ('pending', ctypes.c_int)]
+
+
 class AlbumContracts(unittest.TestCase):
     def test_independent_imports_and_no_source_or_player_access(self):
         for header in ('ICShared.h', 'ICDecorations.h', 'ICDecorationMedia.h', 'ICDecorationBridge.h'):
@@ -227,16 +238,17 @@ class AlbumContracts(unittest.TestCase):
         self.assertIn('[state restore]', before)
         self.assertIn('ICADOwnedLayers.allObjects', before)
         self.assertIn('if (!state || --state.hookDepth != 0) return;', SOURCE)
-        fast = before.split('if (!structural', 1)[1].split('[state restore];', 1)[0]
-        self.assertIn('ICADFresh() && ICADMatch(object)', fast)
-        self.assertIn('ICADPrepareNativeLayout(state)', fast)
+        self.assertIn('if (ICADFresh() && ICADMatch(root))', before)
+        self.assertIn('ICADPrepareNativeLayout(state)', before)
+        self.assertIn('if (ICADBeginDetachedTransition(state, root)) return state;', before)
+        self.assertIn('ICADTransitionDetachedAuthorized(state)', before)
         prepare = region('static void ICADPrepareNativeLayout(', 'static ICADState *ICADBefore(')
         self.assertIn('[snapshot restoreGeometry]', prepare)
         self.assertIn('[snapshot restoreShape]', prepare)
         self.assertIn('layer.contents = snapshot.originalContents', prepare)
         for forbidden in ('removeAnimation', 'restoreContents]', 'restoreRotation]'):
             self.assertNotIn(forbidden, prepare)
-        for name in ('Layout', 'Package', 'Image', 'Move'):
+        for name in ('Layout', 'Package', 'Image', 'Move', 'Superview'):
             hook = region('static void ICAD' + name + '(', '\n}')
             structural = 'NO' if name == 'Layout' else 'YES'
             self.assertIn('ICADBefore(object, ' + structural + ')', hook)
@@ -246,6 +258,10 @@ class AlbumContracts(unittest.TestCase):
         self.assertIn('void (*)(id, SEL, id, BOOL)', SOURCE)
         self.assertIn('(object, command, image, animated)', SOURCE)
         self.assertIn('@selector(didMoveToWindow)', SOURCE)
+        self.assertIn('@selector(didMoveToSuperview)', SOURCE)
+        install = region('static BOOL ICADInstall(void) {', '#pragma mark - Independent')
+        self.assertIn('Method methods[5];', install)
+        self.assertIn('for (unsigned i = 0; i < 5; ++i)', install)
 
     def test_abi_checked_before_all_class_local_hooks(self):
         signature = region('static BOOL ICADSignature(', 'static BOOL ICADSubclass(')
@@ -304,6 +320,52 @@ class AlbumContracts(unittest.TestCase):
         self.assertIn('snapshot.state != state', own)
         self.assertIn('[snapshot restore]; snapshot = nil', own)
 
+    def test_bounded_same_root_transition_wiring_and_revocation(self):
+        self.assertIn('// BEGIN PORTABLE ALBUM TRANSITION HELPERS', SOURCE)
+        before = region('static ICADState *ICADBefore(', 'static void ICADAfter(')
+        apply = region('static void ICADApply(', 'static void ICADRefresh(void)')
+        self.assertIn('if (ICADBeginDetachedTransition(state, root)) return state;', before)
+        self.assertIn('ICADTransitionDetachedAuthorized(state)', before)
+        self.assertIn('ICADResumeAttachedTransition(state, root)', before)
+        self.assertIn('if (!root.window && ICADTransitionDetachedAuthorized(state)) return;', apply)
+        self.assertIn('if (root.window) { if (!ICADResumeAttachedTransition(state, root)) return; }', apply)
+        begin = region('static BOOL ICADBeginDetachedTransition(', 'static BOOL ICADResumeAttachedTransition(')
+        self.assertIn('root != state.root', begin)
+        self.assertIn('objc_getAssociatedObject(root, &ICADStateKey) != state', begin)
+        self.assertIn('ICADHistory.deadline', begin)
+        self.assertIn('ICADStateTransitionBegin', begin)
+        self.assertIn('state.transition.pending ||', begin)
+        self.assertIn('dispatch_after(', begin)
+        self.assertIn('[current restore]', begin)
+        self.assertNotIn('ICADArmLease', begin)
+        self.assertNotIn('ICADHistoryReset', begin)
+        self.assertIn('root.window == state.savedWindow', region('static BOOL ICADResumeAttachedTransition(', 'static void ICADApply('))
+        self.assertIn('package == state.savedPackage', region('static BOOL ICADResumeAttachedTransition(', 'static void ICADApply('))
+        detached = region('static BOOL ICADTransitionDetachedAuthorized(', 'static void ICADForgetTransitionEvidence(')
+        self.assertIn('!ICADStateTransitionExpired(state, CACurrentMediaTime()) &&', detached)
+        self.assertIn('state.savedPublishedAt == ICADHistory.publishedAt', detached)
+        opacity = region('static BOOL ICADTransitionOpacityOwned(', 'static BOOL ICADTransitionAuthorized(')
+        self.assertIn('base.state == state && package.layer.opacity == 0 && state.clearArt &&', opacity)
+        self.assertIn('state.clearArt.superlayer == state.root.layer', opacity)
+        self.assertIn('ICADTransitionClear', region('- (void)restore {', '- (void)detachArt {'))
+        self.assertIn('snapshot.frames != ICADFrames || layer.contents != snapshot.appliedContents', region('static void ICADCaptureTransitionEvidence(', 'static BOOL ICADBeginDetachedTransition('))
+        transition = region('// BEGIN PORTABLE ALBUM TRANSITION HELPERS', '// END PORTABLE ALBUM TRANSITION HELPERS')
+        for helper in ('ICADTransitionDeadline', 'ICADTransitionBegin', 'ICADTransitionMatch',
+                       'ICADTransitionExpired', 'ICADTransitionClear'):
+            self.assertIn('static ' + ('double' if helper == 'ICADTransitionDeadline' else ('void' if helper == 'ICADTransitionClear' else 'int')) + ' ' + helper, transition)
+        self.assertIn('double deadline = now + .4;', transition)
+        self.assertIn('lease->pending ||', transition)
+        begin_helper = transition.split('static int ICADTransitionBegin(', 1)[1].split('static int ICADTransitionMatch(', 1)[0]
+        self.assertIn('lease->pending ||', begin_helper)
+        self.assertIn('return deadline < leaseDeadline ? deadline : leaseDeadline;', transition.split('static double ICADTransitionDeadline(', 1)[1].split('static int ICADTransitionBegin(', 1)[0])
+        match_helper = transition.split('static int ICADTransitionMatch(', 1)[1].split('static int ICADTransitionExpired(', 1)[0]
+        self.assertIn('lease->publishedAt == publishedAt', match_helper)
+        self.assertIn('lease->requestID == requestID && lease->installedRequestID == installedRequestID', match_helper)
+        expired_helper = transition.split('static int ICADTransitionExpired(', 1)[1].split('static void ICADTransitionClear(', 1)[0]
+        self.assertIn('now >= lease->deadline', expired_helper)
+        self.assertIn('state.savedRequestID && [state.savedRequestID isEqualToString:ICADRequestID]', region('static BOOL ICADTransitionDetachedAuthorized(', 'static void ICADForgetTransitionEvidence('))
+        self.assertIn('ICADCaptureTransitionEvidence(state, root, package, presentation, left);', apply)
+
     def test_contract_mutations_cannot_weaken_continuity_safety(self):
         # Mutates in-memory source fixtures ONLY, never production files. These
         # demonstrate that moving assertions to helpers did not lose the guards.
@@ -313,8 +375,8 @@ class AlbumContracts(unittest.TestCase):
              '- (void)restoreGeometry {\n    CALayer *layer = self.layer;\n    if (!layer || objc_getAssociatedObject(layer, &ICADLayerKey) != self) return;',
              '- (void)restoreGeometry {\n    CALayer *layer = self.layer;\n    if (!layer) return;'),
             ('test_restore_before_orig_nested_hooks_and_preserve_bool',
-             'ICADState *state = ICADBefore(object, YES);',
-             'ICADState *state = ICADBefore(object, NO);'),
+             'if (ICADFresh() && ICADMatch(root)) {\n            ICADPrepareNativeLayout(state);',
+             'if (NO && ICADMatch(root)) {\n            ICADPrepareNativeLayout(state);'),
             ('test_pending_ack_retains_only_installed_budget',
              'if (!ICADWaitAllowed(awaiting, ![requestID isEqual:ICADInstalledRequestID], ICADFresh())) ICADRevoke();',
              'if (!awaiting) ICADRevoke();'),
@@ -324,6 +386,24 @@ class AlbumContracts(unittest.TestCase):
             ('test_owned_registry_restores_outside_discovery_budget',
              'if (!snapshot.seen || objc_getAssociatedObject(snapshot.layer, &ICADLayerKey) != snapshot)',
              'if (!snapshot.seen)'),
+            ('test_bounded_same_root_transition_wiring_and_revocation',
+             'return deadline < leaseDeadline ? deadline : leaseDeadline;',
+             'return deadline;'),
+            ('test_bounded_same_root_transition_wiring_and_revocation',
+             'lease->pending || !root ||',
+             '0 || !root ||'),
+            ('test_bounded_same_root_transition_wiring_and_revocation',
+             'now >= lease->deadline;',
+             'now < lease->deadline;'),
+            ('test_bounded_same_root_transition_wiring_and_revocation',
+             'lease->publishedAt == publishedAt && lease->role == role',
+             'lease->role == role'),
+            ('test_bounded_same_root_transition_wiring_and_revocation',
+             'lease->requestID == requestID && lease->installedRequestID == installedRequestID &&',
+             'lease->installedRequestID == installedRequestID &&'),
+            ('test_bounded_same_root_transition_wiring_and_revocation',
+             'base.state == state && package.layer.opacity == 0 && state.clearArt &&',
+             'package.layer.opacity == 0 && state.clearArt &&'),
         )
         for test, old, new in mutations:
             with self.subTest(contract=test):
@@ -375,6 +455,15 @@ class ProductionC(unittest.TestCase):
                 'ICADHistoryFresh': ([ctypes.POINTER(LeaseHistory), ctypes.c_int] +
                                      [ctypes.c_double] * 2, ctypes.c_int),
                 'ICADHistoryAdmit': ([ctypes.POINTER(LeaseHistory)] + [ctypes.c_double] * 4, ctypes.c_int),
+                'ICADTransitionDeadline': ([ctypes.c_double] * 2, ctypes.c_double),
+                'ICADTransitionBegin': ([ctypes.POINTER(TransitionLease)] + [ctypes.c_ulong] * 5 +
+                    [ctypes.c_char_p] + [ctypes.c_ulong] * 2 + [ctypes.c_double] +
+                    [ctypes.c_int] * 6 + [ctypes.c_double] * 2, ctypes.c_int),
+                'ICADTransitionMatch': ([ctypes.POINTER(TransitionLease)] + [ctypes.c_ulong] * 5 +
+                    [ctypes.c_char_p] + [ctypes.c_ulong] * 2 + [ctypes.c_double] +
+                    [ctypes.c_int] * 6, ctypes.c_int),
+                'ICADTransitionExpired': ([ctypes.POINTER(TransitionLease), ctypes.c_double], ctypes.c_int),
+                'ICADTransitionClear': ([ctypes.POINTER(TransitionLease)], None),
             }
             for name, (arguments, result) in signatures.items():
                 getattr(lib, name).argtypes = arguments
@@ -434,6 +523,39 @@ class ProductionC(unittest.TestCase):
             for name in names:
                 for parent in names:
                     self.assertEqual(lib.ICADRole(name, parent), expected.get((name, parent), 0))
+
+    def test_transition_deadline_is_capped_by_source_lease_and_never_renewed(self):
+        for lib in self.libs:
+            self.assertAlmostEqual(lib.ICADTransitionDeadline(10.0, 16.0), 10.4)
+            self.assertAlmostEqual(lib.ICADTransitionDeadline(10.0, 10.2), 10.2)
+            self.assertEqual(lib.ICADTransitionDeadline(10.0, 10.0), 0)
+            self.assertEqual(lib.ICADTransitionDeadline(math.nan, 16.0), 0)
+            lease = TransitionLease()
+            args = (ctypes.byref(lease), 101, 202, 303, 404, 505, b'albumart-front',
+                    606, 707, 100.0, 2, 1, 1, 1, 1, 1, 10.0, 16.0)
+            self.assertEqual(lib.ICADTransitionBegin(*args), 1)
+            self.assertAlmostEqual(lease.deadline, 10.4)
+            original_deadline = lease.deadline
+            # Repeated lifecycle notifications cannot renew the transition.
+            self.assertEqual(lib.ICADTransitionBegin(*args), 0)
+            self.assertEqual(lease.deadline, original_deadline)
+            match = (ctypes.byref(lease), 101, 202, 303, 404, 505, b'albumart-front',
+                     606, 707, 100.0, 2, 1, 1, 1, 1, 1)
+            self.assertEqual(lib.ICADTransitionMatch(*match), 1)
+            self.assertEqual(lib.ICADTransitionExpired(ctypes.byref(lease), 10.399), 0)
+            self.assertEqual(lib.ICADTransitionExpired(ctypes.byref(lease), 10.4), 1)
+            # Same-class but changed root/window/package/role/source is not same host.
+            for index, value in ((1,999),(2,999),(3,999),(4,999),(5,999),(6,b'albumart-back'),
+                                 (7,999),(8,999),(9,101.0)):
+                changed = list(match); changed[index] = value
+                self.assertEqual(lib.ICADTransitionMatch(*changed), 0)
+            lib.ICADTransitionClear(ctypes.byref(lease))
+            self.assertEqual(lease.pending, 0)
+            # Invalid ownership/authority or a missing pinned identity fails closed.
+            for index in (1,2,3,4,5,7,8,14,15):
+                bad = TransitionLease()
+                values = list(args); values[0] = ctypes.byref(bad); values[index] = 0
+                self.assertEqual(lib.ICADTransitionBegin(*values), 0)
 
     def test_discovery_bound_is_depth_0_to_7_twenty_per_depth_160_total(self):
         for lib in self.libs:

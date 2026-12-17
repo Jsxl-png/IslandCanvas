@@ -94,10 +94,11 @@ checks = {
     'final setter is followed by revocation check': bool(re.search(
         r'if \(!overlay\.active\) overlay\.active = YES;[\s\S]*?self\.mutating = NO; self\.busy = NO;[\s\S]*?'
         r'if \(ICRNeedsRestore\(self\.pendingRestore,[\s\S]*?\[self restore\];\s*\}', text)),
-    'bounded unchanged material validation does not restart': all(s in text for s in (
-        'ICRValidationLoading || !ICRCurrent || !ICRForeground',
-        '[current isEqualToData:snapshot.material]', 'ICRCurrent == snapshot && !valid',
-        'timerWithTimeInterval:2 repeats:YES')),
+    'bounded unchanged material validation and missing snapshot recovery': all(s in text for s in (
+        'ICRValidationLoading || ICRLoading || ICRReloadQueued',
+        '[current isEqualToData:snapshot.material]', '(!valid || needsMaterial)',
+        'timerWithTimeInterval:2 repeats:YES', 'CACurrentMediaTime() < ICRNextValidation')) and
+        '!ICRCurrent' not in validate and 'ICReadDecorations()' in validate,
     'background serial read and exact byte comparison':
         'DISPATCH_QUEUE_SERIAL' in text and
         start.index('dispatch_async(ICRQueue') < start.index('ICReadDecorations()') and
@@ -106,17 +107,21 @@ checks = {
         start.index('if (!same)') < start.index('ICDecorationPrepareAsset('),
     'one asset cache retains only exact identifier and bytes':
         text.count('static ICDecorationAsset *ICRCachedAsset;') == 1 and
-        'if (asset) ICRCachedAsset = asset' in start and
+        'if (assetValid) ICRCachedAsset = asset' in start and
+        'BOOL assetValid = ICRFramesValid(asset.frames);' in start and
         '[canonical isEqualToString:previous.identifier]' in prepare and
         '[snapshot isEqualToData:previous.material]' in prepare and
         'return previous;' in prepare,
     'final settings and current generation both guard install':
-        '[settings isEqual:finalSettings] && ICRFramesValid(asset.frames)' in start and
-        bool(re.search(r'if \(ICRAcceptGeneration\(generation, ICRGeneration\)\)\s*\{\s*ICRCurrent = snapshot; ICRVisit\(NO\);', start)) and
-        'if (![settings isEqual:finalSettings]) ICRReload();' in start and
+        'BOOL stableSettings = settings && finalSettings && [settings isEqual:finalSettings];' in start and
+        'ICRSnapshot *snapshot = stableSettings && enabled && assetValid ?' in start and
+        bool(re.search(r'if \(ICRAcceptGeneration\(generation, ICRGeneration\)\)\s*\{\s*ICRLastSettings = finalSettings;\s*ICRCurrent = snapshot; ICRVisit\(NO\);', start)) and
+        'if (changedSettings) ICRReload();' in start and
+        'ICRSettingsChanged(settings != nil, finalSettings != nil,' in start and
         'if (ICRReloadQueued) ICRStartReload();' in start,
     'validation cannot revoke a newer snapshot or generation':
-        'ICRAcceptGeneration(generation, ICRGeneration) && ICRCurrent == snapshot && !valid' in validate and
+        'ICRAcceptGeneration(generation, ICRGeneration) && ICRCurrent == snapshot &&' in validate and
+        '(!valid || needsMaterial)' in validate and
         'ICRReload();' in validate and 'ICRCurrent = nil' not in validate,
     'frames installed before native portal is hidden':
         reconcile.index('overlay.frames =') < reconcile.index('self.portal.ownsHidden = YES') and
@@ -181,6 +186,16 @@ int main(void) {
  assert(!ICRGate(0,1,1,1,1,1)); assert(!ICRGate(1,0,1,1,1,1));
  assert(!ICRGate(1,1,0,1,1,1)); assert(!ICRGate(1,1,1,0,1,1));
  assert(!ICRGate(1,1,1,1,0,1)); assert(!ICRGate(1,1,1,1,1,0));
+ assert(ICRPresentationAllowed(0,1)); assert(ICRPresentationAllowed(1,0));
+ assert(!ICRPresentationAllowed(0,0));
+ assert(ICRRetryDelay(0)==2 && ICRRetryDelay(1)==2 && ICRRetryDelay(2)==4);
+ assert(ICRRetryDelay(3)==8 && ICRRetryDelay(4)==16 && ICRRetryDelay(5)==30);
+ assert(ICRRetryDelay(100)==30);
+ assert(ICRSettingsChanged(1,1,0)); assert(!ICRSettingsChanged(1,1,1));
+ assert(!ICRSettingsChanged(0,0,0)); assert(!ICRSettingsChanged(1,0,0));
+ assert(ICRSceneTakesSlot(1,1,0)); assert(!ICRSceneTakesSlot(0,1,0));
+ assert(ICRSceneTakesSlot(0,1,1));
+ assert(ICRSceneSlotOwner(1,1)==1 && ICRSceneSlotOwner(0,1)==2);
  assert(fabs(ICRScale(1.25)-1.25)<1e-9);
  assert(ICRScale(-9)==0.5 && ICRScale(7)==5 && ICRScale(NAN)==1);
  assert(ICROffset(-9)==-5 && ICROffset(9)==5 && ICROffset(INFINITY)==0);
