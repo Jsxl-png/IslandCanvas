@@ -104,7 +104,7 @@ class BridgeContracts(unittest.TestCase):
                        re.findall(r'X\((\w+),\s*(-?\d+)\)', defaults)})
         for key in ('recordingSelectedID', 'albumSelectedID', 'albumExpandedSelectedID'):
             config[key] = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'
-        self.assertEqual(len(config), 51)
+        self.assertEqual(len(config), 52)
         self.assertIs(config['recordingSyncCompactPlayback'], False)
         self.assertEqual({key for key in config if key.startswith('albumExpanded')}, {
             'albumExpandedEnabled', 'albumExpandedReplacementEnabled', 'albumExpandedSyncPlayback',

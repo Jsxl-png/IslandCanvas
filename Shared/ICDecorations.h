@@ -9,7 +9,7 @@ FOUNDATION_EXPORT NSString * const ICDecorationsChangedNotification;
 // clockwise), 0 (off), 1 (clockwise), never two competing switches. Album's
 // albumRotation switch additionally gates rotation without losing its direction.
 #define IC_DECORATION_BOOL_FIELDS(X) \
-    X(enabled, NO) X(independentSwitches, NO) X(recordingEnabled, NO) X(recordingSyncCompactPlayback, NO) X(heartbeatEnabled, NO) \
+    X(enabled, NO) X(independentSwitches, NO) X(recordingEnabled, NO) X(recordingSyncCompactPlayback, NO) X(recordingShortcutSyncMaterial, YES) X(heartbeatEnabled, NO) \
     X(albumModuleEnabled, NO) X(albumEnabled, NO) X(albumReplacementEnabled, NO) \
     X(albumExpandedReplacementEnabled, YES) X(albumExpandedSyncPlayback, NO) \
     X(albumExpandedHeartbeatEnabled, NO) X(albumExpandedEnabled, NO) X(albumHideBackdrop, NO) \

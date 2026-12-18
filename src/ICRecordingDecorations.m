@@ -51,6 +51,11 @@ static int ICRGate(int enabled, int recordingEnabled, int material, int identity
                    int foreground, int attached) {
     return enabled && recordingEnabled && material && identity && foreground && attached;
 }
+static int ICRShortcutMaterialAllowed(int scene, int shortcutSyncMaterial, int revoked) {
+    // Scene-element roles never consult this shortcut-only setting. A confirmed
+    // off-state also fences the previous snapshot until a new on-state commits.
+    return scene || (shortcutSyncMaterial && !revoked);
+}
 static int ICRAuthorizationAllows(int sourceReadable, int enabled, int recordingEnabled, int hasSelection) {
     return sourceReadable && enabled && recordingEnabled && hasSelection;
 }
@@ -122,6 +127,7 @@ static NSHashTable<UIView *> *ICRHosts;
 static dispatch_queue_t ICRQueue, ICRControlQueue, ICRValidationQueue;
 static BOOL ICRForeground, ICRLoading, ICRReloadQueued;
 static BOOL ICRAuthorizationCheckLoading, ICRAuthorizationCheckQueued;
+static BOOL ICRShortcutMaterialRevoked;
 static NSUInteger ICRGeneration;
 static int ICRNotifyToken = -1, ICRLibraryNotifyToken = -1;
 static BOOL ICRValidationLoading;
@@ -477,6 +483,10 @@ static UIView *ICRUniquePortal(UIView *host) {
         identity = identity && !(l.host && l.host == r.host) &&
             ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView");
     }
+    if (!ICRShortcutMaterialAllowed(scene, [settings[@"recordingShortcutSyncMaterial"] boolValue],
+        ICRShortcutMaterialRevoked)) {
+        [self restore]; return;
+    }
     if (!ICRGate([settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue],
         ICRCurrent.frames != nil, identity, ICRForeground, ICRVisible(host))) {
         [self restore]; return;
@@ -715,6 +725,13 @@ static void ICRVisit(BOOL restore) {
         if (restore) [state restore]; else [state reconcile];
     }
 }
+static void ICRVisitShortcut(BOOL restore) {
+    for (UIView *host in ICRHosts.allObjects) {
+        ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
+        if (state.role != ICRShortcut) continue;
+        if (restore) [state restore]; else [state reconcile];
+    }
+}
 static void ICRRevokeCurrent(void) {
     // Main queue only: fence every pending decode, including a completion that
     // read enabled settings just before a notification-free stop was observed.
@@ -734,10 +751,15 @@ static void ICRCheckAuthorization(void) {
             settings[@"recordingSelectedID"] : nil;
         BOOL authorized = ICRAuthorizationAllows(settings != nil,
             [settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue], uuid.length != 0);
+        BOOL shortcutSyncMaterial = [settings[@"recordingShortcutSyncMaterial"] boolValue];
         dispatch_async(dispatch_get_main_queue(), ^{
             ICRAuthorizationCheckLoading = NO;
-            if (ICRAcceptGeneration(generation, ICRGeneration) && ICRCurrent == snapshot && !authorized) {
-                ICRRevokeCurrent();
+            if (ICRAcceptGeneration(generation, ICRGeneration) && ICRCurrent == snapshot) {
+                if (!authorized) ICRRevokeCurrent();
+                else if (!shortcutSyncMaterial) {
+                    ICRShortcutMaterialRevoked = YES;
+                    ICRVisitShortcut(YES);
+                }
             }
             if (ICRAuthorizationCheckQueued) ICRCheckAuthorization();
         });
@@ -796,7 +818,10 @@ static void ICRStartReload(void) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 ICRLoading = NO;
                 if (ICRAcceptGeneration(generation, ICRGeneration)) {
-                    ICRCurrent = snapshot; ICRVisit(NO);
+                    ICRCurrent = snapshot;
+                    ICRShortcutMaterialRevoked = snapshot != nil &&
+                        ![snapshot.settings[@"recordingShortcutSyncMaterial"] boolValue];
+                    ICRVisit(NO);
                     if (![settings isEqual:finalSettings] || !compactSpeedStable) ICRReload();
                 }
                 if (ICRReloadQueued) ICRStartReload();

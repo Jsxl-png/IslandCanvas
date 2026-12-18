@@ -20,6 +20,7 @@ video_actions = {item.get("action") for item in video_items}
 root_actions = {item.get("action") for item in ROOT_PLIST["items"]}
 recording_items = RECORDING["items"]
 recording_switch = next(item for item in recording_items if item.get("key") == "recordingSyncCompactPlayback")
+recording_shortcut = next(item for item in recording_items if item.get("key") == "recordingShortcutSyncMaterial")
 
 required_keys = {
     "enabled", "compactEnabled", "expandedEnabled", "sideEnabled", "hideWhenLocked",
@@ -67,6 +68,12 @@ assert any(item.get("label", "").startswith("实际隐藏灵动岛黑色药丸")
            for item in video_items)
 assert "hideNotificationBackground" not in (ROOT / "src/ICVideoBackgroundRuntime.m").read_text()
 assert "ICVBInstallBanner" not in (ROOT / "src/ICVideoBackgroundRuntime.m").read_text()
+assert recording_shortcut["default"] is True
+assert recording_shortcut["label"] == "快捷录屏同步素材"
+assert recording_shortcut.get("get") == "readPreferenceValue:"
+assert recording_shortcut.get("set") == "setPreferenceValue:specifier:"
+assert "关闭后恢复系统原录屏点" in recording_shortcut.get("footerText", "")
+assert "不影响正常录屏副岛" in recording_shortcut.get("footerText", "")
 assert recording_switch["default"] is False
 assert recording_switch.get("get") == "readPreferenceValue:"
 assert recording_switch.get("set") == "setPreferenceValue:specifier:"

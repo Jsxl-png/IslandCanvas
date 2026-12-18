@@ -17,7 +17,7 @@ def region(start, end):
     return source[i:source.index(end, i)]
 
 
-helpers = (region('static int ICRAuthorizationAllows(', 'static double ICRScale(') +
+helpers = (region('static int ICRShortcutMaterialAllowed(', 'static double ICRScale(') +
            region('static int ICRAcceptGeneration(', 'static int ICRNeedsRestore('))
 state = (region('static dispatch_queue_t ICRQueue,', 'static int ICRNotifyToken') +
          region('static BOOL ICRValidationLoading;', 'static NSMutableArray *ICRObservers;') +
@@ -30,6 +30,11 @@ for old, new in (
     ('[settings[@"recordingSelectedID"] isKindOfClass:NSString.class]', 'selection(settings) != nil'),
     ('[settings[@"enabled"] boolValue]', '(settings && settings->enabled)'),
     ('[settings[@"recordingEnabled"] boolValue]', '(settings && settings->recording)'),
+    ('BOOL shortcutSyncMaterial = [settings[@"recordingShortcutSyncMaterial"] boolValue];',
+     'bool shortcutSyncMaterial = settings && settings->shortcutSyncMaterial;'),
+    ('![snapshot.settings[@"recordingShortcutSyncMaterial"] boolValue]',
+     '!snapshot->settings->shortcutSyncMaterial'),
+    ('ICRVisitShortcut(YES);', '++shortcutRestores;'),
     ('uuid.length', '(uuid ? uuid->length : 0)'),
     ('[settings isEqual:finalSettings]', '(settings && settings == finalSettings)'),
     ('ICRFramesValid(asset.frames)', 'ICRFramesValid(asset ? asset->frames : 0)'),
@@ -76,8 +81,9 @@ void run(Queue &q) {
 }
 void fire() { run(timer); run(mainQueue); }
 struct NSString { int length; } idA{1}, idB{1};
-struct NSDictionary { bool enabled, recording; NSString *selection; };
-NSDictionary A{true,true,&idA}, B{true,true,&idB}, off{true,false,&idA}, empty{true,true,nil};
+struct NSDictionary { bool enabled, recording, shortcutSyncMaterial; NSString *selection; };
+NSDictionary A{true,true,true,&idA}, B{true,true,true,&idB}, off{true,false,true,&idA},
+            shortcutOff{true,true,false,&idA}, empty{true,true,true,nil};
 NSDictionary *config = &A;
 NSString *selection(NSDictionary *s) { return s ? s->selection : nil; }
 bool ICRIsActor() { return true; }
@@ -90,7 +96,7 @@ ICRSnapshot *snapshotFor(NSDictionary *s, ICDecorationAsset *asset, double speed
     pool.push_back({s,asset->data,speed}); return &pool.back();
 }
 bool available = true;
-int reads = 0, installs = 0, restores = 0;
+int reads = 0, installs = 0, restores = 0, shortcutRestores = 0;
 Task duringDecode;
 NSData *ICDecorationReadMaterial(NSString *uuid) {
     ++reads; return available ? (uuid == &idA ? &bytesA : &bytesB) : nil;
@@ -128,6 +134,23 @@ int main() {
     assert(generation==ICRGeneration && decode.size()==1 && timer.empty());
     publish(); idle(); assert(ICRCurrent && ICRCurrent->settings==&A && installs==1);
     puts("PASS silent recovery, no-selection and slow startup");
+
+    // Shortcut off restores only that host role immediately and fences the
+    // old settings snapshot until a generation-checked replacement commits.
+    config=&shortcutOff; int priorShortcutRestores=shortcutRestores;
+    ICRReload(); auth();
+    assert(ICRCurrent && ICRShortcutMaterialRevoked && shortcutRestores==priorShortcutRestores+1);
+    assert(ICRShortcutMaterialAllowed(1,0,ICRShortcutMaterialRevoked));
+    assert(!ICRShortcutMaterialAllowed(0,1,ICRShortcutMaterialRevoked));
+    fire(); publish(); idle();
+    assert(ICRCurrent && ICRCurrent->settings==&shortcutOff && ICRShortcutMaterialRevoked);
+    config=&A; ICRReload(); auth();
+    assert(ICRShortcutMaterialRevoked); // stale snapshot cannot reopen shortcut yet
+    fire(); publish(); idle();
+    assert(ICRCurrent && ICRCurrent->settings==&A && !ICRShortcutMaterialRevoked);
+    assert(ICRShortcutMaterialAllowed(0,1,ICRShortcutMaterialRevoked));
+    installs=1; // reset this scenario's commit counter for legacy cases below
+    puts("PASS shortcut-only restore, stale-snapshot fence and re-enable");
 
     // While B is being decoded, OFF must restore without draining decode.
     config=&B; ICRReload(); auth(); fire();

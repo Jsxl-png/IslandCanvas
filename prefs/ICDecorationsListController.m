@@ -56,7 +56,7 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
     static NSSet *stopKeys;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        stopKeys = [NSSet setWithArray:@[@"enabled", @"recordingEnabled", @"heartbeatEnabled",
+        stopKeys = [NSSet setWithArray:@[@"enabled", @"recordingEnabled", @"recordingShortcutSyncMaterial", @"heartbeatEnabled",
             @"albumModuleEnabled", @"albumEnabled", @"albumReplacementEnabled", @"albumExpandedEnabled",
             @"albumExpandedReplacementEnabled", @"albumExpandedSyncPlayback", @"albumExpandedHeartbeatEnabled",
             @"albumHideBackdrop", @"albumRotation", @"albumExpandedRotation", @"albumExpandedHideBackdrop", @"albumExpandedRotationDirection", @"albumExpandedOpacity",

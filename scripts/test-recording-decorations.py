@@ -57,7 +57,7 @@ def preflight_guards(source):
         read = body.index('ICDecorationReadMaterial(uuid)')
         decode = body.index('ICDecorationPrepareAsset(')
         final_read = body.index('NSDictionary *finalSettings')
-        commit = body.index('ICRCurrent = snapshot; ICRVisit(NO);')
+        commit = body.index('ICRCurrent = snapshot;')
     except ValueError:
         return False
     return (body.index('ICReadDecorations()') < stop < revoke_at < stop_end < read < decode < final_read < commit and
@@ -128,7 +128,15 @@ checks = {
         'BOOL playbackSpeedMatch = ICRPlaybackSpeed(settings, compactPlaybackSpeed) == snapshot.playbackSpeed;' in validate and
         '[settings isEqualToDictionary:snapshot.settings] && playbackSpeedMatch' in validate and
         '(!valid || !settingsMatch)' in validate,
-    'owned transparent excluded from recapture': 'ICRCaptureImage(self.ownsImage, latest == self.transparent,' in text,
+    'only shortcut role follows the user material toggle; normal island scenes ignore it':
+        'static int ICRShortcutMaterialAllowed(int scene, int shortcutSyncMaterial, int revoked)' in helpers and
+        'return scene || (shortcutSyncMaterial && !revoked);' in helpers and
+        'if (!ICRShortcutMaterialAllowed(scene, [settings[@"recordingShortcutSyncMaterial"] boolValue],' in reconcile and
+        'ICRShortcutMaterialRevoked))' in reconcile and
+        'if (state.role != ICRShortcut) continue;' in text and
+        'ICRShortcutMaterialRevoked = YES;' in authorization and
+        'else if (!shortcutSyncMaterial)' in authorization and
+        'ICRShortcutMaterialRevoked = snapshot != nil' in start,
     'reuse retires identity and both old slots': all(s in text for s in (
         'ICRRetire(host, stale.element)', '[state restore]; state.element = nil;',
         'if (leading.host == host)', 'if (minimal.host == host)')),
@@ -136,7 +144,7 @@ checks = {
         event_reload_only(text) and preflight_guards(text) and
         '++ICRGeneration' in reload and '40 * NSEC_PER_MSEC' in reload and
         'ICRCurrent = nil' not in reload and 'ICRVisit(YES)' not in reload and
-        'ICRCurrent = snapshot; ICRVisit(NO);' in start and
+        'ICRCurrent = snapshot;' in start and 'ICRVisit(NO);' in start and
         'ICRForeground = YES; ICRReload();' in text,
     'expand and music-jump hooks commit image and host changes atomically':
         all('ICRAtomic(^{' in block(text, name) for name in
@@ -164,7 +172,8 @@ checks = {
         'dispatch_async(ICRControlQueue' in authorization and
         'ICRAuthorizationAllows(settings != nil' in authorization and
         'ICRAcceptGeneration(generation, ICRGeneration)' in authorization and
-        'ICRCurrent == snapshot && !authorized' in authorization and
+        'if (ICRAcceptGeneration(generation, ICRGeneration) && ICRCurrent == snapshot)' in authorization and
+        'if (!authorized) ICRRevokeCurrent();' in authorization and
         'ICDecorationReadMaterial' not in authorization and
         'ICDecorationPrepareAsset' not in authorization and
         reload.index('ICRCheckAuthorization();') < reload.index('dispatch_after('),
@@ -172,7 +181,7 @@ checks = {
         'DISPATCH_QUEUE_SERIAL' in text and
         start.index('dispatch_async(ICRQueue') < start.index('ICReadDecorations()') <
         start.index('ICDecorationReadMaterial(uuid)') < start.index('ICDecorationPrepareAsset(') <
-        start.index('NSDictionary *finalSettings') < start.index('ICRCurrent = snapshot; ICRVisit(NO);') and
+        start.index('NSDictionary *finalSettings') < start.index('ICRCurrent = snapshot;') < start.index('ICRVisit(NO);') and
         'ICDecorationPrepareAsset(uuid, data, ICRCachedAsset)' in start,
     'one asset cache retains only exact identifier and bytes':
         text.count('static ICDecorationAsset *ICRCachedAsset;') == 1 and
@@ -183,7 +192,7 @@ checks = {
     'final settings, shared speed and generation guard install':
         '[settings isEqual:finalSettings] && compactSpeedStable && ICRFramesValid(asset.frames)' in start and
         'BOOL compactSpeedStable = !ICRNeedsCompactSpeed(settings)' in start and
-        bool(re.search(r'if \(ICRAcceptGeneration\(generation, ICRGeneration\)\)\s*\{\s*ICRCurrent = snapshot; ICRVisit\(NO\);', start)) and
+        bool(re.search(r'if \(ICRAcceptGeneration\(generation, ICRGeneration\)\)\s*\{\s*ICRCurrent = snapshot;[\s\S]*?ICRVisit\(NO\);', start)) and
         'if (![settings isEqual:finalSettings] || !compactSpeedStable) ICRReload();' in start and
         'if (ICRReloadQueued) ICRStartReload();' in start,
     'validation cannot revoke a newer snapshot or generation':
@@ -259,6 +268,11 @@ int main(void) {
  assert(!ICRIdentifier("SystemApertureElementIdentifierScreenRecording",1));
  assert(!ICRIdentifier("prefix-systemApertureElementIdentifierScreenRecording",1));
  assert(!ICRIdentifier("screenreplayrecording",1));
+ assert(ICRShortcutMaterialAllowed(1,0,1));
+ assert(ICRShortcutMaterialAllowed(1,0,0));
+ assert(!ICRShortcutMaterialAllowed(0,0,0));
+ assert(!ICRShortcutMaterialAllowed(0,1,1));
+ assert(ICRShortcutMaterialAllowed(0,1,0));
  assert(ICRGate(1,1,1,1,1,1));
  assert(!ICRGate(0,1,1,1,1,1)); assert(!ICRGate(1,0,1,1,1,1));
  assert(!ICRGate(1,1,0,1,1,1)); assert(!ICRGate(1,1,1,0,1,1));
