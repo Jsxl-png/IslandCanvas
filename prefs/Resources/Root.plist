@@ -32,7 +32,7 @@
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>label</key>
-			<string>缩小态独立设置</string>
+			<string>右侧波形独立设置</string>
 			<key>detail</key>
 			<string>ICCompactListController</string>
 			<key>ICHomeIcon</key>
@@ -42,7 +42,7 @@
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>label</key>
-			<string>展开态独立设置</string>
+			<string>展开波形独立设置</string>
 			<key>detail</key>
 			<string>ICExpandedListController</string>
 			<key>ICHomeIcon</key>
@@ -52,21 +52,11 @@
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>label</key>
-			<string>展开态专辑独立设置</string>
+			<string>展开专辑独立设置</string>
 			<key>detail</key>
 			<string>ICExpandedAlbumStyleListController</string>
 			<key>ICHomeIcon</key>
 			<string>ExpandedAlbumStyle</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>label</key>
-			<string>录屏点样式独立设置</string>
-			<key>detail</key>
-			<string>ICRecordingStyleListController</string>
-			<key>ICHomeIcon</key>
-			<string>RecordingStyle</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -82,7 +72,17 @@
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>label</key>
-			<string>灵动岛视频背景独立设置</string>
+			<string>录屏样式独立设置</string>
+			<key>detail</key>
+			<string>ICRecordingStyleListController</string>
+			<key>ICHomeIcon</key>
+			<string>RecordingStyle</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
+			<string>视频背景独立设置</string>
 			<key>detail</key>
 			<string>ICVideoBackgroundListController</string>
 			<key>ICHomeIcon</key>
@@ -102,7 +102,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>0.1.0-beta.20  ·  Pgg  ·  MIT</string>
+			<string>0.1.1 · Pgg · MIT</string>
 		</dict>
 	</array>
 </dict>

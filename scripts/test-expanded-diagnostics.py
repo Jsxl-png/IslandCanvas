@@ -310,7 +310,7 @@ static int capability(void) {
     return 1;
 }
 static int own_init(void) {
-    CHECK(ICD_BUILD == IC_BUILD_NUMBER && IC_BUILD_NUMBER == 20u);
+    CHECK(ICD_BUILD == IC_BUILD_NUMBER && IC_BUILD_NUMBER == 24u);
     CHECK(ICOCStageCount == 18 && ICOCErrorCount == 11);
     const unsigned bits[] = {ICOCErrnoKnown, ICOCRetryable, ICOCPinned, ICOCHomeApplication,
         ICOCHomeMobile, ICOCCacheURLPresent, ICOCCacheRelated, ICOCWaiting,

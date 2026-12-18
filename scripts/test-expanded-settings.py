@@ -618,23 +618,21 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         unlock = 'pthread_mutex_unlock(&ICDecorationsMutex);'
         self.assertEqual(DECORATIONS_SOURCE.count(
             'static pthread_mutex_t ICDecorationsMutex = PTHREAD_MUTEX_INITIALIZER;'), 1)
-        for operation, exits in ((body, ('if (!current)', 'if (!changes.count)')),
-                                 (writer, ('if (!current)', 'if (!normalized)'))):
-            self.assertEqual(operation.count(lock), 1)
-            self.assertEqual(operation.count(read), 1)
-            # Remove only branches that release AND return. An early unlock on
-            # the success path must not pass merely because a later one exists.
-            success_path = operation
-            for guard in exits:
-                branch = definition(operation, operation.index(guard))
-                self.assertEqual(branch.count(unlock), 1)
-                self.assertRegex(branch, r'return (?:YES|ICDecorationFailure\([^;]+\));\s*}$')
-                success_path = success_path.replace(branch, '')
-            self.assertEqual(success_path.count(unlock), 1)
-            steps = [lock, read, 'CFPreferencesSetMultiple(',
-                     'BOOL saved = ICDecorationSynchronize();', unlock]
-            positions = [success_path.index(step) for step in steps]
-            self.assertEqual(positions, sorted(positions))
+        self.assertEqual(body.count(lock), 1)
+        self.assertEqual(body.count(read), 1)
+        self.assertEqual(writer.count(lock), 1)
+        self.assertNotIn(read, writer)
+        self.assertIn('ICCopyDecorationValuesLocked(keys)', writer)
+        self.assertIn('ICDecorationPlanModules(stored, mask, values, &writeMask, &moduleValues)', writer)
+        self.assertEqual(writer.count('CFPreferencesSetMultiple('), 1)
+        failure = definition(writer, writer.index('if (!current ||'))
+        self.assertEqual(failure.count(unlock), 1)
+        success = writer.replace(failure, '')
+        self.assertEqual(success.count(unlock), 1)
+        steps = [lock, 'ICCopyDecorationValuesLocked(keys)', 'CFPreferencesSetMultiple(',
+                 'BOOL saved = ICDecorationSynchronize();', unlock]
+        positions = [success.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
         steps = ['if (error) *error = nil;', 'if (!ICDecorationsCanAccessSource())',
                  '[assetID isKindOfClass:NSString.class]', 'initWithUUIDString:assetID',
                  'NSString *canonical = parsed.UUIDString;', 'if (!canonical)', lock, read,
@@ -648,7 +646,10 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         locked_reader = block(DECORATIONS_SOURCE, 'static NSDictionary *ICReadDecorationsLocked(')
         self.assertIn('if (!ICDecorationSynchronize()) return nil;', locked_reader)
         self.assertIn('CFPreferencesCopyMultiple(NULL, ICDecorationApplicationID(),', locked_reader)
-        self.assertIn('NSDictionary *stored = ICNormalizeDecorations(raw);', locked_reader)
+        self.assertIn('NSMutableDictionary *known = [NSMutableDictionary dictionary];', locked_reader)
+        self.assertIn('for (NSString *key in ICDecorationDefaults()) if (raw[key]) known[key] = raw[key];', locked_reader)
+        self.assertIn('NSDictionary *stored = ICNormalizeDecorations(known);', locked_reader)
+        self.assertIn('ICCopyDecorationValuesLocked(ICDecorationDefaults().allKeys)', locked_reader)
         self.assertIn('if (!stored) return nil;', locked_reader)
         self.assertIn('NSMutableDictionary *active = [stored mutableCopy];', locked_reader)
         self.assertIn('if (![stored[@"enabled"] boolValue])', locked_reader)

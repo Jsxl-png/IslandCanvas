@@ -8,14 +8,17 @@ def page(n):return plistlib.loads((R/'prefs/Resources'/f'{n}.plist').read_bytes(
 class CompactPane(unittest.TestCase):
  def test_home_is_navigation_without_compact_keys(self):
   home=page('Root'); self.assertFalse(any('key' in x for x in home['items']))
-  routes=[('Compact','缩小态独立设置'),('Expanded','展开态独立设置'),
-          ('ExpandedAlbumStyle','展开态专辑独立设置'),('RecordingStyle','录屏点样式独立设置'),
-          ('AlbumStyle','专辑样式独立设置'),('VideoBackground','灵动岛视频背景独立设置')]
+  routes=[('Compact','右侧波形独立设置'),('Expanded','展开波形独立设置'),
+          ('ExpandedAlbumStyle','展开专辑独立设置'),('AlbumStyle','专辑样式独立设置'),
+          ('RecordingStyle','录屏样式独立设置'),('VideoBackground','视频背景独立设置'),
+          ('NotificationFlight','通知弹幕独立设置')]
   links=[x for x in home['items'] if x.get('cell')=='PSLinkCell']
   self.assertEqual([(x['detail'],x['label'],x['ICHomeIcon']) for x in links],
-                   [('IC'+name+'ListController',title,name) for name,title in routes] +
-                   [('ICNotificationFlightListController','通知弹幕独立设置','NotificationFlight')])
-  for name,title in routes:
+                   [('IC'+name+'ListController',title,name) for name,title in routes])
+  page_titles={'Compact':'缩小态独立设置','Expanded':'展开态独立设置',
+               'ExpandedAlbumStyle':'展开态专辑独立设置','AlbumStyle':'专辑样式独立设置',
+               'RecordingStyle':'录屏点样式独立设置','VideoBackground':'灵动岛视频背景独立设置'}
+  for name,title in page_titles.items():
    with self.subTest(page=name):self.assertEqual(page(name)['title'],title)
   nf=(R/'prefs/ICNotificationFlightListController.m').read_text()
   self.assertIn('self.title=@"通知弹幕独立设置"',nf)

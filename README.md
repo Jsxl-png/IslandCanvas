@@ -4,7 +4,7 @@
 
 使用独立编写的 Objective-C 运行时和设置面板，在带原生灵动岛的设备上对右侧小型媒体附件进行保守适配；素材大小上限 30 MiB（31,457,280 字节），可导入格式见下文的系统解码及转码边界。内部工程名仍为 IslandCanvas，以保持覆盖升级的包标识和素材目录不变。
 
-**本地 beta.20 候选（`fix/media-continuity`）：`0.1.0-beta.20` / Debian `0.1.0~beta20` / build `20`。** 详情见 [beta20 改动](docs/BETA19-CHANGES.md)，继承 [beta17 媒体连续性改动](docs/BETA17-CHANGES.md)。未在真机验证。
+**本地 0.1.1 修复候选：`0.1.1` / Debian `0.1.1` / build `24`。** 基于已上传 Beta20 源码；仅修复独立配置写入、素材库交互，并更新首页与商店说明。尚未在真机验证。
 
 用户新 JSON 将此前的 `expanded-waveform-subtree-unverified` 定位为 `layer-nonpositive`，记录 `flags=29`、`depth=1`；own-cache `ready / pin=1`、桥 `acknowledged`、enabled／asset／playback 和几何／能力提示通过，不等于显示成功。新截图确已展开，仍是原生波形；诊断弹窗可能来自旧采样，不能归因为用户未展开或未安装。此样本无法证明当前设备上的失败图层满足空容器条件。经确认允许开发保守修复：仅对可证无自身绘制、无变换/动画/副作用的 plain 空 CALayer 中间容器，继续完整遍历子层；不是将整个容器子树 skip。精确 predicate 由冻结生产源码及对应回归约束，本文不猜测新的 mask 位数或 schema 常量。
 

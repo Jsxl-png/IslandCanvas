@@ -15,7 +15,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED = ('0.1.0-beta.20', 20, '0.1.0~beta20')
+EXPECTED = ('0.1.1', 24, '0.1.1')
 
 
 def read(path):
@@ -53,9 +53,9 @@ class BuildVersionContracts(unittest.TestCase):
         # Freeze all executable header content, not just three searchable tokens.
         self.assertEqual(header.split(), (
             '#ifndef IC_BUILD_VERSION_H #define IC_BUILD_VERSION_H '
-            '#define IC_BUILD_VERSION "0.1.0-beta.20" '
-            '#define IC_BUILD_NUMBER 20u '
-            '#define IC_DEBIAN_VERSION "0.1.0~beta20" #endif').split())
+            '#define IC_BUILD_VERSION "0.1.1" '
+            '#define IC_BUILD_NUMBER 24u '
+            '#define IC_DEBIAN_VERSION "0.1.1" #endif').split())
         self.assertGreater(EXPECTED[1], 0)
         self.assertLessEqual(EXPECTED[1], 255)
 
@@ -130,8 +130,7 @@ class BuildVersionContracts(unittest.TestCase):
         version_footers = [item['footerText'] for item in groups
                            if EXPECTED[0] in item.get('footerText', '')]
         self.assertEqual(len(version_footers), 1)
-        displayed = re.findall(r'(?:0\.1\.0-beta\.|运行诊断 · beta )(\d+)', str(root))
-        self.assertEqual(displayed, [str(EXPECTED[1])])
+        self.assertNotRegex(str(root), r'0\.1\.0-beta\.\d+')
 
     def test_real_c_header_compiles_and_runs_O0_O2(self):
         compiler = shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')
@@ -142,8 +141,8 @@ class BuildVersionContracts(unittest.TestCase):
 #include "Shared/ICBuildVersion.h"
 #include "Shared/ICExpandedDiagnostics.h"
 int main(void) {
-    if (strcmp(IC_BUILD_VERSION, "0.1.0-beta.20") || IC_BUILD_NUMBER != 20u ||
-        strcmp(IC_DEBIAN_VERSION, "0.1.0~beta20") || ICD_BUILD != IC_BUILD_NUMBER ||
+    if (strcmp(IC_BUILD_VERSION, "0.1.1") || IC_BUILD_NUMBER != 24u ||
+        strcmp(IC_DEBIAN_VERSION, "0.1.1") || ICD_BUILD != IC_BUILD_NUMBER ||
         ICD_BUILD == 0 || ICD_BUILD > 255) return 1;
     uint64_t p = ICDStagePacket(1000, ICD_BUILD, 0, 0, 0, 0, 0);
     if (!ICDValid(p, 0) || ((p >> 24) & 255u) != IC_BUILD_NUMBER) return 2;
@@ -165,7 +164,7 @@ int main(void) {
                     result = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual(result.stdout.strip(),
-                                     'compiled=0.1.0-beta.20 build=20 debian=0.1.0~beta20 wire-build=20')
+                                     'compiled=0.1.1 build=24 debian=0.1.1 wire-build=24')
                     print('[' + optimization + '] ' + result.stdout.strip(), flush=True)
 
 

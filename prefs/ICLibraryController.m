@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #import "ICLibraryController.h"
 #import "../Shared/ICShared.h"
+#import "../Shared/ICDecorations.h"
 #import <Foundation/Foundation.h>
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -265,6 +266,8 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 @property(nonatomic, copy) NSDictionary *previewAsset;
 @property(nonatomic, copy) NSString *previewID;
 @property(nonatomic) BOOL selectionWriting;
+@property(nonatomic) BOOL refreshing;
+@property(nonatomic) BOOL refreshAgain;
 @property(nonatomic) BOOL visible;
 @property(nonatomic) BOOL busy;
 @property(nonatomic) NSUInteger importIndex;
@@ -300,10 +303,13 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 - (void)setExpandedSelection:(BOOL)expandedSelection {
     if (_expandedSelection == expandedSelection) return;
     _expandedSelection = expandedSelection;
-    self.generation++;
+    self.generation++; self.refreshing = NO; self.refreshAgain = NO;
     [self cancelThumbnailRequests];
     self.selectedID = nil;
+    self.previewAsset = nil; self.previewID = nil;
     if (self.isViewLoaded) {
+        [self.listPreview loadAsset:nil];
+        self.previewStatusLabel.text = @"点击素材行操作 · 预览不会改变本页选择";
         self.title = expandedSelection ? @"展开态素材库" : @"当前小岛素材库";
         [self.tableView reloadData];
         [self refreshLibrary];
@@ -391,6 +397,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     self.visible = NO; self.listPreview.active = NO;
+    ++self.generation; self.refreshing = NO; self.refreshAgain = NO;
     [self cancelThumbnailRequests];
 }
 - (void)viewDidLayoutSubviews {
@@ -423,15 +430,25 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     }
 }
 - (void)refreshLibrary {
+    if (!self.visible || self.busy || self.selectionWriting) { self.refreshAgain = YES; return; }
+    if (self.refreshing) { self.refreshAgain = YES; return; }
+    self.refreshing = YES; self.refreshAgain = NO;
     NSUInteger generation = ++self.generation;
     // Capture UI scope on main; background reads must not follow a later switch.
     BOOL expandedSelection = self.expandedSelection;
     NSString *selectionKey = ICSelectionKey(expandedSelection);
     dispatch_async(ICLibraryQueue(), ^{
         NSArray *assets = ICReadLibrary();
-        NSString *selectedID = expandedSelection ? ICSelectedExpandedAsset()[@"id"] : ICReadSettings()[selectionKey];
+        NSDictionary *settings = ICReadSettings();
+        NSString *selectedID = expandedSelection ? ICSelectedExpandedAsset()[@"id"] : settings[selectionKey];
+        NSDictionary *previewSettings = expandedSelection ? ICExpandedDisplaySettings(settings) : settings;
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (generation != self.generation || expandedSelection != self.expandedSelection) return;
+            if (generation != self.generation || expandedSelection != self.expandedSelection || !self.visible) return;
+            self.refreshing = NO;
+            self.listPreview.speed = [previewSettings[@"speed"] doubleValue];
+            self.listPreview.fitMode = [previewSettings[@"fitMode"] integerValue];
+            self.listPreview.rotatesImages = expandedSelection && [previewSettings[@"rotateArtwork"] boolValue];
+            if (expandedSelection) self.listPreview.rotationDuration = [previewSettings[@"rotationDuration"] doubleValue];
             NSArray<NSDictionary *> *nextAssets = assets ?: @[];
             BOOL assetsChanged = ICLLAssetsNeedReload(self.assets.count, nextAssets.count,
                 [self.assets isEqualToArray:nextAssets]);
@@ -452,6 +469,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
             [self.refreshControl endRefreshing];
             [self updateEmptyState];
             [self requestVisibleThumbnails];
+            if (self.refreshAgain) [self refreshLibrary];
         });
     });
 }
@@ -641,6 +659,8 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 - (void)writeListSelection:(NSString *)assetID {
     if (self.busy || self.selectionWriting) return;
     self.selectionWriting = YES; self.tableView.userInteractionEnabled = NO;
+    ++self.generation; self.refreshing = NO; self.refreshAgain = NO;
+    self.navigationItem.rightBarButtonItem.enabled = NO;
     BOOL expandedSelection = self.expandedSelection;
     NSString *key = ICSelectionKey(expandedSelection);
     NSString *value = [assetID copy] ?: @"";
@@ -652,7 +672,12 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
             ICLibraryController *owner = weakSelf;
             if (!owner) return;
             owner.selectionWriting = NO; owner.tableView.userInteractionEnabled = !owner.busy;
+            owner.navigationItem.rightBarButtonItem.enabled = !owner.busy;
             owner.listPreview.active = owner.visible && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+            if (saved && expandedSelection == owner.expandedSelection) {
+                owner.selectedID = value;
+                [owner updateVisibleSelection];
+            }
             if (!saved) {
                 owner.pendingResult = error.localizedDescription ?: @"素材已失效，未更改本页选择。";
                 owner.pendingResultTitle = @"素材选择";
@@ -660,7 +685,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
                     [owner showPendingResult];
                 });
             }
-            [owner refreshLibrary];
+            if (saved || expandedSelection != owner.expandedSelection) [owner refreshLibrary];
         });
     });
 }
@@ -1161,7 +1186,15 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) { (void)action;
         ICAssetController *strongSelf = weakSelf;
         [strongSelf closeAlert:weakAlert then:^{
-            [strongSelf performChange:^BOOL(NSError **error) { return ICDeleteAsset(assetID, error); } completion:^{
+            [strongSelf performChange:^BOOL(NSError **error) {
+                return ICDeleteAssetWithCleanup(assetID, ^BOOL(NSError **cleanupError) {
+                    if (!ICClearDecorationSelectionsMatchingAsset) {
+                        if (cleanupError) *cleanupError = ICPrefsError(@"关联选择的条件清理接口尚未就绪；已取消删除。");
+                        return NO;
+                    }
+                    return ICClearDecorationSelectionsMatchingAsset(assetID, cleanupError);
+                }, error);
+            } completion:^{
                 strongSelf.asset = nil;
                 strongSelf.loadedID = nil;
                 strongSelf.mediaView.active = NO;

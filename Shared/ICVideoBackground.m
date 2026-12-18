@@ -55,44 +55,58 @@ static NSString *ICVBCanonicalID(id raw, BOOL emptyAllowed) {
     NSUUID *u = s.length == 36 ? [[NSUUID alloc] initWithUUIDString:s] : nil;
     return u && [u.UUIDString isEqualToString:s] ? s : nil;
 }
+// Strict patches; tolerant read projection. Invalid/unrelated stored fields are
+// never rewritten merely because another control changed.
+static id ICVBSettingValue(NSString *key, id value) {
+    if ([key hasSuffix:@"SelectedID"] || [@[@"selectedID",@"selectedSharedID",@"selectedSideID"] containsObject:key])
+        return ICVBCanonicalID(value,YES);
+    if ([key isEqual:@"opacity"]) {
+        if (![value isKindOfClass:NSNumber.class] || !isfinite([value doubleValue])) return nil;
+        return @(fmin(1,fmax(0,[value doubleValue])));
+    }
+    if (![value isKindOfClass:NSNumber.class] || !isfinite([value doubleValue]) ||
+        ([value doubleValue] != 0 && [value doubleValue] != 1)) return nil;
+    return [key isEqual:@"fitMode"] ? @([value integerValue]) : @([value boolValue]);
+}
+static NSString *ICVBCanonicalKey(NSString *key) {
+    if ([key isEqual:@"selectedID"] || [key isEqual:@"sharedSelectedID"]) return @"selectedSharedID";
+    if ([key isEqual:@"shareBackground"]) return @"sharedBackground";
+    return key;
+}
+static NSDictionary *ICVBChanges(NSDictionary *patch) {
+    if (![patch isKindOfClass:NSDictionary.class]) return nil;
+    NSMutableDictionary *changes=[NSMutableDictionary dictionary];
+    for (id key in patch) {
+        if (![key isKindOfClass:NSString.class] || ![ICVBSettingKeys() containsObject:key]) return nil;
+        id value=ICVBSettingValue(key,patch[key]); if (!value) return nil;
+        NSString *canonical=ICVBCanonicalKey(key);
+        if (changes[canonical] && ![changes[canonical] isEqual:value]) return nil;
+        changes[canonical]=value;
+    }
+    return [changes copy];
+}
 static NSDictionary *ICVBNormalize(NSDictionary *raw) {
     if (![raw isKindOfClass:NSDictionary.class]) return nil;
-    for (id key in raw) if (![key isKindOfClass:NSString.class] ||
-        (![ICVBSettingKeys() containsObject:key] && ![key isEqual:@"speed"])) return nil;
-    NSDictionary *defaults = ICVideoBackgroundDefaults();
-    NSMutableDictionary *result = [defaults mutableCopy];
-    for (NSString *key in @[@"enabled",@"compactEnabled",@"expandedEnabled",@"sideEnabled",@"hideWhenLocked",
-        @"hideBlackPill"]) {
-        id value = raw[key]; if (value) {
-            if (![value isKindOfClass:NSNumber.class] || ([value doubleValue] != 0 && [value doubleValue] != 1)) return nil;
-            result[key] = @([value boolValue]);
-        }
+    NSMutableDictionary *result=[ICVideoBackgroundDefaults() mutableCopy];
+    for (NSString *key in ICVideoBackgroundDefaults()) {
+        if (![ICVBCanonicalKey(key) isEqual:key]) continue;
+        id value=ICVBSettingValue(key,raw[key]);
+        if (value) result[key]=value;
     }
-    id sharing = raw[@"sharedBackground"] ?: raw[@"shareBackground"];
-    if (sharing) {
-        if (![sharing isKindOfClass:NSNumber.class] || ([sharing doubleValue] != 0 && [sharing doubleValue] != 1)) return nil;
-        result[@"sharedBackground"] = @([sharing boolValue]);
+    // Canonical keys win. Legacy aliases are read-only compatibility inputs.
+    for (NSString *key in @[@"sharedSelectedID",@"selectedID",@"shareBackground"]) {
+        NSString *canonical=ICVBCanonicalKey(key);
+        if (ICVBSettingValue(canonical,raw[canonical])) continue;
+        id value=ICVBSettingValue(key,raw[key]);
+        if (value) { result[canonical]=value; if ([canonical isEqual:@"selectedSharedID"]) break; }
     }
-    result[@"shareBackground"] = result[@"sharedBackground"];
-    for (NSString *key in @[@"compactSelectedID",@"expandedSelectedID",@"selectedSideID"]) {
-        id value = raw[key]; if (value) { NSString *uuid = ICVBCanonicalID(value,YES); if (!uuid) return nil; result[key] = uuid; }
+    // Sharing fallback is independent of selection fallback.
+    if (!ICVBSettingValue(@"sharedBackground",raw[@"sharedBackground"])) {
+        id value=ICVBSettingValue(@"shareBackground",raw[@"shareBackground"]);
+        if (value) result[@"sharedBackground"]=value;
     }
-    id selectedShared = raw[@"selectedSharedID"] ?: raw[@"sharedSelectedID"] ?: raw[@"selectedID"];
-    if (selectedShared) { NSString *uuid = ICVBCanonicalID(selectedShared,YES); if (!uuid) return nil; result[@"selectedSharedID"] = uuid; }
-    result[@"sharedSelectedID"] = result[@"selectedSharedID"];
-    result[@"selectedID"] = result[@"selectedSharedID"];
-    id opacity = raw[@"opacity"];
-    if (opacity) {
-        if (![opacity isKindOfClass:NSNumber.class] || !isfinite([opacity doubleValue])) return nil;
-        result[@"opacity"] = @(fmin(1,fmax(0,[opacity doubleValue])));
-    }
-    id fit = raw[@"fitMode"];
-    if (fit) {
-        double n = [fit isKindOfClass:NSNumber.class] ? [fit doubleValue] : NAN;
-        if (!isfinite(n) || (n != 0 && n != 1)) return nil;
-        result[@"fitMode"] = @(n);
-    }
-    result[@"selectedID"] = result[@"sharedSelectedID"];
+    result[@"shareBackground"]=result[@"sharedBackground"];
+    result[@"sharedSelectedID"]=result[@"selectedID"]=result[@"selectedSharedID"];
     return [result copy];
 }
 static BOOL ICVBAllowedActor(void) { return ICDecorationsCanAccessSource(); }
@@ -100,56 +114,95 @@ static BOOL ICVBSync(void) {
     return CFPreferencesSynchronize((__bridge CFStringRef)ICVideoBackgroundDomain,
         kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
 }
-static NSDictionary *ICVBReadLocked(void) {
+// NULL is ambiguous. Require both no reported keys and a securely verified
+// absent plist or a bounded, valid empty dictionary on disk; never an error.
+static BOOL ICVBEmptyDomainOnDisk(void) {
+    int parent=open("/private/var/mobile/Library/Preferences",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW_ANY);
+    struct stat st;
+    if (parent<0) return NO;
+    BOOL owned=fstat(parent,&st)==0 && S_ISDIR(st.st_mode) && st.st_uid==geteuid();
+    int status=owned?fstatat(parent,"com.jsxl.islandcanvas.videobackground.plist",&st,AT_SYMLINK_NOFOLLOW):0;
+    int saved=errno;
+    if (owned && status<0 && saved==ENOENT) { close(parent); return YES; }
+    int fd=owned && status==0 ? openat(parent,"com.jsxl.islandcanvas.videobackground.plist",O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW) : -1;
+    close(parent);
+    struct stat after;
+    BOOL safe=fd>=0 && fstat(fd,&after)==0 && S_ISREG(after.st_mode) && after.st_uid==geteuid() &&
+        after.st_nlink==1 && !(after.st_mode&0022) && after.st_size>0 && after.st_size<=1048576 &&
+        after.st_dev==st.st_dev && after.st_ino==st.st_ino;
+    NSMutableData *data=safe?[NSMutableData dataWithLength:(NSUInteger)after.st_size]:nil;
+    NSUInteger count=0;
+    while (safe && count<data.length) {
+        ssize_t n=read(fd,(uint8_t *)data.mutableBytes+count,data.length-count);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) { safe=NO; break; } count+=(NSUInteger)n;
+    }
+    struct stat end;
+    safe=safe && fstat(fd,&end)==0 && end.st_size==after.st_size && end.st_mtime==after.st_mtime;
+    if (fd>=0) close(fd);
+    id plist=safe?[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL]:nil;
+    return [plist isKindOfClass:NSDictionary.class] && [plist count]==0;
+}
+static NSDictionary *ICVBReadRawLocked(void) {
     if (!ICVBSync()) return nil;
-    CFDictionaryRef copied = CFPreferencesCopyMultiple(NULL,(__bridge CFStringRef)ICVideoBackgroundDomain,
+    CFDictionaryRef copied=CFPreferencesCopyMultiple(NULL,(__bridge CFStringRef)ICVideoBackgroundDomain,
         kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
-    if (!copied) return ICVideoBackgroundDefaults();
-    NSDictionary *raw = CFBridgingRelease(copied);
-    NSDictionary *normal = ICVBNormalize(raw);
-    if (!normal) return nil;
-    // Reads are side-effect free; the next explicit write drops legacy speed.
-    return normal;
+    if (copied) {
+        id raw=CFBridgingRelease(copied);
+        return [raw isKindOfClass:NSDictionary.class] ? [raw copy] : nil;
+    }
+    CFArrayRef keys=CFPreferencesCopyKeyList((__bridge CFStringRef)ICVideoBackgroundDomain,
+        kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
+    BOOL noKeys=!keys || CFArrayGetCount(keys)==0;
+    if (keys) CFRelease(keys);
+    return noKeys && ICVBEmptyDomainOnDisk() ? @{} : nil;
 }
 NSDictionary *ICVideoBackgroundReadSettings(void) {
     if (NSThread.isMainThread || !ICVBAllowedActor()) return nil;
     pthread_mutex_lock(&ICVBSettingsLock);
-    NSDictionary *raw = ICVBReadLocked();
+    NSDictionary *snapshot=ICVBNormalize(ICVBReadRawLocked());
     pthread_mutex_unlock(&ICVBSettingsLock);
-    return raw;
+    return snapshot;
 }
-BOOL ICVideoBackgroundWriteSettings(NSDictionary *patch, NSError **error) {
-    if (error) *error = nil;
-    if (NSThread.isMainThread || !ICVBAllowedActor()) {
-        if (error) *error = ICVBError(1,@"视频背景设置仅允许 mobile 身份的 Preferences/SpringBoard 在后台读写。"); return NO;
-    }
-    if (![patch isKindOfClass:NSDictionary.class]) { if(error)*error=ICVBError(2,@"设置补丁类型无效。"); return NO; }
-    NSDictionary *valid = ICVBNormalize(patch);
-    if (!valid) { if(error)*error=ICVBError(2,@"配置字段、UUID 或值类型无效。"); return NO; }
-    NSMutableDictionary *changes = [NSMutableDictionary dictionary];
-    for (NSString *key in patch) {
-        if ([key isEqual:@"speed"]) continue;
-        if ([key isEqual:@"selectedID"] || [key isEqual:@"sharedSelectedID"])
-            changes[@"selectedSharedID"] = valid[@"selectedSharedID"];
-        else if ([key isEqual:@"shareBackground"])
-            changes[@"sharedBackground"] = valid[@"sharedBackground"];
-        else changes[key] = valid[key];
-    }
-    if (!changes.count) return YES;
-    pthread_mutex_lock(&ICVBSettingsLock);
-    NSDictionary *current = ICVBReadLocked();
-    if (!current) { pthread_mutex_unlock(&ICVBSettingsLock); if(error)*error=ICVBError(3,@"无法读取现有配置；已取消以避免覆盖。"); return NO; }
-    BOOL different = NO;
-    for (NSString *key in changes) if (![current[key] isEqual:changes[key]]) { different = YES; break; }
-    if (!different) { pthread_mutex_unlock(&ICVBSettingsLock); return YES; }
-    CFPreferencesSetMultiple((__bridge CFDictionaryRef)changes,(__bridge CFArrayRef)@[@"speed"],
+// Caller owns the lock. Persist only explicit canonical patch keys. Roll back
+// just those keys on failure; unknown values, aliases and legacy speed survive.
+static BOOL ICVBWriteChangesLocked(NSDictionary *changes, NSDictionary *raw, NSError **error) {
+    NSMutableDictionary *delta=[NSMutableDictionary dictionary];
+    for (NSString *key in changes) if (![raw[key] isEqual:changes[key]]) delta[key]=changes[key];
+    if (!delta.count) return YES;
+    CFPreferencesSetMultiple((__bridge CFDictionaryRef)delta,NULL,
         (__bridge CFStringRef)ICVideoBackgroundDomain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
-    BOOL ok = ICVBSync();
-    pthread_mutex_unlock(&ICVBSettingsLock);
-    if (!ok) { if(error)*error=ICVBError(4,@"视频背景配置同步失败。"); return NO; }
+    BOOL ok=ICVBSync();
+    NSDictionary *saved=ok?ICVBReadRawLocked():nil;
+    for (NSString *key in delta) if (![saved[key] isEqual:delta[key]]) ok=NO;
+    if (!ok) {
+        NSMutableDictionary *restore=[NSMutableDictionary dictionary];
+        NSMutableArray *remove=[NSMutableArray array];
+        for (NSString *key in delta) { if (raw[key]) restore[key]=raw[key]; else [remove addObject:key]; }
+        CFPreferencesSetMultiple((__bridge CFDictionaryRef)restore,(__bridge CFArrayRef)remove,
+            (__bridge CFStringRef)ICVideoBackgroundDomain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost);
+        BOOL restored=ICVBSync();
+        if (error) *error=ICVBError(4,restored?@"视频背景配置保存失败；已尝试恢复原值，请重新读取。":@"视频背景配置同步失败，恢复也未能确认；请重新读取后重试。");
+        return NO;
+    }
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         (__bridge CFStringRef)ICVideoBackgroundChangedNotification,NULL,NULL,true);
     return YES;
+}
+BOOL ICVideoBackgroundWriteSettings(NSDictionary *patch, NSError **error) {
+    if (error) *error=nil;
+    if (NSThread.isMainThread || !ICVBAllowedActor()) {
+        if (error) *error=ICVBError(1,@"视频背景设置仅允许 mobile 身份的 Preferences/SpringBoard 在后台读写。"); return NO;
+    }
+    NSDictionary *changes=ICVBChanges(patch);
+    if (!changes) { if (error) *error=ICVBError(2,@"配置字段、UUID、别名或值类型无效。"); return NO; }
+    if (!changes.count) return YES;
+    pthread_mutex_lock(&ICVBSettingsLock);
+    NSDictionary *raw=ICVBReadRawLocked();
+    BOOL ok=raw && ICVBWriteChangesLocked(changes,raw,error);
+    pthread_mutex_unlock(&ICVBSettingsLock);
+    if (!raw && error) *error=ICVBError(3,@"无法读取现有配置；已取消以避免覆盖。");
+    return ok;
 }
 NSString *ICVideoBackgroundSelectionKeyForScope(ICVideoBackgroundScope scope, BOOL shared) {
     if (scope < ICVideoBackgroundLibraryScopeShared || scope > ICVideoBackgroundLibraryScopeSide) return @"";
@@ -440,9 +493,24 @@ BOOL ICVideoBackgroundDeleteMaterial(ICVideoBackgroundLibraryScope scope,NSStrin
     if(!url){close(root);if(error)*error=ICVBError(23,@"素材不存在或ID无效。");return NO;}
     NSString *name=url.lastPathComponent;struct stat st;int fd=openat(root,name.fileSystemRepresentation,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
     BOOL safe=fd>=0&&ICVBFileOK(fd,&st);if(fd>=0)close(fd);
-    if(!safe||unlinkat(root,name.fileSystemRepresentation,0)||fsync(root)){close(root);if(error)*error=ICVBError(24,@"素材删除失败或安全校验不通过。");return NO;}close(root);
-    NSDictionary *settings=ICVideoBackgroundReadSettings();
+    pthread_mutex_lock(&ICVBSettingsLock);
+    NSDictionary *raw=ICVBReadRawLocked();
+    if (!raw) {
+        pthread_mutex_unlock(&ICVBSettingsLock); close(root);
+        if (error) *error=ICVBError(25,@"无法读取当前选择；未删除素材。"); return NO;
+    }
+    if(!safe||unlinkat(root,name.fileSystemRepresentation,0)||fsync(root)){
+        pthread_mutex_unlock(&ICVBSettingsLock); close(root);
+        if(error)*error=ICVBError(24,@"素材删除失败或安全校验不通过；请重新读取素材库。");return NO;
+    }
+    close(root);
     NSString *key=ICVideoBackgroundSelectionKeyForScope(scope,NO);
-    if(settings&&[settings[key] isEqual:identifier]){NSError *e=nil;if(!ICVideoBackgroundWriteSettings(@{key:@""},&e)){if(error)*error=ICVBError(25,@"文件已删除，但当前选择未能清除；重新选择不会影响其他设置。");return NO;}}
-    return YES;
+    // Compare and clear only this physical library's selection under the same
+    // settings lock. An unselected deletion must not clear any other selection.
+    BOOL ok=YES;
+    if ([ICVBNormalize(raw)[key] isEqual:identifier])
+        ok=ICVBWriteChangesLocked(@{key:@""},raw,error);
+    pthread_mutex_unlock(&ICVBSettingsLock);
+    if (!ok && error) *error=ICVBError(25,@"文件已删除，但当前选择未能清除；请重新读取后选择素材。");
+    return ok;
 }

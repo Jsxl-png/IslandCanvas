@@ -44,6 +44,31 @@ static int ICDecorationActor(const char *bundle, const char *process,
         return !strcmp(executable, "/System/Library/CoreServices/SpringBoard.app/SpringBoard");
     return 0;
 }
+// Values are -1 (invalid), 0 (missing/false), 1 (true). Only dependencies
+// actually needed for this module patch are inspected; dormant style corruption
+// must not prevent an unrelated stop command. Bits: album, expanded, recording.
+static int ICDecorationPlanModules(const int stored[7], unsigned patchMask,
+                                    unsigned patchValues, unsigned *writeMask,
+                                    unsigned *moduleValues) {
+    if (stored[0] < 0 || stored[1] < 0 || !patchMask || (patchMask & ~7u)) return 0;
+    unsigned active = 0;
+    if (stored[0]) {
+        for (unsigned i = 0; i < 3; ++i) {
+            unsigned bit = 1u << i;
+            if (patchMask & bit) continue;
+            int value = stored[i + 2];
+            if (i == 0 && !stored[1]) {
+                if (stored[5] < 0 || stored[6] < 0) return 0;
+                value = stored[5] || stored[6];
+            }
+            if (value < 0) return 0;
+            if (value) active |= bit;
+        }
+    }
+    *moduleValues = active | (patchValues & patchMask);
+    *writeMask = stored[1] ? patchMask : 7u;
+    return 1;
+}
 // END PORTABLE DECORATIONS HELPERS
 
 NSDictionary<NSString *, id> *ICDecorationDefaults(void) {
@@ -133,15 +158,32 @@ static BOOL ICDecorationSynchronize(void) {
     return CFPreferencesSynchronize(ICDecorationApplicationID(),
         kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
 }
-// Caller owns the mutex and has passed the actor gate. Missing domain is an
-// empty dictionary; NULL/error is not treated as permission to replace data.
+// Caller owns the mutex and has passed the actor gate. An explicit-key copy
+// returns a dictionary even for an initially empty domain. A second NULL is a
+// read failure, NOT permission to synthesize defaults or overwrite the domain.
+static NSDictionary *ICCopyDecorationValuesLocked(NSArray *keys) {
+    CFDictionaryRef values = CFPreferencesCopyMultiple((__bridge CFArrayRef)keys,
+        ICDecorationApplicationID(), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    if (!values) return nil;
+    id raw = CFBridgingRelease(values);
+    return [raw isKindOfClass:NSDictionary.class] ? raw : nil;
+}
+static int ICDecorationStoredBoolean(id value) {
+    if (!value) return 0;
+    if (![value isKindOfClass:NSNumber.class] || !ICDecorationBoolean([value doubleValue])) return -1;
+    return [value boolValue] ? 1 : 0;
+}
 static NSDictionary *ICReadDecorationsLocked(void) {
     if (!ICDecorationSynchronize()) return nil;
     CFDictionaryRef values = CFPreferencesCopyMultiple(NULL, ICDecorationApplicationID(),
         kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-    if (!values) return nil;
-    NSDictionary *raw = CFBridgingRelease(values);
-    NSDictionary *stored = ICNormalizeDecorations(raw);
+    NSDictionary *raw = values ? CFBridgingRelease(values) :
+        ICCopyDecorationValuesLocked(ICDecorationDefaults().allKeys);
+    if (![raw isKindOfClass:NSDictionary.class]) return nil;
+    // Unknown/future keys are not part of our schema, but remain in storage.
+    NSMutableDictionary *known = [NSMutableDictionary dictionary];
+    for (NSString *key in ICDecorationDefaults()) if (raw[key]) known[key] = raw[key];
+    NSDictionary *stored = ICNormalizeDecorations(known);
     if (!stored) return nil;
     // Legacy master-off must not resurrect dormant modules on the first toggle.
     // Source reads alone adapt legacy keys; never rewrite selections on read.
@@ -176,30 +218,31 @@ BOOL ICWriteDecorations(NSDictionary<NSString *, id> *patch, NSError **error) {
     for (NSString *key in patch) changes[key] = validated[key];
     if (!changes.count) return YES; // No mutation, no notification.
     pthread_mutex_lock(&ICDecorationsMutex);
-    NSDictionary *current = ICReadDecorationsLocked();
-    if (!current) {
-        pthread_mutex_unlock(&ICDecorationsMutex);
-        return ICDecorationFailure(error, 3, @"无法读取现有独立配置；为保留原数据已取消保存。");
-    }
-    NSMutableDictionary *merged = [current mutableCopy];
-    [merged addEntriesFromDictionary:changes];
-    // The old wire bit is derived, never a shared user control. Material and
-    // style-only patches neither arm nor disable any of the three modules.
+    // Ordinary style/material patches need no full-domain read or merge. The
+    // validated patch is the entire write set; unknown and unrelated malformed
+    // stored values must neither block it nor be rewritten as defaults.
     if (changes[@"albumModuleEnabled"] || changes[@"albumExpandedEnabled"] || changes[@"recordingEnabled"]) {
-        if (![current[@"independentSwitches"] boolValue]) {
-            for (NSString *key in @[@"albumModuleEnabled", @"albumExpandedEnabled", @"recordingEnabled"])
-                changes[key] = merged[key];
-            changes[@"independentSwitches"] = merged[@"independentSwitches"] = @YES;
+        NSArray *keys = @[@"enabled", @"independentSwitches", @"albumModuleEnabled",
+            @"albumExpandedEnabled", @"recordingEnabled", @"albumEnabled", @"albumReplacementEnabled"];
+        NSDictionary *current = ICDecorationSynchronize() ? ICCopyDecorationValuesLocked(keys) : nil;
+        int stored[7];
+        for (NSUInteger i = 0; i < keys.count; ++i) stored[i] = ICDecorationStoredBoolean(current[keys[i]]);
+        unsigned mask = 0, values = 0, writeMask = 0, moduleValues = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            id value = changes[keys[i + 2]];
+            if (value) { mask |= 1u << i; if ([value boolValue]) values |= 1u << i; }
         }
-        changes[@"enabled"] = merged[@"enabled"] = @([merged[@"albumModuleEnabled"] boolValue] ||
-            [merged[@"albumExpandedEnabled"] boolValue] || [merged[@"recordingEnabled"] boolValue]);
+        if (!current || !ICDecorationPlanModules(stored, mask, values, &writeMask, &moduleValues)) {
+            pthread_mutex_unlock(&ICDecorationsMutex);
+            return ICDecorationFailure(error, 3, @"无法读取模块开关依赖；为保留原数据已取消保存。");
+        }
+        // First module edit freezes the legacy active state, never dormant
+        // selections/style or modules hidden by a legacy master-off state.
+        for (unsigned i = 0; i < 3; ++i)
+            if (writeMask & (1u << i)) changes[keys[i + 2]] = @((moduleValues & (1u << i)) != 0);
+        if (!stored[1]) changes[@"independentSwitches"] = @YES;
+        changes[@"enabled"] = @(moduleValues != 0);
     }
-    NSDictionary *normalized = ICNormalizeDecorations(merged);
-    if (!normalized) {
-        pthread_mutex_unlock(&ICDecorationsMutex);
-        return ICDecorationFailure(error, 2, @"合并配置无效；未覆盖原配置。");
-    }
-    for (NSString *key in changes.allKeys) changes[key] = normalized[key];
     CFPreferencesSetMultiple((__bridge CFDictionaryRef)changes, NULL, ICDecorationApplicationID(),
         kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     BOOL saved = ICDecorationSynchronize();

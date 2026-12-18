@@ -734,7 +734,14 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
             if (!owner) return;
             [owner setWorking:NO];
             if (!saved) owner.pendingError = error.localizedDescription ?: @"素材已失效或超出独立限制；独立选择没有保存。";
-            [owner refreshSelection]; [owner showPendingError];
+            else {
+                NSMutableDictionary *snapshot = [owner.snapshot mutableCopy];
+                snapshot[key] = uuid;
+                owner.snapshot = snapshot; owner.selectedID = uuid;
+                [owner updateVisibleSelection];
+                [owner refreshSelection];
+            }
+            [owner requestVisibleThumbnails]; [owner showPendingError];
         });
     });
 }

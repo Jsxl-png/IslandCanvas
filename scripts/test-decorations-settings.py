@@ -70,14 +70,15 @@ class DecorationsContracts(unittest.TestCase):
         self.assertIn('else if (![stored[@"independentSwitches"] boolValue])', read)
         self.assertRegex(read, r'CFPreferencesCopyMultiple[\s\S]*?return \[active copy\];')
         self.assertNotRegex(read, r'CFPreferencesSet|ICWriteDecorations|PostNotification|notify_post')
-        write = SOURCE.split('BOOL ICWriteDecorations(', 1)[1]
+        write = SOURCE.split('BOOL ICWriteDecorations(', 1)[1].split('\nBOOL ICClearDecorationSelectionsMatchingAsset(', 1)[0]
         self.assertIn('changes[@"albumModuleEnabled"] || changes[@"albumExpandedEnabled"] || changes[@"recordingEnabled"]', write)
-        self.assertIn('changes[@"independentSwitches"] = merged[@"independentSwitches"] = @YES;', write)
-        self.assertIn('merged[@"albumModuleEnabled"] boolValue] ||', write)
+        self.assertIn('ICDecorationPlanModules(stored, mask, values, &writeMask, &moduleValues)', write)
+        self.assertIn('changes[@"independentSwitches"] = @YES;', write)
+        self.assertIn('changes[@"enabled"] = @(moduleValues != 0);', write)
+        self.assertIn('ICCopyDecorationValuesLocked(keys)', write)
+        self.assertNotIn('ICReadDecorationsLocked()', write)
         self.assertNotIn('changes[@"albumEnabled"]', write)
         self.assertNotIn('changes[@"albumReplacementEnabled"]', write)
-        self.assertIn('for (NSString *key in @[@"albumModuleEnabled", @"albumExpandedEnabled", @"recordingEnabled"])', write)
-        self.assertIn('changes[@"enabled"] = merged[@"enabled"] = @([merged[@"albumModuleEnabled"] boolValue] ||\n            [merged[@"albumExpandedEnabled"] boolValue] || [merged[@"recordingEnabled"] boolValue]);', write)
 
     def test_independent_module_truth_table_and_ephemeral_legacy_projection_model(self):
         # Independent model; static checks above bind the source branches. This
@@ -143,13 +144,12 @@ class DecorationsContracts(unittest.TestCase):
         self.assertLess(read.index('ICDecorationsCanAccessSource()'), read.index('ICReadDecorationsLocked()'))
 
     def test_partial_writes_do_not_restore_defaults_or_notify_failure(self):
-        write = SOURCE.split('BOOL ICWriteDecorations(', 1)[1]
+        write = SOURCE.split('BOOL ICWriteDecorations(', 1)[1].split('\nBOOL ICClearDecorationSelectionsMatchingAsset(', 1)[0]
         self.assertLess(write.index('ICNormalizeDecorations(patch)'), write.index('pthread_mutex_lock'))
-        self.assertLess(write.index('if (!current)'), write.index('CFPreferencesSetMultiple'))
-        self.assertLess(write.index('ICNormalizeDecorations(merged)'), write.index('CFPreferencesSetMultiple'))
         self.assertIn('changes[key] = validated[key]', write)
-        self.assertIn('changes[key] = normalized[key]', write)
         self.assertIn('CFPreferencesSetMultiple((__bridge CFDictionaryRef)changes, NULL', write)
+        self.assertNotIn('ICReadDecorationsLocked()', write)
+        self.assertNotIn('ICNormalizeDecorations(merged)', write)
         self.assertLess(write.index('if (!saved)'), write.index('CFNotificationCenterPostNotification'))
         self.assertIn('if (!changes.count) return YES', write)
 
@@ -245,6 +245,9 @@ int uuidValue(const char *v) { return ICDecorationUUID(v); }
 int actorValue(const char *b, const char *p, const char *e, unsigned r, unsigned u) {
     return ICDecorationActor(b, p, e, r, u);
 }
+int planValue(const int *stored, unsigned mask, unsigned values, unsigned *writeMask, unsigned *moduleValues) {
+    return ICDecorationPlanModules(stored, mask, values, writeMask, moduleValues);
+}
 '''
         path = directory / 'helpers.c'
         path.write_text(code)
@@ -264,6 +267,9 @@ int actorValue(const char *b, const char *p, const char *e, unsigned r, unsigned
             lib.uuidValue.restype = ctypes.c_int
             lib.actorValue.argtypes = [ctypes.c_char_p] * 3 + [ctypes.c_uint] * 2
             lib.actorValue.restype = ctypes.c_int
+            lib.planValue.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_uint,
+                                      ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
+            lib.planValue.restype = ctypes.c_int
             cls.libraries.append(lib)
 
     def test_finite_numbers_and_every_production_range(self):
@@ -296,6 +302,26 @@ int actorValue(const char *b, const char *p, const char *e, unsigned r, unsigned
                         valid.replace(b'a', b'g'), b'../../../../' + valid[12:],
                         valid[:10] + b'\x00' + valid[11:]):
                 self.assertEqual(lib.uuidValue(bad), 0)
+
+    def test_production_module_patch_planner_preserves_legacy_and_unrelated_state(self):
+        cases = [
+            ([1,1,1,0,1,0,0], 1, 0, (1,4)),
+            ([1,0,0,0,0,1,0], 2, 2, (7,3)),
+            ([0,0,1,1,1,0,1], 4, 4, (7,4)),
+            ([0,0,0,0,0,-1,-1], 2, 2, (7,2)),
+        ]
+        for lib in self.libraries:
+            for stored, mask, values, expected in cases:
+                data=(ctypes.c_int*7)(*stored); writes=ctypes.c_uint(); active=ctypes.c_uint()
+                self.assertEqual(lib.planValue(data,mask,values,ctypes.byref(writes),ctypes.byref(active)),1)
+                self.assertEqual((writes.value,active.value),expected)
+            for stored, mask, values in (([1,1,1,-1,0,0,0],1,0),
+                                         ([-1,1,0,0,0,0,0],1,0),
+                                         ([1,-1,0,0,0,0,0],1,0),
+                                         ([1,1,0,0,0,0,0],0,0),
+                                         ([1,1,0,0,0,0,0],8,0)):
+                data=(ctypes.c_int*7)(*stored); writes=ctypes.c_uint(); active=ctypes.c_uint()
+                self.assertEqual(lib.planValue(data,mask,values,ctypes.byref(writes),ctypes.byref(active)),0)
 
     def test_actor_gate_requires_all_identities_and_mobile_credentials(self):
         prefs = (b'com.apple.Preferences', b'Preferences', b'/Applications/Preferences.app/Preferences')

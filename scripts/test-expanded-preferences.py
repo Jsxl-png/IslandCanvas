@@ -192,7 +192,7 @@ class ExpandedPreferencesContracts(unittest.TestCase):
                  if item.get('detail') == 'ICExpandedListController']
         self.assertEqual(len(links), 1)
         self.assertEqual(links[0]['cell'], 'PSLinkCell')
-        self.assertEqual(links[0]['label'], '展开态独立设置')
+        self.assertEqual(links[0]['label'], '展开波形独立设置')
         self.assertNotIn('key', links[0])
         self.assertNotIn('enabled', links[0])
         self.assertEqual([(item['label'], item['cell']) for item in COMPACT_PLIST['items']
@@ -348,7 +348,8 @@ class ExpandedPreferencesContracts(unittest.TestCase):
 
     def test_list_reads_captured_selection_key(self):
         body = method(LIST, '- (void)refreshLibrary')
-        self.assertIn('NSString *selectedID = expandedSelection ? ICSelectedExpandedAsset()[@"id"] : ICReadSettings()[selectionKey];', body)
+        self.assertIn('NSDictionary *settings = ICReadSettings();', body)
+        self.assertIn('NSString *selectedID = expandedSelection ? ICSelectedExpandedAsset()[@"id"] : settings[selectionKey];', body)
         self.assertNotIn('ICReadSettings()[@"selectedID"]', body)
 
     def test_detail_scope_is_immutable_and_passed_from_list(self):
@@ -426,7 +427,8 @@ class ExpandedPreferencesContracts(unittest.TestCase):
     def test_shared_delete_and_rename_are_not_reimplemented_in_ui(self):
         deletion = method(DETAIL, '- (void)deleteAsset')
         rename = method(DETAIL, '- (void)renameAsset')
-        self.assertIn('ICDeleteAsset(assetID, error)', deletion)
+        self.assertIn('ICDeleteAssetWithCleanup(assetID, ^BOOL(NSError **cleanupError)', deletion)
+        self.assertIn('ICClearDecorationSelectionsMatchingAsset(assetID, cleanupError)', deletion)
         self.assertNotIn('ICWriteSettings', deletion)
         self.assertIn('ICRenameAsset(assetID, name, error)', rename)
         self.assertIn('删除会清空引用此素材的选用项，不改变开关或其他参数', deletion)
