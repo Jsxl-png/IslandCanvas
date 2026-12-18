@@ -95,8 +95,12 @@ std::deque<ICRSnapshot> pool;
 ICRSnapshot *snapshotFor(NSDictionary *s, ICDecorationAsset *asset, double speed) {
     pool.push_back({s,asset->data,speed}); return &pool.back();
 }
-bool available = true;
-int reads = 0, installs = 0, restores = 0, shortcutRestores = 0;
+bool available = true, visibleShortcut = false;
+bool ICRHasVisibleShortcut() { return visibleShortcut; }
+int reads = 0, installs = 0, restores = 0, shortcutRestores = 0, shortcutRetries = 0;
+void ICRVisitShortcut(bool restore) {
+    assert(!restore); ++shortcutRetries;
+}
 Task duringDecode;
 NSData *ICDecorationReadMaterial(NSString *uuid) {
     ++reads; return available ? (uuid == &idA ? &bytesA : &bytesB) : nil;
@@ -191,6 +195,33 @@ int main() {
     assert(!ICRCurrent); available=true; ICRValidateMaterial(); auth(); auth(); fire(); publish(); idle();
     assert(ICRCurrent && ICRCurrent->material==&bytesA);
     puts("PASS same-generation stale validation, silent stop and missing material recovery");
+
+    // Exercise the extracted production timer path while SpringBoard itself is
+    // backgrounded. A visible registered shortcut keeps authorization checks
+    // running, but no invisible/unbound shortcut may start background polling.
+    ICRForeground=false; visibleShortcut=false; int priorReads=reads;
+    ICRValidateMaterial(); idle(); assert(reads==priorReads);
+    visibleShortcut=true; int priorRetries=shortcutRetries;
+    ICRValidateMaterial(); run(validation); run(mainQueue); idle();
+    assert(ICRCurrent && shortcutRetries==priorRetries+1);
+    // Lost OFF notification must still restore the shortcut in the background.
+    config=&shortcutOff; ICRValidateMaterial(); run(validation); run(mainQueue);
+    auth(); assert(ICRShortcutMaterialRevoked); fire(); publish(); idle();
+    assert(ICRCurrent && ICRCurrent->settings==&shortcutOff);
+    // Lost re-enable notification commits a new snapshot, not an old on-frame.
+    config=&A; ICRValidateMaterial(); run(validation); run(mainQueue); auth();
+    assert(ICRShortcutMaterialRevoked); fire(); publish(); idle();
+    assert(ICRCurrent && !ICRShortcutMaterialRevoked);
+    // Material deletion and missing-snapshot recovery use the same bounded
+    // queues with no foreground wake-up and do not spin while decode is busy.
+    available=false; ICRValidateMaterial(); run(validation); run(mainQueue);
+    auth(); fire(); publish(); idle(); assert(!ICRCurrent);
+    available=true; ICRValidateMaterial(); auth(); auth(); fire(); publish(); idle();
+    assert(ICRCurrent && ICRCurrent->material==&bytesA);
+    // A real authorization stop still revokes every pending/native lease.
+    config=&off; ICRValidateMaterial(); run(validation); run(mainQueue); idle();
+    assert(!ICRCurrent);
+    puts("PASS background shortcut retry, lost toggle events, deletion and recovery");
 }
 '''
 compiler = shutil.which('c++') or shutil.which('clang++') or shutil.which('clang++-16')

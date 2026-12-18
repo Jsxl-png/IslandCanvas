@@ -51,6 +51,12 @@ static int ICRGate(int enabled, int recordingEnabled, int material, int identity
                    int foreground, int attached) {
     return enabled && recordingEnabled && material && identity && foreground && attached;
 }
+// SpringBoard can be backgrounded while its status-bar recording pill remains
+// visible above an app. Only that shortcut role may use its own visible window;
+// ordinary scene roles retain the existing application-foreground contract.
+static int ICRRoleActive(int scene, int foreground, int visible) {
+    return foreground || (!scene && visible);
+}
 static int ICRShortcutMaterialAllowed(int scene, int shortcutSyncMaterial, int revoked) {
     // Scene-element roles never consult this shortcut-only setting. A confirmed
     // off-state also fences the previous snapshot until a new on-state commits.
@@ -163,6 +169,8 @@ static double ICRPlaybackSpeed(NSDictionary *settings, double compactPlaybackSpe
     return self;
 }
 @end
+static BOOL ICRVisible(UIView *view);
+static BOOL ICRStateActive(ICRState *state);
 static ICRSnapshot *ICRCurrent;
 @interface ICRBinding : NSObject
 @property(nonatomic, weak) UIView *host;
@@ -275,7 +283,7 @@ static void ICRObservedLayout(id object, SEL selector) {
 static void ICRTransition(ICRState *state) {
     if (!state || state.busy || !NSThread.isMainThread) return;
     [state reconcile];
-    if (!state.host.window || !state.element || !ICRCurrent || !ICRForeground) return;
+    if (!state.host.window || !state.element || !ICRCurrent || !ICRStateActive(state)) return;
     NSUInteger ticket = ++state.transition;
     __weak ICRState *weak = state;
     __weak id element = state.element;
@@ -285,7 +293,7 @@ static void ICRTransition(ICRState *state) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,wait),dispatch_get_main_queue(), ^{
             ICRState *now = weak;
             if (now && ticket == now.transition && element && element == now.element && window &&
-                now.host.window == window && ICRForeground && ICRCurrent) {
+                now.host.window == window && ICRStateActive(now) && ICRCurrent) {
                 now.retryingTransition = YES;
                 [now reconcile];
                 now.retryingTransition = NO;
@@ -415,6 +423,23 @@ static BOOL ICRVisible(UIView *view) {
         if (v.hidden || !isfinite(v.alpha) || v.alpha <= .001) return NO;
     return YES;
 }
+static BOOL ICRStateActive(ICRState *state) {
+    return state && ICRRoleActive(state.role != ICRShortcut, ICRForeground, ICRVisible(state.host));
+}
+// Only registered, still-bound recording shortcut hosts may keep the two-second
+// authorization/material validation alive while SpringBoard is backgrounded.
+// This is not a window scan and grants no rendering authority by itself.
+static BOOL ICRHasVisibleShortcut(void) {
+    for (UIView *host in ICRHosts.allObjects) {
+        ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
+        if (state.role != ICRShortcut || state.host != host || !ICRVisible(host) ||
+            !ICRMatches(state.element, NO)) continue;
+        ICRBinding *leading = objc_getAssociatedObject(state.element, &ICRLeadingKey);
+        ICRBinding *minimal = objc_getAssociatedObject(state.element, &ICRMinimalKey);
+        if (leading.host == host || minimal.host == host) return YES;
+    }
+    return NO;
+}
 // Exactly one exact-class DIRECT portal is accepted. A mixed/ambiguous tree is
 // never made safe by guessing that every descendant belongs to recording.
 static UIView *ICRUniquePortal(UIView *host) {
@@ -488,7 +513,7 @@ static UIView *ICRUniquePortal(UIView *host) {
         [self restore]; return;
     }
     if (!ICRGate([settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue],
-        ICRCurrent.frames != nil, identity, ICRForeground, ICRVisible(host))) {
+        ICRCurrent.frames != nil, identity, ICRStateActive(self), ICRVisible(host))) {
         [self restore]; return;
     }
     UIView *portal = scene ? ICRUniquePortal(host) : nil;
@@ -544,7 +569,7 @@ static UIView *ICRUniquePortal(UIView *host) {
     if (overlay.hidden) overlay.hidden = NO;
     // UIKit insertion may re-enter getters and retire/rebind this host.
     if (ICRNeedsRestore(self.pendingRestore, self.element == expectedElement,
-        self.role == expectedRole, ICRCurrent == expectedSnapshot, ICRForeground)) {
+        self.role == expectedRole, ICRCurrent == expectedSnapshot, ICRStateActive(self))) {
         self.mutating = NO; self.busy = NO; [self restore]; return;
     }
     if (overlay.superview != host || !overlay.window || !ICRVisible(overlay) ||
@@ -583,7 +608,7 @@ static UIView *ICRUniquePortal(UIView *host) {
     // The LAST native setter (and animation activation) can re-enter too.
     // Retire/reload requests made while busy must be fulfilled before return.
     if (ICRNeedsRestore(self.pendingRestore, self.element == expectedElement,
-        self.role == expectedRole, ICRCurrent == expectedSnapshot, ICRForeground))
+        self.role == expectedRole, ICRCurrent == expectedSnapshot, ICRStateActive(self)))
         [self restore];
 }
 - (void)dealloc {
@@ -626,7 +651,8 @@ static void ICRBind(id element, id result, ICRRole role, const void *slot) {
         // During a leading/minimal handoff the getter may briefly return nil.
         // Keep only an already visible, verified replacement, never a bare hide.
         // Any real rebind creates a new binding, invalidating this callback.
-        if (!result && old.host && ICRCurrent && ICRForeground && ICRMatches(element,scene)) {
+        if (!result && old.host && ICRCurrent &&
+            ICRRoleActive(scene, ICRForeground, ICRVisible(old.host)) && ICRMatches(element,scene)) {
             ICRState *prior=objc_getAssociatedObject(old.host,&ICRStateKey);
             BOOL owns=scene ? (prior.portal.ownsHidden && prior.portal.view.hidden &&
                 prior.portal.view.superview==old.host) : (prior.ownsImage && [old.host isKindOfClass:UIImageView.class] &&
@@ -676,7 +702,8 @@ static void ICRBind(id element, id result, ICRRole role, const void *slot) {
         BOOL changed = state.element != element || state.role != role;
         BOOL ownsOutput = scene ? (state.portal.view != nil && state.portal.ownsHidden) : state.ownsImage;
         BOOL keepFrameForSameVisibleHost = changed && state.element && state.host == host &&
-            state.overlay.superview == host && ownsOutput && ICRCurrent && ICRForeground && ICRVisible(host);
+            state.overlay.superview == host && ownsOutput && ICRCurrent &&
+            ICRRoleActive(scene, ICRForeground, ICRVisible(host)) && ICRVisible(host);
         /* Reused scene elements can change identity/side while the same native
          * host remains on-screen. Retarget its verified overlay in this one
          * transaction instead of restoring the recording dot for one frame. */
@@ -834,7 +861,7 @@ static void ICRValidateMaterial(void) {
     // Re-read authorization as well as bytes; unchanged old bytes do not bless
     // a now-disabled indicator or stale settings snapshot. Separate serial
     // lanes prevent timer I/O from queueing behind GIF preparation or stop checks.
-    if (ICRValidationLoading || !ICRForeground) return;
+    if (ICRValidationLoading || (!ICRForeground && !ICRHasVisibleShortcut())) return;
     ICRValidationLoading = YES;
     ICRSnapshot *snapshot = ICRCurrent; NSUInteger generation = ICRGeneration;
     if (!snapshot) {
@@ -883,6 +910,8 @@ static void ICRValidateMaterial(void) {
                     // bounded candidate commits. Timer probes must not restart
                     // a slow in-flight decode on every two-second tick.
                     ICRReload();
+                } else if (valid && settingsMatch) {
+                    ICRVisitShortcut(NO);
                 }
             });
         }
@@ -911,7 +940,7 @@ static void ICRInstall(void) {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSString *name in @[UIApplicationDidEnterBackgroundNotification]) {
         [ICRObservers addObject:[center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
-            usingBlock:^(__unused NSNotification *note) { ICRForeground = NO; ICRVisit(YES); }]];
+            usingBlock:^(__unused NSNotification *note) { ICRForeground = NO; ICRVisit(NO); }]];
     }
     [ICRObservers addObject:[center addObserverForName:UIApplicationDidBecomeActiveNotification
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {

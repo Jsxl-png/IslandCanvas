@@ -152,7 +152,8 @@ checks = {
         'ICRAtomicNoActions(^{' in block(text, 'ICRObservedImage') and
         'static void ICRAtomicNoActions' in text and
         'if (changed && !keepFrameForSameVisibleHost) [state restore];' in block(text, 'ICRBind') and
-        'state.overlay.superview == host && ownsOutput && ICRCurrent && ICRForeground && ICRVisible(host)' in block(text, 'ICRBind'),
+        'state.overlay.superview == host && ownsOutput && ICRCurrent &&' in block(text, 'ICRBind') and
+        'ICRRoleActive(scene, ICRForeground, ICRVisible(host)) && ICRVisible(host)' in block(text, 'ICRBind'),
     'busy revoke is retained': 'if (self.busy) { self.pendingRestore = YES; return; }' in text,
     'final setter is followed by revocation check': bool(re.search(
         r'if \(!overlay\.active\) overlay\.active = YES;[\s\S]*?self\.mutating = NO; self\.busy = NO;[\s\S]*?'
@@ -234,8 +235,8 @@ for name, old, new, guard in (
     ('notification eager revoke', event,
      'dispatch_get_main_queue(), ^(__unused int token) { ICRCurrent = nil; ICRVisit(YES); ICRReload(); });', event_reload_only),
     ('empty snapshot timer suppression',
-     'if (ICRValidationLoading || !ICRForeground) return;',
-     'if (ICRValidationLoading || !ICRCurrent || !ICRForeground) return;', missing_recovery_guards),
+     'if (ICRValidationLoading || (!ICRForeground && !ICRHasVisibleShortcut())) return;',
+     'if (ICRValidationLoading || !ICRCurrent || (!ICRForeground && !ICRHasVisibleShortcut())) return;', missing_recovery_guards),
     ('empty snapshot retries while decoding',
      'else if (ICRRetryMissing(ICRLoading, ICRReloadQueued)) ICRReload();',
      'else ICRReload();', missing_recovery_guards),
@@ -268,6 +269,10 @@ int main(void) {
  assert(!ICRIdentifier("SystemApertureElementIdentifierScreenRecording",1));
  assert(!ICRIdentifier("prefix-systemApertureElementIdentifierScreenRecording",1));
  assert(!ICRIdentifier("screenreplayrecording",1));
+ assert(ICRRoleActive(0,0,1));
+ assert(!ICRRoleActive(0,0,0));
+ assert(!ICRRoleActive(1,0,1));
+ assert(ICRRoleActive(1,1,0));
  assert(ICRShortcutMaterialAllowed(1,0,1));
  assert(ICRShortcutMaterialAllowed(1,0,0));
  assert(!ICRShortcutMaterialAllowed(0,0,0));
