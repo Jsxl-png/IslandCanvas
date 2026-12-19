@@ -215,18 +215,26 @@ class CModel(unittest.TestCase):
 class ObjCSyntax(unittest.TestCase):
     def test_ios16_arm64_and_arm64e_strict_syntax(self):
         harness = '#import <Foundation/Foundation.h>\nextern void MSHookMessageEx(Class, SEL, IMP, IMP *);\n#import "ICVideoBlackPill.h"\n'
+        sdk_value = os.environ.get("ISLANDCANVAS_IOS_SDK") or os.environ.get("THEOS_IOS_SDK")
+        sdk_candidates = [Path(sdk_value)] if sdk_value else [Path("/root/ic011-sdk")]
+        sdk = next((p for p in sdk_candidates if p.is_dir()), None)
+        if sdk is None:
+            self.skipTest("iOS SDK unavailable; strict syntax is opt-in in portable CI")
+        header_value = os.environ.get("ISLANDCANVAS_TOOLCHAIN_HEADERS")
+        headers = Path(header_value) if header_value else None
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory)
             (p / "probe.m").write_text(harness, encoding="utf-8")
             for arch in ("arm64", "arm64e"):
-                subprocess.run([
+                command = [
                     os.environ.get("CC", "clang"), "-target", arch + "-apple-ios16.0",
-                    "-isysroot", "/root/ic011-sdk", "-fobjc-arc", "-fblocks",
+                    "-isysroot", str(sdk), "-fobjc-arc", "-fblocks",
                     "-fsyntax-only", "-Wall", "-Wextra", "-Werror",
-                    "-I", str(ROOT / "src"),
-                    "-I", "/var/minis/workspace/beta20-config-fix/toolchain/headers",
-                    str(p / "probe.m"),
-                ], check=True, capture_output=True, text=True)
+                    "-I", str(ROOT / "src"), str(p / "probe.m"),
+                ]
+                if headers is not None and headers.is_dir():
+                    command[command.index(str(p / "probe.m")):command.index(str(p / "probe.m"))] = ["-I", str(headers)]
+                subprocess.run(command, check=True, capture_output=True, text=True)
 
 
 if __name__ == "__main__":
