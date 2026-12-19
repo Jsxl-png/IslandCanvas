@@ -51,16 +51,17 @@ static int ICRGate(int enabled, int recordingEnabled, int material, int identity
                    int foreground, int attached) {
     return enabled && recordingEnabled && material && identity && foreground && attached;
 }
-// SpringBoard can be backgrounded while its status-bar recording pill remains
-// visible above an app. Only that shortcut role may use its own visible window;
-// ordinary scene roles retain the existing application-foreground contract.
-static int ICRRoleActive(int scene, int foreground, int visible) {
-    return foreground || (!scene && visible);
+static int ICRRoleActive(int scene, int foreground, int visible, int shortcutSession) {
+    // An active shortcut recording may keep its own paired scene hosts visible
+    // over an app; ordinary recording scenes retain the foreground-only rule.
+    return foreground || (visible && (!scene || shortcutSession));
 }
-static int ICRShortcutMaterialAllowed(int scene, int shortcutSyncMaterial, int revoked) {
-    // Scene-element roles never consult this shortcut-only setting. A confirmed
-    // off-state also fences the previous snapshot until a new on-state commits.
-    return scene || (shortcutSyncMaterial && !revoked);
+static int ICRShortcutMaterialAllowed(int scene, int shortcutSession,
+                                     int shortcutSyncMaterial, int revoked) {
+    // The toggle gates the pill at all times and paired scene roles only while
+    // a verified shortcut recording pill is present. Ordinary scenes bypass it.
+    return scene ? (!shortcutSession || (shortcutSyncMaterial && !revoked)) :
+                   (shortcutSyncMaterial && !revoked);
 }
 static int ICRAuthorizationAllows(int sourceReadable, int enabled, int recordingEnabled, int hasSelection) {
     return sourceReadable && enabled && recordingEnabled && hasSelection;
@@ -137,6 +138,11 @@ static BOOL ICRShortcutMaterialRevoked;
 static NSUInteger ICRGeneration;
 static int ICRNotifyToken = -1, ICRLibraryNotifyToken = -1;
 static BOOL ICRValidationLoading;
+static BOOL ICRShortcutSceneRefreshQueued;
+static BOOL ICRPillLeadingHookInstalled, ICRPillMinimalHookInstalled;
+static BOOL ICRPillLoadObserverInstalled, ICRPillRetryQueued;
+static BOOL ICRPillUnsupportedSignatureLogged;
+static NSUInteger ICRPillHookRetryCount;
 static NSMutableArray *ICRObservers;
 
 static BOOL ICRNeedsCompactSpeed(NSDictionary *settings) {
@@ -170,7 +176,12 @@ static double ICRPlaybackSpeed(NSDictionary *settings, double compactPlaybackSpe
 }
 @end
 static BOOL ICRVisible(UIView *view);
+static BOOL ICRHasVisibleShortcut(void);
+static BOOL ICRHasShortcutForHost(UIView *host);
 static BOOL ICRStateActive(ICRState *state);
+static void ICRRefreshShortcutScenes(void);
+static void ICRVisitShortcutRelated(BOOL restore);
+static void ICRAttemptPillHooks(void);
 static ICRSnapshot *ICRCurrent;
 @interface ICRBinding : NSObject
 @property(nonatomic, weak) UIView *host;
@@ -196,6 +207,8 @@ static ICRSnapshot *ICRCurrent;
 @property(nonatomic) BOOL savedClips, savedHidden, ownsClips, ownsImage, busy, mutating;
 @property(nonatomic) BOOL writingImage, writingClips, pendingRestore;
 @property(nonatomic) BOOL hasTransparentSource;
+// Last association is cleanup bookkeeping, never standing authorization.
+@property(nonatomic) BOOL shortcutRelated;
 @property(nonatomic, weak) UIImage *transparentSource;
 @property(nonatomic) UIViewContentMode savedContentMode;
 - (void)restore;
@@ -275,7 +288,9 @@ static void ICRObservedLayout(id object, SEL selector) {
     ICRAtomic(^{
         struct objc_super s = ICRSuper(object);
         ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&s, selector);
-        [(ICRState *)objc_getAssociatedObject(object, &ICRStateKey) reconcile];
+        ICRState *state=objc_getAssociatedObject(object, &ICRStateKey);
+        [state reconcile];
+        if (state.role==ICRShortcut) ICRRefreshShortcutScenes();
     });
 }
 // Bounded follow-up for the window/portal handover. Never capture the old
@@ -309,6 +324,7 @@ static void ICRObservedMove(id object, SEL selector) {
         ICRTransition(state);
         ICRPortal *portal = objc_getAssociatedObject(object, &ICRPortalKey);
         ICRTransition(portal.owner);
+        if (state.role == ICRShortcut) ICRRefreshShortcutScenes();
     });
 }
 static void ICRObservedImage(id object, SEL selector, UIImage *image) {
@@ -349,6 +365,7 @@ static void ICRObservedHidden(id object, SEL selector, BOOL hidden) {
             portal.savedHidden = ((UIView *)object).hidden; portal.ownsHidden = NO;
             if (!portal.owner.busy) [portal.owner reconcile];
         }
+        if (state.role == ICRShortcut) ICRRefreshShortcutScenes();
     });
 }
 static BOOL ICRAddObserver(Class generated, Class base, SEL sel, IMP imp, char arg) {
@@ -424,15 +441,31 @@ static BOOL ICRVisible(UIView *view) {
     return YES;
 }
 static BOOL ICRStateActive(ICRState *state) {
-    return state && ICRRoleActive(state.role != ICRShortcut, ICRForeground, ICRVisible(state.host));
+    if (!state) return NO;
+    BOOL scene = state.role != ICRShortcut;
+    return ICRRoleActive(scene, ICRForeground, ICRVisible(state.host), ICRHasShortcutForHost(state.host));
 }
 // Only registered, still-bound recording shortcut hosts may keep the two-second
 // authorization/material validation alive while SpringBoard is backgrounded.
 // This is not a window scan and grants no rendering authority by itself.
+static BOOL ICRHasShortcutForHost(UIView *sceneHost) {
+    if (!ICRVisible(sceneHost) || !sceneHost.window) return NO;
+    UIScreen *screen=sceneHost.window.screen;
+    if (!screen) return NO;
+    for (UIView *host in ICRHosts.allObjects) {
+        ICRState *state=objc_getAssociatedObject(host,&ICRStateKey);
+        if (!state || state.role!=ICRShortcut || state.host!=host ||
+            host.window.screen!=screen || !ICRVisible(host) || !ICRMatches(state.element,NO)) continue;
+        ICRBinding *leading=objc_getAssociatedObject(state.element,&ICRLeadingKey);
+        ICRBinding *minimal=objc_getAssociatedObject(state.element,&ICRMinimalKey);
+        if (leading.host==host || minimal.host==host) return YES;
+    }
+    return NO;
+}
 static BOOL ICRHasVisibleShortcut(void) {
     for (UIView *host in ICRHosts.allObjects) {
         ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
-        if (state.role != ICRShortcut || state.host != host || !ICRVisible(host) ||
+        if (!state || state.role != ICRShortcut || state.host != host || !ICRVisible(host) ||
             !ICRMatches(state.element, NO)) continue;
         ICRBinding *leading = objc_getAssociatedObject(state.element, &ICRLeadingKey);
         ICRBinding *minimal = objc_getAssociatedObject(state.element, &ICRMinimalKey);
@@ -508,8 +541,10 @@ static UIView *ICRUniquePortal(UIView *host) {
         identity = identity && !(l.host && l.host == r.host) &&
             ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView");
     }
-    if (!ICRShortcutMaterialAllowed(scene, [settings[@"recordingShortcutSyncMaterial"] boolValue],
-        ICRShortcutMaterialRevoked)) {
+    BOOL shortcutSession = ICRHasShortcutForHost(self.host);
+    if (scene && shortcutSession) self.shortcutRelated = YES;
+    if (!ICRShortcutMaterialAllowed(scene, shortcutSession,
+        [settings[@"recordingShortcutSyncMaterial"] boolValue], ICRShortcutMaterialRevoked)) {
         [self restore]; return;
     }
     if (!ICRGate([settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue],
@@ -629,6 +664,7 @@ static void ICRRetire(UIView *host, id element) {
     ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
     if (state && state.element == element) {
         [state restore]; state.element = nil;
+        if (state.role == ICRShortcut) ICRRefreshShortcutScenes();
     }
     // A reused view cannot retain authority through either old getter slot.
     if (!element) return;
@@ -652,7 +688,7 @@ static void ICRBind(id element, id result, ICRRole role, const void *slot) {
         // Keep only an already visible, verified replacement, never a bare hide.
         // Any real rebind creates a new binding, invalidating this callback.
         if (!result && old.host && ICRCurrent &&
-            ICRRoleActive(scene, ICRForeground, ICRVisible(old.host)) && ICRMatches(element,scene)) {
+            ICRRoleActive(scene, ICRForeground, ICRVisible(old.host), ICRHasShortcutForHost(old.host)) && ICRMatches(element,scene)) {
             ICRState *prior=objc_getAssociatedObject(old.host,&ICRStateKey);
             BOOL owns=scene ? (prior.portal.ownsHidden && prior.portal.view.hidden &&
                 prior.portal.view.superview==old.host) : (prior.ownsImage && [old.host isKindOfClass:UIImageView.class] &&
@@ -703,7 +739,7 @@ static void ICRBind(id element, id result, ICRRole role, const void *slot) {
         BOOL ownsOutput = scene ? (state.portal.view != nil && state.portal.ownsHidden) : state.ownsImage;
         BOOL keepFrameForSameVisibleHost = changed && state.element && state.host == host &&
             state.overlay.superview == host && ownsOutput && ICRCurrent &&
-            ICRRoleActive(scene, ICRForeground, ICRVisible(host)) && ICRVisible(host);
+            ICRRoleActive(scene, ICRForeground, ICRVisible(host), ICRHasShortcutForHost(host)) && ICRVisible(host);
         /* Reused scene elements can change identity/side while the same native
          * host remains on-screen. Retarget its verified overlay in this one
          * transaction instead of restoring the recording dot for one frame. */
@@ -716,11 +752,13 @@ static IMP ICRPillLeadingOriginal, ICRPillMinimalOriginal;
 static IMP ICRSceneLeadingOriginal, ICRSceneMinimalOriginal, ICRSceneLayoutOriginal;
 static id ICRPillLeading(id self, SEL cmd) {
     id result = ((id (*)(id, SEL))ICRPillLeadingOriginal)(self, cmd);
-    ICRBind(self, result, ICRShortcut, &ICRLeadingKey); return result;
+    ICRBind(self, result, ICRShortcut, &ICRLeadingKey);
+    ICRRefreshShortcutScenes(); return result;
 }
 static id ICRPillMinimal(id self, SEL cmd) {
     id result = ((id (*)(id, SEL))ICRPillMinimalOriginal)(self, cmd);
-    ICRBind(self, result, ICRShortcut, &ICRMinimalKey); return result;
+    ICRBind(self, result, ICRShortcut, &ICRMinimalKey);
+    ICRRefreshShortcutScenes(); return result;
 }
 static id ICRSceneLeading(id self, SEL cmd) {
     id result = ((id (*)(id, SEL))ICRSceneLeadingOriginal)(self, cmd);
@@ -746,6 +784,52 @@ static BOOL ICRHook(NSString *name, SEL selector, IMP replacement, IMP *original
     MSHookMessageEx(cls, selector, replacement, original);
     return *original != NULL;
 }
+static volatile int ICRPillImageCheckQueued;
+static void ICRSchedulePillHookRetry(void) {
+    if (ICRPillRetryQueued || ICRPillHookRetryCount >= 30 ||
+        (ICRPillLeadingHookInstalled && ICRPillMinimalHookInstalled)) return;
+    ICRPillRetryQueued = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        ICRPillRetryQueued = NO; ++ICRPillHookRetryCount;
+        ICRAttemptPillHooks();
+    });
+}
+static void ICRAttemptPillHooks(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ ICRAttemptPillHooks(); });
+        return;
+    }
+    if (ICRPillLeadingHookInstalled && ICRPillMinimalHookInstalled) return;
+    Class cls = NSClassFromString(@"SBSystemApertureStatusBarPillElement");
+    if (!cls) { ICRSchedulePillHookRetry(); return; }
+    SEL leading = @selector(leadingView), minimal = @selector(minimalView);
+    Method lm = class_getInstanceMethod(cls, leading), mm = class_getInstanceMethod(cls, minimal);
+    if ((lm && !ICRSignature(lm, '@', 0)) || (mm && !ICRSignature(mm, '@', 0))) {
+        if (!ICRPillUnsupportedSignatureLogged) {
+            ICRPillUnsupportedSignatureLogged = YES;
+            NSLog(@"[IslandCanvas] shortcut pill getter signature unsupported; hooks not installed");
+        }
+        return;
+    }
+    BOOL missingMethod = !lm || !mm;
+    if (lm && !ICRPillLeadingHookInstalled)
+        ICRPillLeadingHookInstalled = ICRHook(@"SBSystemApertureStatusBarPillElement", leading,
+            (IMP)ICRPillLeading, &ICRPillLeadingOriginal, '@');
+    if (mm && !ICRPillMinimalHookInstalled)
+        ICRPillMinimalHookInstalled = ICRHook(@"SBSystemApertureStatusBarPillElement", minimal,
+            (IMP)ICRPillMinimal, &ICRPillMinimalOriginal, '@');
+    if (!ICRPillLeadingHookInstalled || !ICRPillMinimalHookInstalled) {
+        if (missingMethod || (lm && mm)) ICRSchedulePillHookRetry();
+    }
+}
+static void ICRPillImageLoaded(const struct mach_header *header) {
+    (void)header;
+    if (__sync_lock_test_and_set(&ICRPillImageCheckQueued, 1)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __sync_lock_release(&ICRPillImageCheckQueued);
+        ICRAttemptPillHooks();
+    });
+}
 static void ICRVisit(BOOL restore) {
     for (UIView *host in ICRHosts.allObjects) {
         ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
@@ -758,6 +842,35 @@ static void ICRVisitShortcut(BOOL restore) {
         if (state.role != ICRShortcut) continue;
         if (restore) [state restore]; else [state reconcile];
     }
+}
+static void ICRVisitRecordingScenes(BOOL restore) {
+    for (UIView *host in ICRHosts.allObjects) {
+        ICRState *state=objc_getAssociatedObject(host,&ICRStateKey);
+        if (!state || (state.role!=ICRLeft && state.role!=ICRRight)) continue;
+        BOOL related=ICRHasShortcutForHost(host);
+        if (related) state.shortcutRelated=YES;
+        if (related || state.shortcutRelated) {
+            if (restore) [state restore]; else [state reconcile];
+            if (!related) state.shortcutRelated=NO;
+        }
+    }
+}
+static void ICRVisitShortcutRelated(BOOL restore) {
+    ICRVisitShortcut(restore);
+    // Always revisit previously associated scenes, including after pill retirement.
+    ICRVisitRecordingScenes(restore);
+}
+static void ICRRefreshShortcutScenes(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ ICRRefreshShortcutScenes(); });
+        return;
+    }
+    if (ICRShortcutSceneRefreshQueued) return;
+    ICRShortcutSceneRefreshQueued = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ICRShortcutSceneRefreshQueued = NO;
+        if (ICRCurrent) ICRVisitShortcutRelated(NO);
+    });
 }
 static void ICRRevokeCurrent(void) {
     // Main queue only: fence every pending decode, including a completion that
@@ -785,7 +898,7 @@ static void ICRCheckAuthorization(void) {
                 if (!authorized) ICRRevokeCurrent();
                 else if (!shortcutSyncMaterial) {
                     ICRShortcutMaterialRevoked = YES;
-                    ICRVisitShortcut(YES);
+                    ICRVisitShortcutRelated(YES);
                 }
             }
             if (ICRAuthorizationCheckQueued) ICRCheckAuthorization();
@@ -856,7 +969,26 @@ static void ICRStartReload(void) {
         }
     });
 }
+static void ICRCleanupInvisibleShortcutHosts(void) {
+    // Visibility may change through an unobserved ancestor (hidden/alpha).
+    // Retire old effects before the timer's no-I/O/background early return.
+    for (UIView *host in ICRHosts.allObjects) {
+        ICRState *state=objc_getAssociatedObject(host,&ICRStateKey);
+        if (!state) continue;
+        if (state.role==ICRShortcut && !ICRVisible(host)) [state restore];
+        if ((state.role==ICRLeft || state.role==ICRRight) && state.shortcutRelated &&
+            !ICRHasShortcutForHost(host)) {
+            [state reconcile];
+            state.shortcutRelated=NO;
+        }
+    }
+}
 static void ICRValidateMaterial(void) {
+    ICRCleanupInvisibleShortcutHosts();
+    // Keep discovery alive until SpringBoard has realized the private pill
+    // class/methods; this is bounded by the hook retry counter and never scans
+    // arbitrary views or installs a generic hook.
+    ICRAttemptPillHooks();
     // Bounded two-second fallback for lost notifications or silent deletion.
     // Re-read authorization as well as bytes; unchanged old bytes do not bless
     // a now-disabled indicator or stale settings snapshot. Separate serial
@@ -911,7 +1043,7 @@ static void ICRValidateMaterial(void) {
                     // a slow in-flight decode on every two-second tick.
                     ICRReload();
                 } else if (valid && settingsMatch) {
-                    ICRVisitShortcut(NO);
+                    ICRVisitShortcutRelated(NO);
                 }
             });
         }
@@ -925,12 +1057,14 @@ static void ICRInstall(void) {
     ICRValidationQueue = dispatch_queue_create("com.jsxl.islandcanvas.recording.material-validation", DISPATCH_QUEUE_SERIAL);
     ICRObservers = [NSMutableArray array];
     ICRForeground = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
-    // Five measured recording entry points. No mic/camera, generic container,
-    // album, process enumeration, hierarchy scan or global view hooks.
-    ICRHook(@"SBSystemApertureStatusBarPillElement", @selector(leadingView),
-        (IMP)ICRPillLeading, &ICRPillLeadingOriginal, '@');
-    ICRHook(@"SBSystemApertureStatusBarPillElement", @selector(minimalView),
-        (IMP)ICRPillMinimal, &ICRPillMinimalOriginal, '@');
+    // The private pill class may arrive in a later SpringBoard image. Observe
+    // Objective-C image loads and retry only its two measured getter hooks;
+    // the scene hooks remain installed once here and never broaden to UIView.
+    if (!ICRPillLoadObserverInstalled) {
+        objc_addLoadImageFunc(ICRPillImageLoaded);
+        ICRPillLoadObserverInstalled = YES;
+    }
+    ICRAttemptPillHooks();
     ICRHook(@"SBSystemApertureSceneElement", @selector(leadingView),
         (IMP)ICRSceneLeading, &ICRSceneLeadingOriginal, '@');
     ICRHook(@"SBSystemApertureSceneElement", @selector(minimalView),

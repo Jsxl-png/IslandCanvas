@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Focused 0.1.2 homepage regression checks; no UIKit/device execution."""
+"""Focused 0.1.3 homepage regression checks; no UIKit/device execution."""
 from pathlib import Path
 import plistlib
 import unittest
@@ -23,7 +23,7 @@ class Homepage011(unittest.TestCase):
         root=plistlib.loads((ROOT/'prefs/Resources/Root.plist').read_bytes())
         footers=[x.get('footerText','') for x in root['items']]
         self.assertIn('各模块独立启用；导入或选材不会自动开启。',footers)
-        self.assertIn('0.1.2 · Pgg · MIT',footers)
+        self.assertIn('0.1.3 · Pgg · MIT',footers)
         control=dict(line.split(': ',1) for line in (ROOT/'control').read_text().splitlines() if ': ' in line)
         self.assertIn('灵动岛',control['Description'])
         self.assertNotIn('Custom Dynamic Island',control['Description'])

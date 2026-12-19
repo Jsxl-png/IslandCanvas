@@ -22,7 +22,29 @@ helpers = (region('static int ICRShortcutMaterialAllowed(', 'static double ICRSc
 state = (region('static dispatch_queue_t ICRQueue,', 'static int ICRNotifyToken') +
          region('static BOOL ICRValidationLoading;', 'static NSMutableArray *ICRObservers;') +
          region('static ICRSnapshot *ICRCurrent;', '@interface ICRBinding'))
+# The scheduler shim uses only the control-state subset; the runtime-only pill
+# hook counters are covered by the shortcut visibility source contracts.
+for declaration in (
+    'static BOOL ICRShortcutSceneRefreshQueued;\n',
+    'static BOOL ICRPillLeadingHookInstalled, ICRPillMinimalHookInstalled;\n',
+    'static BOOL ICRPillLoadObserverInstalled, ICRPillRetryQueued;\n',
+    'static BOOL ICRPillUnsupportedSignatureLogged;\n',
+    'static NSUInteger ICRPillHookRetryCount;\n',
+):
+    state = state.replace(declaration, '')
 logic = region('static void ICRRevokeCurrent(void) {', 'static void ICRInstall(void) {')
+# The production source now has a separate UIKit host cleanup helper. Its actual
+# behavior is executed by test-013-lifecycle.py; omit only its body here so this
+# deterministic scheduler shim remains focused on queue/order logic.
+cleanup_start = logic.index('static void ICRCleanupInvisibleShortcutHosts(void) {')
+cleanup_open = logic.index('{', cleanup_start); cleanup_depth = 0
+for cleanup_end in range(cleanup_open, len(logic)):
+    if logic[cleanup_end] == '{': cleanup_depth += 1
+    elif logic[cleanup_end] == '}':
+        cleanup_depth -= 1
+        if cleanup_depth == 0: break
+else: raise SystemExit('Could not isolate invisible-shortcut cleanup helper')
+logic = logic[:cleanup_start] + 'static void __attribute__((unused)) ICRCleanupInvisibleShortcutHosts(void) {}' + logic[cleanup_end+1:]
 # Keep the scheduling decisions, captured variables, guard expressions, callback
 # order, flag changes and publication in the source, not a hand-copied model.
 for old, new in (
@@ -34,7 +56,10 @@ for old, new in (
      'bool shortcutSyncMaterial = settings && settings->shortcutSyncMaterial;'),
     ('![snapshot.settings[@"recordingShortcutSyncMaterial"] boolValue]',
      '!snapshot->settings->shortcutSyncMaterial'),
-    ('ICRVisitShortcut(YES);', '++shortcutRestores;'),
+    ('ICRVisitShortcutRelated(YES);', '++shortcutRestores; if (visibleShortcut) ++sceneRestores;'),
+    ('ICRVisitShortcutRelated(NO);', '++shortcutRetries; if (visibleShortcut) ++sceneInstalls;'),
+    ('ICRAttemptPillHooks();', '((void)0);'),
+    ('ICRCleanupInvisibleShortcutHosts();', '((void)0);'),
     ('uuid.length', '(uuid ? uuid->length : 0)'),
     ('[settings isEqual:finalSettings]', '(settings && settings == finalSettings)'),
     ('ICRFramesValid(asset.frames)', 'ICRFramesValid(asset ? asset->frames : 0)'),
@@ -97,7 +122,7 @@ ICRSnapshot *snapshotFor(NSDictionary *s, ICDecorationAsset *asset, double speed
 }
 bool available = true, visibleShortcut = false;
 bool ICRHasVisibleShortcut() { return visibleShortcut; }
-int reads = 0, installs = 0, restores = 0, shortcutRestores = 0, shortcutRetries = 0;
+int reads = 0, installs = 0, restores = 0, shortcutRestores = 0, shortcutRetries = 0, sceneInstalls = 0, sceneRestores = 0;
 void ICRVisitShortcut(bool restore) {
     assert(!restore); ++shortcutRetries;
 }
@@ -144,15 +169,15 @@ int main() {
     config=&shortcutOff; int priorShortcutRestores=shortcutRestores;
     ICRReload(); auth();
     assert(ICRCurrent && ICRShortcutMaterialRevoked && shortcutRestores==priorShortcutRestores+1);
-    assert(ICRShortcutMaterialAllowed(1,0,ICRShortcutMaterialRevoked));
-    assert(!ICRShortcutMaterialAllowed(0,1,ICRShortcutMaterialRevoked));
+    assert(ICRShortcutMaterialAllowed(1,0,0,ICRShortcutMaterialRevoked));
+    assert(!ICRShortcutMaterialAllowed(0,0,1,ICRShortcutMaterialRevoked));
     fire(); publish(); idle();
     assert(ICRCurrent && ICRCurrent->settings==&shortcutOff && ICRShortcutMaterialRevoked);
     config=&A; ICRReload(); auth();
     assert(ICRShortcutMaterialRevoked); // stale snapshot cannot reopen shortcut yet
     fire(); publish(); idle();
     assert(ICRCurrent && ICRCurrent->settings==&A && !ICRShortcutMaterialRevoked);
-    assert(ICRShortcutMaterialAllowed(0,1,ICRShortcutMaterialRevoked));
+    assert(ICRShortcutMaterialAllowed(0,0,1,ICRShortcutMaterialRevoked));
     installs=1; // reset this scenario's commit counter for legacy cases below
     puts("PASS shortcut-only restore, stale-snapshot fence and re-enable");
 

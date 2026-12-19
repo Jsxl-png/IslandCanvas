@@ -24,39 +24,69 @@ def contracts(text):
     visible = body(text, 'ICRHasVisibleShortcut'); validate = body(text, 'ICRValidateMaterial')
     binding = body(text, 'ICRBind'); install = body(text, 'ICRInstall')
     return all((
-        'return foreground || (!scene && visible);' in body(text, 'ICRRoleActive'),
-        'state.role != ICRShortcut, ICRForeground, ICRVisible(state.host)' in active,
+        'return foreground || (visible && (!scene || shortcutSession));' in body(text, 'ICRRoleActive'),
+        'ICRRoleActive(scene, ICRForeground, ICRVisible(state.host), ICRHasShortcutForHost(state.host))' in active,
         'identity, ICRStateActive(self), ICRVisible(host)' in reconcile,
         reconcile.count('ICRCurrent == expectedSnapshot, ICRStateActive(self)') == 2,
         '!ICRStateActive(state)' in transition and 'ICRStateActive(now)' in transition,
-        'ICRRoleActive(scene, ICRForeground, ICRVisible(old.host))' in binding,
-        'ICRRoleActive(scene, ICRForeground, ICRVisible(host))' in binding,
+        'ICRRoleActive(scene, ICRForeground, ICRVisible(old.host), ICRHasShortcutForHost(old.host))' in binding,
+        'ICRRoleActive(scene, ICRForeground, ICRVisible(host), ICRHasShortcutForHost(host))' in binding,
         'state.role != ICRShortcut || state.host != host || !ICRVisible(host)' in visible,
         '!ICRMatches(state.element, NO)' in visible,
         'leading.host == host || minimal.host == host' in visible,
         'ICRValidationLoading || (!ICRForeground && !ICRHasVisibleShortcut())' in validate,
-        'else if (valid && settingsMatch)' in validate and 'ICRVisitShortcut(NO);' in validate,
-        validate.index('ICRCurrent != snapshot') < validate.index('ICRVisitShortcut(NO);'),
+        'ICRAttemptPillHooks();' in validate,
+        'else if (valid && settingsMatch)' in validate and 'ICRVisitShortcutRelated(NO);' in validate,
+        'ICRCurrent != snapshot' in validate and validate.find('ICRVisitShortcutRelated(NO);') >= 0 and
+            validate.find('ICRCurrent != snapshot') < validate.find('ICRVisitShortcutRelated(NO);'),
         'ICRForeground = NO; ICRVisit(NO);' in install,
         'ICRForeground = YES; ICRReload();' in install,
         # The feature still neither hooks generic views nor invents other roles.
+        'ICRHook(@"SBSystemApertureSceneElement", @selector(leadingView)' in install,
+        'objc_addLoadImageFunc(ICRPillImageLoaded);' in install,
+        'ICRAttemptPillHooks();' in install,
         text.count('ICRHook(@"') == 5,
-        'ICRShortcutMaterialRevoked))' in reconcile,
+        'ICRShortcutMaterialAllowed(scene, shortcutSession,' in reconcile,
+        'ICRVisitShortcutRelated(YES);' in text,
+        'ICRVisitRecordingScenes(restore);' in body(text, 'ICRVisitShortcutRelated'),
+        'ICRRefreshShortcutScenes' in text,
+        'UIScreen *screen=sceneHost.window.screen;' in body(text, 'ICRHasShortcutForHost'),
+        'if (!screen) return NO;' in body(text, 'ICRHasShortcutForHost'),
+        'host.window.screen!=screen' in body(text, 'ICRHasShortcutForHost'),
+        'if (scene && shortcutSession) self.shortcutRelated = YES;' in reconcile,
+        'if (related || state.shortcutRelated)' in body(text, 'ICRVisitRecordingScenes'),
+        'if (!related) state.shortcutRelated=NO;' in body(text, 'ICRVisitRecordingScenes'),
+        'if (state.role == ICRShortcut) ICRRefreshShortcutScenes();' in body(text, 'ICRRetire'),
+        'ICRCleanupInvisibleShortcutHosts();' in body(text, 'ICRValidateMaterial'),
+        body(text, 'ICRValidateMaterial').find('ICRCleanupInvisibleShortcutHosts();') <
+            body(text, 'ICRValidateMaterial').find('if (ICRValidationLoading ||'),
+        'state.role==ICRShortcut && !ICRVisible(host)' in body(text, 'ICRCleanupInvisibleShortcutHosts'),
+        'state.shortcutRelated &&' in body(text, 'ICRCleanupInvisibleShortcutHosts'),
+        '[state reconcile];' in body(text, 'ICRCleanupInvisibleShortcutHosts'),
+        'state.shortcutRelated=NO;' in body(text, 'ICRCleanupInvisibleShortcutHosts'),
+        'if (state.role==ICRShortcut) ICRRefreshShortcutScenes();' in body(text, 'ICRObservedLayout'),
         'ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView")' in reconcile,
     ))
 require(contracts(source), 'shortcut production call sites or isolation missing')
 mutations = (
- ('role discrimination', 'return foreground || (!scene && visible);', 'return foreground;'),
- ('scene unchanged', 'return foreground || (!scene && visible);', 'return foreground || visible;'),
+ ('screen fence', 'host.window.screen!=screen', 'NO'),
+ ('screen presence', 'if (!screen) return NO;', 'if (NO) return NO;'),
+ ('background cleanup', 'ICRCleanupInvisibleShortcutHosts();', '/* omitted cleanup */'),
+ ('exit cleanup', 'if (related || state.shortcutRelated)', 'if (related)'),
+ ('retirement refresh', 'if (state.role == ICRShortcut) ICRRefreshShortcutScenes();\n    }\n    // A reused', '/* no refresh */\n    }\n    // A reused'),
+ ('role discrimination', 'return foreground || (visible && (!scene || shortcutSession));', 'return foreground;'),
+ ('scene unchanged', 'return foreground || (visible && (!scene || shortcutSession));', 'return foreground || visible;'),
  ('entry gate', 'identity, ICRStateActive(self), ICRVisible(host)', 'identity, ICRForeground, ICRVisible(host)'),
  ('post-insert guard', 'ICRCurrent == expectedSnapshot, ICRStateActive(self)', 'ICRCurrent == expectedSnapshot, ICRForeground'),
  ('transition retry', '!ICRStateActive(state)', '!ICRForeground'),
- ('handover', 'ICRRoleActive(scene, ICRForeground, ICRVisible(old.host))', 'ICRForeground'),
+ ('handover', 'ICRRoleActive(scene, ICRForeground, ICRVisible(old.host), ICRHasShortcutForHost(old.host))', 'ICRForeground'),
  ('timer availability', 'ICRValidationLoading || (!ICRForeground && !ICRHasVisibleShortcut())', 'ICRValidationLoading || !ICRForeground'),
  ('identity fence', '!ICRMatches(state.element, NO)', '!state.element'),
  ('slot fence', 'leading.host == host || minimal.host == host', 'host != nil'),
  ('no blind retry', 'else if (valid && settingsMatch)', 'else if (valid)'),
  ('background event', 'ICRForeground = NO; ICRVisit(NO);', 'ICRForeground = NO; ICRVisit(YES);'),
+ ('shortcut-scene gate', 'else if (valid && settingsMatch) {\n                    ICRVisitShortcutRelated(NO);', 'else if (valid && settingsMatch) {\n                    ICRVisitShortcut(NO);'),
+ ('shortcut retry hook', 'objc_addLoadImageFunc(ICRPillImageLoaded);', 'ICRAttemptPillHooks();'),
 )
 for name, old, new in mutations:
     require(old in source, 'mutation fixture ' + name)
@@ -70,6 +100,7 @@ program = r'''
 int main(void) {
  unsigned cases=0;
  for (int scene=0; scene<2; ++scene)
+ for (int shortcutSession=0; shortcutSession<2; ++shortcutSession)
  for (int fg=0; fg<2; ++fg)
  for (int visible=0; visible<2; ++visible)
  for (int enabled=0; enabled<2; ++enabled)
@@ -78,13 +109,14 @@ int main(void) {
  for (int identity=0; identity<2; ++identity)
  for (int on=0; on<2; ++on)
  for (int revoked=0; revoked<2; ++revoked) {
-  int roleActive=ICRRoleActive(scene,fg,visible);
+  int roleActive=ICRRoleActive(scene,fg,visible,shortcutSession);
   int actual=ICRGate(enabled,recording,frames,identity,roleActive,visible) &&
-             ICRShortcutMaterialAllowed(scene,on,revoked);
-  int expected=enabled && recording && frames && identity && visible &&
-               (scene ? fg : (on && !revoked));
+             ICRShortcutMaterialAllowed(scene,shortcutSession,on,revoked);
+  int allowed = scene ? (!shortcutSession || (on && !revoked)) : (on && !revoked);
+  int expected=enabled && recording && frames && identity && visible && roleActive && allowed;
   assert(!!actual == !!expected);
-  if (scene) assert(roleActive == fg); // normal scene contract byte-for-byte equivalent
+  if (!scene && shortcutSession) assert(roleActive == (fg || visible));
+  if (scene && !shortcutSession) assert(allowed);
   if (actual) assert(!ICRNeedsRestore(0,1,1,1,roleActive));
   assert(ICRNeedsRestore(1,1,1,1,roleActive));
   assert(ICRNeedsRestore(0,0,1,1,roleActive));
@@ -92,12 +124,17 @@ int main(void) {
   assert(ICRNeedsRestore(0,1,1,0,roleActive));
   ++cases;
  }
- // The old implementation fails this concrete visible-background shortcut case.
+ // A visible background shortcut pill and its paired main/sub-island scenes
+ // stay active; ordinary scenes only gain this path when the pill is present.
+ assert(ICRRoleActive(0,0,1,0));
+ assert(ICRRoleActive(1,0,1,1));
+ assert(!ICRRoleActive(1,0,1,0));
+ assert(ICRShortcutMaterialAllowed(1,1,1,0));
+ assert(!ICRShortcutMaterialAllowed(1,1,0,0));
+ assert(ICRShortcutMaterialAllowed(1,0,0,0));
+ assert(!ICRShortcutMaterialAllowed(0,0,0,0));
  assert(!ICRGate(1,1,1,1,0,1));
- assert(ICRGate(1,1,1,1,ICRRoleActive(0,0,1),1));
- assert(!ICRGate(1,1,1,1,ICRRoleActive(1,0,1),1));
- assert(!ICRGate(1,1,1,1,ICRRoleActive(0,0,0),0));
- printf("PASS %u exhaustive role/setting/visibility combinations\n",cases);
+ printf("PASS %u exhaustive shortcut/session/scene combinations\n",cases);
 }
 '''
 compiler=shutil.which('cc')
@@ -108,5 +145,5 @@ with tempfile.TemporaryDirectory(prefix='ic-shortcut-visible-') as td:
         exe=Path(td)/('case'+opt)
         subprocess.run([compiler,'-std=c11','-Wall','-Wextra','-Werror','-UNDEBUG',opt,str(p),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True)
-        print('PASS production shortcut helper probe',opt)
+        print('PASS production shortcut/session helper probe',opt)
 print('PASS shortcut visibility contracts and isolation')

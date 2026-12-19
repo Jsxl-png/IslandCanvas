@@ -129,14 +129,17 @@ checks = {
         '[settings isEqualToDictionary:snapshot.settings] && playbackSpeedMatch' in validate and
         '(!valid || !settingsMatch)' in validate,
     'only shortcut role follows the user material toggle; normal island scenes ignore it':
-        'static int ICRShortcutMaterialAllowed(int scene, int shortcutSyncMaterial, int revoked)' in helpers and
-        'return scene || (shortcutSyncMaterial && !revoked);' in helpers and
-        'if (!ICRShortcutMaterialAllowed(scene, [settings[@"recordingShortcutSyncMaterial"] boolValue],' in reconcile and
+        'static int ICRShortcutMaterialAllowed(int scene, int shortcutSession,' in helpers and
+        'int shortcutSyncMaterial, int revoked)' in helpers and
+        'return scene ? (!shortcutSession || (shortcutSyncMaterial && !revoked)) :' in helpers and
+        'if (!ICRShortcutMaterialAllowed(scene, shortcutSession,' in reconcile and
         'ICRShortcutMaterialRevoked))' in reconcile and
         'if (state.role != ICRShortcut) continue;' in text and
         'ICRShortcutMaterialRevoked = YES;' in authorization and
         'else if (!shortcutSyncMaterial)' in authorization and
-        'ICRShortcutMaterialRevoked = snapshot != nil' in start,
+        'ICRShortcutMaterialRevoked = snapshot != nil' in start and
+        'ICRVisitShortcutRelated(YES);' in authorization and
+        'ICRVisitRecordingScenes' in text,
     'reuse retires identity and both old slots': all(s in text for s in (
         'ICRRetire(host, stale.element)', '[state restore]; state.element = nil;',
         'if (leading.host == host)', 'if (minimal.host == host)')),
@@ -153,7 +156,7 @@ checks = {
         'static void ICRAtomicNoActions' in text and
         'if (changed && !keepFrameForSameVisibleHost) [state restore];' in block(text, 'ICRBind') and
         'state.overlay.superview == host && ownsOutput && ICRCurrent &&' in block(text, 'ICRBind') and
-        'ICRRoleActive(scene, ICRForeground, ICRVisible(host)) && ICRVisible(host)' in block(text, 'ICRBind'),
+        'ICRRoleActive(scene, ICRForeground, ICRVisible(host), ICRHasShortcutForHost(host)) && ICRVisible(host)' in block(text, 'ICRBind'),
     'busy revoke is retained': 'if (self.busy) { self.pendingRestore = YES; return; }' in text,
     'final setter is followed by revocation check': bool(re.search(
         r'if \(!overlay\.active\) overlay\.active = YES;[\s\S]*?self\.mutating = NO; self\.busy = NO;[\s\S]*?'
@@ -269,15 +272,15 @@ int main(void) {
  assert(!ICRIdentifier("SystemApertureElementIdentifierScreenRecording",1));
  assert(!ICRIdentifier("prefix-systemApertureElementIdentifierScreenRecording",1));
  assert(!ICRIdentifier("screenreplayrecording",1));
- assert(ICRRoleActive(0,0,1));
- assert(!ICRRoleActive(0,0,0));
- assert(!ICRRoleActive(1,0,1));
- assert(ICRRoleActive(1,1,0));
- assert(ICRShortcutMaterialAllowed(1,0,1));
- assert(ICRShortcutMaterialAllowed(1,0,0));
- assert(!ICRShortcutMaterialAllowed(0,0,0));
- assert(!ICRShortcutMaterialAllowed(0,1,1));
- assert(ICRShortcutMaterialAllowed(0,1,0));
+ assert(ICRRoleActive(0,0,1,0));
+ assert(!ICRRoleActive(0,0,0,0));
+ assert(!ICRRoleActive(1,0,1,0));
+ assert(ICRRoleActive(1,0,1,1));
+ assert(ICRShortcutMaterialAllowed(1,1,1,0));
+ assert(!ICRShortcutMaterialAllowed(1,1,0,0));
+ assert(ICRShortcutMaterialAllowed(1,0,0,0));
+ assert(!ICRShortcutMaterialAllowed(0,0,0,0));
+ assert(!ICRShortcutMaterialAllowed(0,1,1,1));
  assert(ICRGate(1,1,1,1,1,1));
  assert(!ICRGate(0,1,1,1,1,1)); assert(!ICRGate(1,0,1,1,1,1));
  assert(!ICRGate(1,1,0,1,1,1)); assert(!ICRGate(1,1,1,0,1,1));

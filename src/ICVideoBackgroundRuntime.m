@@ -15,6 +15,7 @@
 #import "../Shared/ICDeviceSupport.h"
 extern void MSHookMessageEx(Class, SEL, IMP, IMP *);
 
+#import "ICVideoBlackPill.h"
 #import "../Shared/ICVideoBudget.h"
 
 
@@ -68,66 +69,21 @@ static NSSet<NSNumber *> *ICVBWanted;
 static NSTimer *ICVBWatchdog;
 
 
-static BOOL ICVBDarkBackdropColor(CGColorRef color) {
-    if (!color || CGColorGetAlpha(color)<.5) return NO;
-    CGColorSpaceRef space=CGColorGetColorSpace(color);
-    CGColorSpaceModel model=space?CGColorSpaceGetModel(space):kCGColorSpaceModelUnknown;
-    const CGFloat *components=CGColorGetComponents(color);
-    size_t count=CGColorGetNumberOfComponents(color);
-    CGFloat r=0,g=0,b=0,a=CGColorGetAlpha(color);
-    if (model==kCGColorSpaceModelMonochrome && count>=2) r=g=b=components[0];
-    else if ((model==kCGColorSpaceModelRGB || model==kCGColorSpaceModelXYZ) && count>=4) {
-        r=components[0];g=components[1];b=components[2];
-    } else {
-        UIColor *converted=[UIColor colorWithCGColor:color];
-        if (![converted getRed:&r green:&g blue:&b alpha:&a]) return NO;
-    }
-    return a>=.5 && isfinite(r) && isfinite(g) && isfinite(b) && MAX(r,MAX(g,b))<.10;
-}
 @interface ICVBState : NSObject
 @property(nonatomic,weak) UIView *host;
 @property(nonatomic,strong) UIView *surface;
 @property(nonatomic,strong) UIImageView *imageView;
 @property(nonatomic,strong) AVPlayerLayer *playerLayer;
 @property(nonatomic,weak) ICVBMedia *media;
-@property(nonatomic,strong) UIColor *originalColor;
-@property(nonatomic,strong) UIColor *appliedClear;
-@property(nonatomic,strong) id originalLayerColor;
-@property(nonatomic,strong) id appliedLayerColor;
 @property(nonatomic) CFTimeInterval transitionDeadline;
 @property(nonatomic) CGRect previousBounds, previousFrame, rect;
 @property(nonatomic) BOOL visible, observedVisible, playing;
 @property(nonatomic,weak) UIWindow *window;
 @property(nonatomic,weak) UIView *parent;
 - (void)stop;
-- (void)clearPill:(BOOL)clear;
 @end
 @implementation ICVBState
-- (void)clearPill:(BOOL)clear {
-    UIView *host=self.host;
-    BOOL ownsView=self.appliedClear && (host.backgroundColor==self.appliedClear || [host.backgroundColor isEqual:self.appliedClear]);
-    CGColorRef layer=host.layer.backgroundColor;
-    BOOL ownsLayer=self.appliedLayerColor && layer && CGColorEqualToColor(layer,(__bridge CGColorRef)self.appliedLayerColor);
-    if (!clear) {
-        if (ownsView) host.backgroundColor=self.originalColor;
-        if (ownsLayer) host.layer.backgroundColor=(__bridge CGColorRef)self.originalLayerColor;
-        self.appliedClear=nil;self.originalColor=nil;self.appliedLayerColor=nil;self.originalLayerColor=nil;
-        return;
-    }
-    if (ownsView || ownsLayer) return;
-    self.appliedClear=nil;self.originalColor=nil;self.appliedLayerColor=nil;self.originalLayerColor=nil;
-    UIColor *viewColor=host.backgroundColor;
-    layer=host.layer.backgroundColor;
-    if (!ICVBDarkBackdropColor(viewColor.CGColor) && !ICVBDarkBackdropColor(layer)) return;
-    self.originalColor=viewColor;
-    self.originalLayerColor=layer?(__bridge id)layer:nil;
-    host.backgroundColor=UIColor.clearColor;
-    if (ICVBDarkBackdropColor(layer)) host.layer.backgroundColor=UIColor.clearColor.CGColor;
-    self.appliedClear=host.backgroundColor;
-    self.appliedLayerColor=host.layer.backgroundColor?(__bridge id)host.layer.backgroundColor:nil;
-}
 - (void)stop {
-    if (self.appliedClear) [self clearPill:NO];
     if (!self.surface) return;
     self.playerLayer.player=nil; [self.playerLayer removeFromSuperlayer];
     [self.imageView stopAnimating]; self.imageView.image=nil; [self.surface removeFromSuperview];
@@ -406,7 +362,6 @@ static void ICVBApply(ICVBState *state, ICVBMedia *media) {
         if (![state.playerLayer.videoGravity isEqual:gravity]) state.playerLayer.videoGravity=gravity;
         if (!CGRectEqualToRect(state.playerLayer.frame,surface.bounds)) state.playerLayer.frame=surface.bounds;
     }
-    [state clearPill:[ICVBConfig[@"hideBlackPill"] boolValue]];
 }
 static void ICVBApplyPending(ICVBState *state) {
     UIView *host=state.host;
@@ -452,9 +407,11 @@ static void ICVBRead(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
             ICVBReading=NO;
             if (generation != ICVBGeneration) {
-                if (ICVBAgain) { ICVBAgain=NO; ICVBRead(); } return;
+                if (ICVBAgain) { ICVBAgain=NO; ICVBRead(); }
+                return;
             }
             BOOL same=[ICVBConfig isEqualToDictionary:settings] && [wanted isEqualToSet:ICVBWanted];
+            ICVBPConfigure(settings && [settings[@"hideBlackPill"] boolValue]);
             for (NSNumber *key in wanted) {
                 ICVBMedia *live=ICVBCache[key];
                 if (!live || live!=loaded[key] || CACurrentMediaTime()-live.verified>8) { same=NO; break; }
