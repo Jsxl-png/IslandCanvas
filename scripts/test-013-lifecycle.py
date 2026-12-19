@@ -297,7 +297,8 @@ def run():
         raise RuntimeError("owned/saved-value mutation anchors changed; review current production loop")
     mutants = {
         "owned guard removed": adapt_release(raw_release.replace(marker, "", 1)),
-        "saved color replaced by NULL": adapt_release(raw_release.replace(saved, "NULL", 1)),
+        "saved color replaced by NULL": adapt_release(raw_release.replace(
+            "slot<ICVBPHidden?(__bridge CGColorRef)lease->saved[slot]:NULL", "nullptr", 1)),
     }
     with tempfile.TemporaryDirectory(prefix="test-013-lifecycle-") as tmp:
         td = Path(tmp)
