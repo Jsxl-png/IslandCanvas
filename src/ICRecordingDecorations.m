@@ -180,6 +180,8 @@ static BOOL ICRVisible(UIView *view);
 static BOOL ICRHasVisibleShortcut(void);
 static BOOL ICRHasShortcutForHost(UIView *host);
 static BOOL ICRStateActive(ICRState *state);
+static BOOL ICRCanPreserveTransitionRetry(ICRState *state);
+static void ICRCancelTransitionRetry(ICRState *state);
 static void ICRRefreshShortcutScenes(void);
 static void ICRVisitShortcutRelated(BOOL restore);
 static void ICRAttemptPillHooks(void);
@@ -215,10 +217,15 @@ static ICRSnapshot *ICRCurrent;
 @property(nonatomic, weak) UIImage *transparentSource;
 @property(nonatomic) UIViewContentMode savedContentMode;
 - (void)restore;
+- (void)restoreForVisibility;
 - (void)reconcile;
 - (void)reconcileNow;
 - (void)restoreNow;
 @property(nonatomic) BOOL retryingTransition;
+@property(nonatomic) BOOL transitionRetryPending;
+@property(nonatomic, weak) id transitionRetryElement;
+@property(nonatomic, weak) UIWindow *transitionRetryWindow;
+@property(nonatomic, weak) ICRSnapshot *transitionRetrySnapshot;
 @property(nonatomic) NSUInteger transition;
 @property(nonatomic) NSUInteger materialGeneration;
 @end
@@ -236,6 +243,22 @@ static ICDecorationFrames *ICRShortcutMaterialFrames(void) {
         frames = state.overlay.frames;
     }
     return frames ?: ICRCurrent.frames;
+}
+static NSString *ICRVisibilityReason(UIView *view) {
+    if (!view.window) return @"no-window";
+    if (!isfinite(view.bounds.origin.x) || !isfinite(view.bounds.origin.y)) return @"nonfinite-origin";
+    if (!isfinite(view.bounds.size.width)) return @"nonfinite-width";
+    if (!isfinite(view.bounds.size.height)) return @"nonfinite-height";
+    if (view.bounds.size.width <= 0) return @"zero-width";
+    if (view.bounds.size.height <= 0) return @"zero-height";
+    for (UIView *v = view; v; v = v.superview) {
+        if (v.hidden) return v == view ? @"host-hidden" : @"ancestor-hidden";
+        if (!isfinite(v.alpha) || v.alpha <= .001) return v == view ? @"host-alpha" : @"ancestor-alpha";
+    }
+    return @"visible";
+}
+static id ICRPointDiagnosticNumber(CGFloat value) {
+    return isfinite(value) ? @(value) : @"nonfinite";
 }
 static NSString *ICRPointRoleName(ICRRole role) {
     return role == ICRShortcut ? @"shortcut" : (role == ICRLeft ? @"cc-left" : @"cc-right");
@@ -255,17 +278,24 @@ static NSDictionary *ICRPointStatusSnapshot(void) {
             @"bound":@(state.element != nil),
             @"identifierMatched":@(state.element && ICRMatches(state.element, scene)),
             @"hostClass":NSStringFromClass(ICRNativeClass(host)) ?: @"unknown",
-            @"visible":@(ICRVisible(host)), @"windowAttached":@(host.window != nil),
+            @"visible":@(ICRVisible(host)), @"visibilityReason":ICRVisibilityReason(host),
+            @"boundsWidth":ICRPointDiagnosticNumber(host.bounds.size.width),
+            @"boundsHeight":ICRPointDiagnosticNumber(host.bounds.size.height),
+            @"alpha":ICRPointDiagnosticNumber(host.alpha), @"hidden":@(host.hidden),
+            @"windowAttached":@(host.window != nil),
             @"overlayAttached":@(state.overlay.superview == host),
             @"overlayActive":@(state.overlay.active),
             @"frameCount":@(state.overlay.frames.images.count),
             @"framesMatchCurrent":@(frameMatch), @"allowed":@(allowed),
             @"active":@(ICRStateActive(state)),
+            @"retryPending":@(state.transitionRetryPending), @"transitionTicket":@(state.transition),
             @"shortcutSyncMaterial":@(toggle),
             @"scale":@(scene ? [settings[state.role == ICRLeft ? @"ccLeftScale" : @"ccRightScale"] doubleValue] : [settings[@"shortcutScale"] doubleValue])
         }];
     }
     return @{ @"schema":@1, @"timestamp":@([NSDate date].timeIntervalSince1970),
+        @"sampleKind":@"coalesced-state-snapshot", @"foreground":@(ICRForeground),
+        @"currentFrameCount":@(ICRCurrent.frames.images.count),
         @"build":@IC_BUILD_VERSION, @"hookLeading":@(ICRPillLeadingHookInstalled),
         @"hookMinimal":@(ICRPillMinimalHookInstalled), @"generation":@(ICRGeneration),
         @"shortcutMaterialRevoked":@(ICRShortcutMaterialRevoked),
@@ -368,21 +398,49 @@ static void ICRObservedLayout(id object, SEL selector) {
 // presentation; every retry resolves identity, host and current settings again.
 static void ICRTransition(ICRState *state) {
     if (!state || state.busy || !NSThread.isMainThread) return;
+    // A new transition replaces any older retry window. Ordinary refreshes do
+    // not call this function and are allowed to preserve a still-valid window.
+    ICRCancelTransitionRetry(state);
     [state reconcile];
-    if (!state.host.window || !state.element || !ICRCurrent || !ICRStateActive(state)) return;
+    BOOL shortcut = state.role == ICRShortcut;
+    // A bound shortcut may arrive before its first visible layout. Admission
+    // to bounded retries is not display permission; every callback still checks
+    // current activity, and reconcile performs the full identity/visibility gate.
+    if (!state.host.window || !state.element || !ICRCurrent ||
+        (!shortcut && !ICRStateActive(state))) return;
+    if (shortcut) {
+        ICRBinding *leading = objc_getAssociatedObject(state.element, &ICRLeadingKey);
+        ICRBinding *minimal = objc_getAssociatedObject(state.element, &ICRMinimalKey);
+        if (!ICRMatches(state.element, NO) ||
+            (leading.host != state.host && minimal.host != state.host)) return;
+    }
     NSUInteger ticket = ++state.transition;
+    ICRRole expectedRole = state.role;
+    state.transitionRetryPending = shortcut;
+    state.transitionRetryElement = state.element;
+    state.transitionRetryWindow = state.host.window;
+    state.transitionRetrySnapshot = ICRCurrent;
     __weak ICRState *weak = state;
     __weak id element = state.element;
     __weak UIWindow *window = state.host.window;
-    for (int i = 0; i < 3; ++i) {
-        int64_t wait = (i == 0 ? 0 : i == 1 ? 32 : 150) * NSEC_PER_MSEC;
+    static const int waits[] = {0, 32, 150, 400, 1000, 2000};
+    NSUInteger count = shortcut ? sizeof(waits) / sizeof(waits[0]) : 3;
+    for (NSUInteger i = 0; i < count; ++i) {
+        int64_t wait = waits[i] * NSEC_PER_MSEC;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,wait),dispatch_get_main_queue(), ^{
             ICRState *now = weak;
-            if (now && ticket == now.transition && element && element == now.element && window &&
-                now.host.window == window && ICRStateActive(now) && ICRCurrent) {
-                now.retryingTransition = YES;
-                [now reconcile];
-                now.retryingTransition = NO;
+            if (now && ticket == now.transition && now.role == expectedRole &&
+                element && element == now.element && window &&
+                now.host.window == window && ICRCurrent) {
+                BOOL canAttempt = ICRStateActive(now) &&
+                    (expectedRole != ICRShortcut || ICRVisible(now.host));
+                if (canAttempt) {
+                    now.retryingTransition = YES;
+                    [now reconcile];
+                    now.retryingTransition = NO;
+                }
+                if (i + 1 == count && ticket == now.transition)
+                    ICRCancelTransitionRetry(now);
             }
         });
     }
@@ -533,6 +591,29 @@ static BOOL ICRHasShortcutForHost(UIView *sceneHost) {
     }
     return NO;
 }
+static BOOL ICRCanPreserveTransitionRetry(ICRState *state) {
+    if (!state || !state.transitionRetryPending || state.role != ICRShortcut ||
+        !state.host || !state.element || !state.host.window || !ICRCurrent ||
+        state.transitionRetryElement != state.element ||
+        state.transitionRetryWindow != state.host.window ||
+        state.transitionRetrySnapshot != ICRCurrent) return NO;
+    ICRBinding *leading = objc_getAssociatedObject(state.element, &ICRLeadingKey);
+    ICRBinding *minimal = objc_getAssociatedObject(state.element, &ICRMinimalKey);
+    BOOL identity = ICRMatches(state.element, NO) &&
+        (leading.host == state.host || minimal.host == state.host);
+    NSDictionary *settings = ICRCurrent.settings;
+    if (!identity || !settings || !ICRCurrent.frames ||
+        ![settings[@"enabled"] boolValue] || ![settings[@"recordingEnabled"] boolValue]) return NO;
+    return ICRShortcutMaterialAllowed(NO, ICRHasShortcutForHost(state.host),
+        [settings[@"recordingShortcutSyncMaterial"] boolValue], ICRShortcutMaterialRevoked);
+}
+static void ICRCancelTransitionRetry(ICRState *state) {
+    if (!state) return;
+    state.transitionRetryPending = NO;
+    state.transitionRetryElement = nil;
+    state.transitionRetryWindow = nil;
+    state.transitionRetrySnapshot = nil;
+}
 static BOOL ICRHasVisibleShortcut(void) {
     for (UIView *host in ICRHosts.allObjects) {
         ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
@@ -563,7 +644,21 @@ static UIView *ICRUniquePortal(UIView *host) {
         return;
     }
     if (self.busy) { self.pendingRestore = YES; return; }
-    if (!self.retryingTransition) ++self.transition;
+    // Explicit restoration cancels shortcut discovery, even inside a callback.
+    // Ordinary scenes retain their existing retry-in-progress exemption.
+    if (self.role == ICRShortcut || !self.retryingTransition) {
+        ++self.transition;
+        ICRCancelTransitionRetry(self);
+    }
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    @try { [self restoreNow]; }
+    @finally { [CATransaction commit]; ICRSchedulePointStatus(); }
+}
+- (void)restoreForVisibility {
+    // Only temporary invisibility may preserve an already scheduled shortcut
+    // ticket. Identity/window/snapshot/authorization loss always uses restore.
+    if (!NSThread.isMainThread || self.busy || ICRVisible(self.host) ||
+        !ICRCanPreserveTransitionRetry(self)) { [self restore]; return; }
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try { [self restoreNow]; }
     @finally { [CATransaction commit]; ICRSchedulePointStatus(); }
@@ -620,7 +715,10 @@ static UIView *ICRUniquePortal(UIView *host) {
     }
     if (!ICRGate([settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue],
         ICRCurrent.frames != nil, identity, ICRStateActive(self), ICRVisible(host))) {
-        [self restore]; return;
+        if (!scene && !ICRVisible(host) && ICRCanPreserveTransitionRetry(self))
+            [self restoreForVisibility];
+        else [self restore];
+        return;
     }
     UIView *portal = scene ? ICRUniquePortal(host) : nil;
     if (scene && (!portal || (portal.hidden && !(self.portal.view == portal && self.portal.ownsHidden)) ||
@@ -740,6 +838,7 @@ static void ICRRetire(UIView *host, id element) {
     if (!host) return;
     ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
     if (state && state.element == element) {
+        ICRCancelTransitionRetry(state);
         [state restore]; state.element = nil;
         if (state.role == ICRShortcut) ICRRefreshShortcutScenes();
     }

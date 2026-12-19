@@ -3,6 +3,7 @@
 #import "ICDecorationMaterialController.h"
 #import "../Shared/ICDecorations.h"
 #import "../Shared/ICShared.h"
+#import "../Shared/ICBuildVersion.h"
 #import <Preferences/PSSpecifier.h>
 #import <Preferences/PSTableCell.h>
 #import <UIKit/UIKit.h>
@@ -103,6 +104,7 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
         @"leftScale":settings[@"ccLeftScale"] ?: @1,
         @"rightScale":settings[@"ccRightScale"] ?: @1
     };
+    report[@"reporter"] = @{ @"build":@IC_BUILD_VERSION, @"page":@"RecordingStyle" };
     report[@"runtime"] = runtime ?: @{ @"state":@"unavailable", @"reason":@"SpringBoard has not written recording-points-status.plist" };
     NSData *data = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:NULL];
     NSString *text = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"诊断生成失败";

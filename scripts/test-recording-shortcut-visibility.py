@@ -85,7 +85,7 @@ mutations = (
  ('transition retry', '!ICRStateActive(state)', '!ICRForeground'),
  ('handover', 'ICRRoleActive(scene, ICRForeground, ICRVisible(old.host), ICRHasShortcutForHost(old.host))', 'ICRForeground'),
  ('timer availability', 'ICRValidationLoading || (!ICRForeground && !ICRHasVisibleShortcut())', 'ICRValidationLoading || !ICRForeground'),
- ('identity fence', '!ICRMatches(state.element, NO)', '!state.element'),
+ ('identity fence', 'state.host != host || !ICRVisible(host) ||\n            !ICRMatches(state.element, NO)', 'state.host != host || !ICRVisible(host) ||\n            !state.element'),
  ('slot fence', 'leading.host == host || minimal.host == host', 'host != nil'),
  ('no blind retry', 'else if (valid && settingsMatch)', 'else if (valid)'),
  ('background event', 'ICRForeground = NO; ICRVisit(NO);', 'ICRForeground = NO; ICRVisit(YES);'),
