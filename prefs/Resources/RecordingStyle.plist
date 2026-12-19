@@ -242,7 +242,7 @@
 			<key>label</key>
 			<string>快捷录屏同步素材</string>
 			<key>footerText</key>
-			<string>开启后快捷录屏入口同步使用本页录屏点素材；关闭后恢复系统原录屏点，不影响正常录屏副岛。需启用录屏点样式并已选择素材。</string>
+			<string>开启后快捷录屏点同步使用其他录屏点当前素材；关闭后恢复快捷点原样，不改变其他录屏点、左右缩放或偏移。需启用录屏点样式并已选择素材。</string>
 			<key>key</key>
 			<string>recordingShortcutSyncMaterial</string>
 			<key>default</key>

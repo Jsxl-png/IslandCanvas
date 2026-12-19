@@ -56,7 +56,7 @@ for old, new in (
      'bool shortcutSyncMaterial = settings && settings->shortcutSyncMaterial;'),
     ('![snapshot.settings[@"recordingShortcutSyncMaterial"] boolValue]',
      '!snapshot->settings->shortcutSyncMaterial'),
-    ('ICRVisitShortcutRelated(YES);', '++shortcutRestores; if (visibleShortcut) ++sceneRestores;'),
+    ('ICRVisitShortcut(YES);', '++shortcutRestores;'),
     ('ICRVisitShortcutRelated(NO);', '++shortcutRetries; if (visibleShortcut) ++sceneInstalls;'),
     ('ICRAttemptPillHooks();', '((void)0);'),
     ('ICRCleanupInvisibleShortcutHosts();', '((void)0);'),
@@ -164,17 +164,23 @@ int main() {
     publish(); idle(); assert(ICRCurrent && ICRCurrent->settings==&A && installs==1);
     puts("PASS silent recovery, no-selection and slow startup");
 
-    // Shortcut off restores only that host role immediately and fences the
-    // old settings snapshot until a generation-checked replacement commits.
-    config=&shortcutOff; int priorShortcutRestores=shortcutRestores;
-    ICRReload(); auth();
+    // Shortcut off restores only the independent shortcut point and fences
+    // the old settings snapshot until a generation-checked replacement commits.
+    visibleShortcut=true; int priorShortcutRestores=shortcutRestores;
+    int priorSceneRestores=sceneRestores;
+    config=&shortcutOff; ICRReload(); auth();
+    assert(decode.empty() && timer.size()==1); // control authorization ran before decode start
     assert(ICRCurrent && ICRShortcutMaterialRevoked && shortcutRestores==priorShortcutRestores+1);
+    assert(sceneRestores==priorSceneRestores); // even a visible shortcut never visits ordinary scenes
     assert(ICRShortcutMaterialAllowed(1,0,0,ICRShortcutMaterialRevoked));
+    assert(ICRShortcutMaterialAllowed(1,1,1,ICRShortcutMaterialRevoked));
     assert(!ICRShortcutMaterialAllowed(0,0,1,ICRShortcutMaterialRevoked));
     fire(); publish(); idle();
     assert(ICRCurrent && ICRCurrent->settings==&shortcutOff && ICRShortcutMaterialRevoked);
     config=&A; ICRReload(); auth();
-    assert(ICRShortcutMaterialRevoked); // stale snapshot cannot reopen shortcut yet
+    assert(ICRShortcutMaterialRevoked); // old YES snapshot/latch still blocks shortcut before publication
+    assert(!ICRShortcutMaterialAllowed(0,1,1,ICRShortcutMaterialRevoked));
+    assert(ICRShortcutMaterialAllowed(1,0,0,ICRShortcutMaterialRevoked));
     fire(); publish(); idle();
     assert(ICRCurrent && ICRCurrent->settings==&A && !ICRShortcutMaterialRevoked);
     assert(ICRShortcutMaterialAllowed(0,0,1,ICRShortcutMaterialRevoked));
@@ -229,14 +235,24 @@ int main() {
     visibleShortcut=true; int priorRetries=shortcutRetries;
     ICRValidateMaterial(); run(validation); run(mainQueue); idle();
     assert(ICRCurrent && shortcutRetries==priorRetries+1);
-    // Lost OFF notification must still restore the shortcut in the background.
+    // Lost OFF notification must still restore the shortcut in the background,
+    // without visiting either ordinary scene even when the pill is visible.
+    int bgPillRestores=shortcutRestores, bgSceneRestores=sceneRestores;
     config=&shortcutOff; ICRValidateMaterial(); run(validation); run(mainQueue);
-    auth(); assert(ICRShortcutMaterialRevoked); fire(); publish(); idle();
+    auth(); assert(ICRShortcutMaterialRevoked);
+    assert(shortcutRestores==bgPillRestores+1 && sceneRestores==bgSceneRestores);
+    assert(ICRShortcutMaterialAllowed(1,1,0,ICRShortcutMaterialRevoked));
+    assert(!ICRShortcutMaterialAllowed(0,1,1,ICRShortcutMaterialRevoked));
+    fire(); publish(); idle();
     assert(ICRCurrent && ICRCurrent->settings==&shortcutOff);
     // Lost re-enable notification commits a new snapshot, not an old on-frame.
     config=&A; ICRValidateMaterial(); run(validation); run(mainQueue); auth();
-    assert(ICRShortcutMaterialRevoked); fire(); publish(); idle();
+    assert(ICRShortcutMaterialRevoked);
+    assert(!ICRShortcutMaterialAllowed(0,0,1,ICRShortcutMaterialRevoked));
+    assert(ICRShortcutMaterialAllowed(1,0,0,ICRShortcutMaterialRevoked));
+    fire(); publish(); idle();
     assert(ICRCurrent && !ICRShortcutMaterialRevoked);
+    assert(ICRShortcutMaterialAllowed(0,0,1,ICRShortcutMaterialRevoked));
     // Material deletion and missing-snapshot recovery use the same bounded
     // queues with no foreground wake-up and do not spin while decode is busy.
     available=false; ICRValidateMaterial(); run(validation); run(mainQueue);

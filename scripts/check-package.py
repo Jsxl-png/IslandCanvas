@@ -155,7 +155,7 @@ def check(scheme, deb):
         arch = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Architecture'], text=True).strip()
         version = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip()
         description = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Description'], text=True).strip()
-        require(version == '0.1.3', ('Wrong Debian version', version))
+        require(version == '0.1.4', ('Wrong Debian version', version))
         require(description == '灵动岛音乐样式美化插件，支持图片与 GIF 素材、专辑样式、录屏点样式、视频背景及通知弹幕，可在系统设置中独立配置。',
                 ('Wrong Chinese package description', description))
         require(arch == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), arch)
@@ -186,8 +186,8 @@ def check(scheme, deb):
         require('expandedEnabled' in keys and 'expandedMode' not in keys and all(k.startswith('expanded') for k in keys), 'Expanded keys not isolated')
         entry_filter = plistlib.loads((library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist').read_bytes())
         require(set(entry_filter['Filter']['Bundles']) == {'com.apple.springboard', 'com.apple.MediaRemoteUI'}, 'Incorrect process filter')
-        require(info['CFBundleShortVersionString'] == '0.1.3', 'Wrong Preferences display version')
-        require(info['CFBundleVersion'] == '26', 'Wrong Preferences build')
+        require(info['CFBundleShortVersionString'] == '0.1.4', 'Wrong Preferences display version')
+        require(info['CFBundleVersion'] == '27', 'Wrong Preferences build')
         for marker in (b'ICExpandedState', b'ICExpandedMediaView', b'MRUActivityNowPlayingView', b'bridge-request.plist'):
             for binary in macho_slices(dylib.read_bytes()):
                 require(marker in binary, ('Expanded integration missing in slice', marker))

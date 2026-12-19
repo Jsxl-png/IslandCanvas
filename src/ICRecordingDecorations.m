@@ -58,10 +58,10 @@ static int ICRRoleActive(int scene, int foreground, int visible, int shortcutSes
 }
 static int ICRShortcutMaterialAllowed(int scene, int shortcutSession,
                                      int shortcutSyncMaterial, int revoked) {
-    // The toggle gates the pill at all times and paired scene roles only while
-    // a verified shortcut recording pill is present. Ordinary scenes bypass it.
-    return scene ? (!shortcutSession || (shortcutSyncMaterial && !revoked)) :
-                   (shortcutSyncMaterial && !revoked);
+    // The shortcut point follows the material already used by other recording
+    // points. This switch never grants or revokes either left/right scene.
+    (void)shortcutSession;
+    return scene || (shortcutSyncMaterial && !revoked);
 }
 static int ICRAuthorizationAllows(int sourceReadable, int enabled, int recordingEnabled, int hasSelection) {
     return sourceReadable && enabled && recordingEnabled && hasSelection;
@@ -898,7 +898,7 @@ static void ICRCheckAuthorization(void) {
                 if (!authorized) ICRRevokeCurrent();
                 else if (!shortcutSyncMaterial) {
                     ICRShortcutMaterialRevoked = YES;
-                    ICRVisitShortcutRelated(YES);
+                    ICRVisitShortcut(YES);
                 }
             }
             if (ICRAuthorizationCheckQueued) ICRCheckAuthorization();

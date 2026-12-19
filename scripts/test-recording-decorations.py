@@ -128,18 +128,28 @@ checks = {
         'BOOL playbackSpeedMatch = ICRPlaybackSpeed(settings, compactPlaybackSpeed) == snapshot.playbackSpeed;' in validate and
         '[settings isEqualToDictionary:snapshot.settings] && playbackSpeedMatch' in validate and
         '(!valid || !settingsMatch)' in validate,
-    'only shortcut role follows the user material toggle; normal island scenes ignore it':
+    'only the shortcut material point follows the toggle; left/right scene material stays available':
         'static int ICRShortcutMaterialAllowed(int scene, int shortcutSession,' in helpers and
         'int shortcutSyncMaterial, int revoked)' in helpers and
-        'return scene ? (!shortcutSession || (shortcutSyncMaterial && !revoked)) :' in helpers and
+        '(void)shortcutSession;' in helpers and
+        'return scene || (shortcutSyncMaterial && !revoked);' in helpers and
         'if (!ICRShortcutMaterialAllowed(scene, shortcutSession,' in reconcile and
         'ICRShortcutMaterialRevoked))' in reconcile and
         'if (state.role != ICRShortcut) continue;' in text and
         'ICRShortcutMaterialRevoked = YES;' in authorization and
         'else if (!shortcutSyncMaterial)' in authorization and
         'ICRShortcutMaterialRevoked = snapshot != nil' in start and
-        'ICRVisitShortcutRelated(YES);' in authorization and
+        'ICRVisitShortcut(YES);' in authorization and
+        'ICRVisitShortcutRelated(YES);' not in authorization and
         'ICRVisitRecordingScenes' in text,
+    'shortcut reuses current material without changing independent controls':
+        'if (overlay.frames != ICRCurrent.frames) overlay.frames = ICRCurrent.frames;' in reconcile and
+        'NSString *scaleKey = scene ? (self.role == ICRLeft ? @"ccLeftScale" : @"ccRightScale") : @"shortcutScale";' in reconcile and
+        'NSString *uuid = settings[@"recordingSelectedID"];' in start and
+        'settings[@"recordingSelectedID"] =' not in text and
+        'settings[@"ccLeftScale"] =' not in text and
+        'settings[@"ccRightScale"] =' not in text and
+        'settings[@"shortcutScale"] =' not in text,
     'reuse retires identity and both old slots': all(s in text for s in (
         'ICRRetire(host, stale.element)', '[state restore]; state.element = nil;',
         'if (leading.host == host)', 'if (minimal.host == host)')),
@@ -277,10 +287,9 @@ int main(void) {
  assert(!ICRRoleActive(1,0,1,0));
  assert(ICRRoleActive(1,0,1,1));
  assert(ICRShortcutMaterialAllowed(1,1,1,0));
- assert(!ICRShortcutMaterialAllowed(1,1,0,0));
- assert(ICRShortcutMaterialAllowed(1,0,0,0));
- assert(!ICRShortcutMaterialAllowed(0,0,0,0));
- assert(!ICRShortcutMaterialAllowed(0,1,1,1));
+ assert(ICRShortcutMaterialAllowed(1,0,1,0));
+ assert(ICRShortcutMaterialAllowed(0,1,1,0));
+ assert(!ICRShortcutMaterialAllowed(0,1,0,0));
  assert(ICRGate(1,1,1,1,1,1));
  assert(!ICRGate(0,1,1,1,1,1)); assert(!ICRGate(1,0,1,1,1,1));
  assert(!ICRGate(1,1,0,1,1,1)); assert(!ICRGate(1,1,1,0,1,1));

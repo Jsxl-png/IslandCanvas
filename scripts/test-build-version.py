@@ -15,7 +15,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED = ('0.1.3', 26, '0.1.3')
+EXPECTED = ('0.1.4', 27, '0.1.4')
 
 
 def read(path):
@@ -53,9 +53,9 @@ class BuildVersionContracts(unittest.TestCase):
         # Freeze all executable header content, not just three searchable tokens.
         self.assertEqual(header.split(), (
             '#ifndef IC_BUILD_VERSION_H #define IC_BUILD_VERSION_H '
-            '#define IC_BUILD_VERSION "0.1.3" '
-            '#define IC_BUILD_NUMBER 26u '
-            '#define IC_DEBIAN_VERSION "0.1.3" #endif').split())
+            '#define IC_BUILD_VERSION "0.1.4" '
+            '#define IC_BUILD_NUMBER 27u '
+            '#define IC_DEBIAN_VERSION "0.1.4" #endif').split())
         self.assertGreater(EXPECTED[1], 0)
         self.assertLessEqual(EXPECTED[1], 255)
 
@@ -141,8 +141,8 @@ class BuildVersionContracts(unittest.TestCase):
 #include "Shared/ICBuildVersion.h"
 #include "Shared/ICExpandedDiagnostics.h"
 int main(void) {
-    if (strcmp(IC_BUILD_VERSION, "0.1.3") || IC_BUILD_NUMBER != 26u ||
-        strcmp(IC_DEBIAN_VERSION, "0.1.3") || ICD_BUILD != IC_BUILD_NUMBER ||
+    if (strcmp(IC_BUILD_VERSION, "0.1.4") || IC_BUILD_NUMBER != 27u ||
+        strcmp(IC_DEBIAN_VERSION, "0.1.4") || ICD_BUILD != IC_BUILD_NUMBER ||
         ICD_BUILD == 0 || ICD_BUILD > 255) return 1;
     uint64_t p = ICDStagePacket(1000, ICD_BUILD, 0, 0, 0, 0, 0);
     if (!ICDValid(p, 0) || ((p >> 24) & 255u) != IC_BUILD_NUMBER) return 2;
@@ -164,7 +164,7 @@ int main(void) {
                     result = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual(result.stdout.strip(),
-                                     'compiled=0.1.3 build=26 debian=0.1.3 wire-build=26')
+                                     'compiled=0.1.4 build=27 debian=0.1.4 wire-build=27')
                     print('[' + optimization + '] ' + result.stdout.strip(), flush=True)
 
 

@@ -1,6 +1,6 @@
 Package: com.jsxl.islandcanvas
 Name: 鹏的灵动岛跳舞
-Version: 0.1.3
+Version: 0.1.4
 Architecture: iphoneos-arm64
 Description: 灵动岛音乐样式美化插件，支持图片与 GIF 素材、专辑样式、录屏点样式、视频背景及通知弹幕，可在系统设置中独立配置。
 Maintainer: Pgg

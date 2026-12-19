@@ -22,6 +22,7 @@ def contracts(text):
     reconcile = text.split('- (void)reconcileNow {', 1)[1].split('- (void)dealloc', 1)[0]
     active = body(text, 'ICRStateActive'); transition = body(text, 'ICRTransition')
     visible = body(text, 'ICRHasVisibleShortcut'); validate = body(text, 'ICRValidateMaterial')
+    authorization = body(text, 'ICRCheckAuthorization')
     binding = body(text, 'ICRBind'); install = body(text, 'ICRInstall')
     return all((
         'return foreground || (visible && (!scene || shortcutSession));' in body(text, 'ICRRoleActive'),
@@ -47,7 +48,10 @@ def contracts(text):
         'ICRAttemptPillHooks();' in install,
         text.count('ICRHook(@"') == 5,
         'ICRShortcutMaterialAllowed(scene, shortcutSession,' in reconcile,
-        'ICRVisitShortcutRelated(YES);' in text,
+        '(void)shortcutSession;' in body(text, 'ICRShortcutMaterialAllowed'),
+        'return scene || (shortcutSyncMaterial && !revoked);' in body(text, 'ICRShortcutMaterialAllowed'),
+        'ICRVisitShortcut(YES);' in authorization,
+        'ICRVisitShortcutRelated(YES);' not in authorization,
         'ICRVisitRecordingScenes(restore);' in body(text, 'ICRVisitShortcutRelated'),
         'ICRRefreshShortcutScenes' in text,
         'UIScreen *screen=sceneHost.window.screen;' in body(text, 'ICRHasShortcutForHost'),
@@ -112,11 +116,12 @@ int main(void) {
   int roleActive=ICRRoleActive(scene,fg,visible,shortcutSession);
   int actual=ICRGate(enabled,recording,frames,identity,roleActive,visible) &&
              ICRShortcutMaterialAllowed(scene,shortcutSession,on,revoked);
-  int allowed = scene ? (!shortcutSession || (on && !revoked)) : (on && !revoked);
+  int allowed = scene || (on && !revoked);
   int expected=enabled && recording && frames && identity && visible && roleActive && allowed;
   assert(!!actual == !!expected);
   if (!scene && shortcutSession) assert(roleActive == (fg || visible));
-  if (scene && !shortcutSession) assert(allowed);
+  if (scene) assert(allowed); // Left/right material ignores toggle and revoke latch.
+  else assert(allowed == (on && !revoked)); // Only the independent shortcut point is gated.
   if (actual) assert(!ICRNeedsRestore(0,1,1,1,roleActive));
   assert(ICRNeedsRestore(1,1,1,1,roleActive));
   assert(ICRNeedsRestore(0,0,1,1,roleActive));
@@ -124,16 +129,20 @@ int main(void) {
   assert(ICRNeedsRestore(0,1,1,0,roleActive));
   ++cases;
  }
- // A visible background shortcut pill and its paired main/sub-island scenes
- // stay active; ordinary scenes only gain this path when the pill is present.
+ // A visible background shortcut remains subject to its independent role and
+ // identity/visibility gates, while the material switch touches only that point.
  assert(ICRRoleActive(0,0,1,0));
  assert(ICRRoleActive(1,0,1,1));
  assert(!ICRRoleActive(1,0,1,0));
- assert(ICRShortcutMaterialAllowed(1,1,1,0));
- assert(!ICRShortcutMaterialAllowed(1,1,0,0));
- assert(ICRShortcutMaterialAllowed(1,0,0,0));
- assert(!ICRShortcutMaterialAllowed(0,0,0,0));
+ assert(ICRShortcutMaterialAllowed(1,1,0,1));
+ assert(ICRShortcutMaterialAllowed(1,0,0,1));
+ assert(ICRShortcutMaterialAllowed(0,1,1,0));
+ assert(!ICRShortcutMaterialAllowed(0,1,0,0));
+ assert(!ICRShortcutMaterialAllowed(0,0,1,1));
+ assert(ICRGate(1,1,1,1,1,1));
  assert(!ICRGate(1,1,1,1,0,1));
+ assert(!ICRGate(1,1,1,0,1,1));
+ assert(!ICRGate(1,1,1,1,1,0));
  printf("PASS %u exhaustive shortcut/session/scene combinations\n",cases);
 }
 '''
