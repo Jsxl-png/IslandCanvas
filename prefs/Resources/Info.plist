@@ -12,6 +12,6 @@
 <key>CFBundlePackageType</key><string>BNDL</string>
 <key>MinimumOSVersion</key><string>16.0</string>
 <key>LSApplicationQueriesSchemes</key><array><string>filza</string></array>
-<key>CFBundleShortVersionString</key><string>0.1.4</string>
-<key>CFBundleVersion</key><string>27</string>
+<key>CFBundleShortVersionString</key><string>0.1.5</string>
+<key>CFBundleVersion</key><string>28</string>
 </dict></plist>

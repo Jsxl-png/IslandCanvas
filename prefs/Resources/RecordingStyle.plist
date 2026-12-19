@@ -256,6 +256,14 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>查看录屏点诊断 / 复制</string>
+			<key>action</key>
+			<string>showRecordingPointDiagnostics</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSStaticTextCell</string>
 			<key>label</key>
 			<string>快捷入口缩放</string>

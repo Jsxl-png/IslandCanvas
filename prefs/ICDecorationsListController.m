@@ -2,6 +2,7 @@
 #import "ICDecorationsListController.h"
 #import "ICDecorationMaterialController.h"
 #import "../Shared/ICDecorations.h"
+#import "../Shared/ICShared.h"
 #import <Preferences/PSSpecifier.h>
 #import <Preferences/PSTableCell.h>
 #import <UIKit/UIKit.h>
@@ -89,6 +90,29 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
 
 @implementation ICDecorationsListController
 - (NSString *)pageName { return @"RecordingStyle"; }
+- (void)showRecordingPointDiagnostics {
+    NSString *path = [ICRootDirectory() stringByAppendingPathComponent:@"recording-points-status.plist"];
+    NSDictionary *runtime = [NSDictionary dictionaryWithContentsOfFile:path];
+    NSDictionary *settings = self.decorationSnapshot ?: ICDecorationDefaults();
+    NSMutableDictionary *report = [NSMutableDictionary dictionary];
+    report[@"settings"] = @{
+        @"recordingEnabled":@([settings[@"recordingEnabled"] boolValue]),
+        @"syncMaterial":@([settings[@"recordingShortcutSyncMaterial"] boolValue]),
+        @"selected":@([settings[@"recordingSelectedID"] length] != 0),
+        @"shortcutScale":settings[@"shortcutScale"] ?: @1,
+        @"leftScale":settings[@"ccLeftScale"] ?: @1,
+        @"rightScale":settings[@"ccRightScale"] ?: @1
+    };
+    report[@"runtime"] = runtime ?: @{ @"state":@"unavailable", @"reason":@"SpringBoard has not written recording-points-status.plist" };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:NULL];
+    NSString *text = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"诊断生成失败";
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"录屏点诊断" message:text preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"复制诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        UIPasteboard.generalPasteboard.string = text;
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
 - (NSMutableArray *)specifiers {
     if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:self.pageName target:self];
     return _specifiers;

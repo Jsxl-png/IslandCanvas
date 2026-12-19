@@ -22,6 +22,7 @@ extern void MSHookMessageEx(Class target, SEL selector, IMP replacement, IMP *or
 #import "../Shared/ICDeviceSupport.h"
 #import "../Shared/ICDecorationMedia.h"
 #import "../Shared/ICRecordingPlayback.h"
+#import "../Shared/ICBuildVersion.h"
 
 // BEGIN PORTABLE RECORDING HELPERS
 static int ICRActor(const char *bundle, const char *process, const char *executable,
@@ -182,6 +183,8 @@ static BOOL ICRStateActive(ICRState *state);
 static void ICRRefreshShortcutScenes(void);
 static void ICRVisitShortcutRelated(BOOL restore);
 static void ICRAttemptPillHooks(void);
+static Class ICRNativeClass(id object);
+static void ICRSchedulePointStatus(void);
 static ICRSnapshot *ICRCurrent;
 @interface ICRBinding : NSObject
 @property(nonatomic, weak) UIView *host;
@@ -217,7 +220,75 @@ static ICRSnapshot *ICRCurrent;
 - (void)restoreNow;
 @property(nonatomic) BOOL retryingTransition;
 @property(nonatomic) NSUInteger transition;
+@property(nonatomic) NSUInteger materialGeneration;
 @end
+
+// The shortcut point must consume the frames actually installed on one of the
+// ordinary recording points. ICRCurrent is the fallback for a shortcut that
+// appears before either scene getter has produced a host.
+static ICDecorationFrames *ICRShortcutMaterialFrames(void) {
+    ICDecorationFrames *frames = nil;
+    for (UIView *candidate in ICRHosts.allObjects) {
+        ICRState *state = objc_getAssociatedObject(candidate, &ICRStateKey);
+        if (!state || (state.role != ICRLeft && state.role != ICRRight) ||
+            !state.overlay.frames) continue;
+        if (frames && frames != state.overlay.frames) return ICRCurrent.frames;
+        frames = state.overlay.frames;
+    }
+    return frames ?: ICRCurrent.frames;
+}
+static NSString *ICRPointRoleName(ICRRole role) {
+    return role == ICRShortcut ? @"shortcut" : (role == ICRLeft ? @"cc-left" : @"cc-right");
+}
+static NSDictionary *ICRPointStatusSnapshot(void) {
+    NSMutableArray *points = [NSMutableArray array];
+    for (UIView *host in ICRHosts.allObjects) {
+        ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
+        if (!state) continue;
+        BOOL scene = state.role != ICRShortcut;
+        NSDictionary *settings = ICRCurrent.settings ?: @{};
+        BOOL toggle = [settings[@"recordingShortcutSyncMaterial"] boolValue];
+        BOOL allowed = ICRShortcutMaterialAllowed(scene, ICRHasShortcutForHost(host), toggle, ICRShortcutMaterialRevoked);
+        BOOL frameMatch = state.overlay.frames && ICRCurrent.frames && state.overlay.frames == ICRCurrent.frames;
+        [points addObject:@{
+            @"role":ICRPointRoleName(state.role),
+            @"bound":@(state.element != nil),
+            @"identifierMatched":@(state.element && ICRMatches(state.element, scene)),
+            @"hostClass":NSStringFromClass(ICRNativeClass(host)) ?: @"unknown",
+            @"visible":@(ICRVisible(host)), @"windowAttached":@(host.window != nil),
+            @"overlayAttached":@(state.overlay.superview == host),
+            @"overlayActive":@(state.overlay.active),
+            @"frameCount":@(state.overlay.frames.images.count),
+            @"framesMatchCurrent":@(frameMatch), @"allowed":@(allowed),
+            @"active":@(ICRStateActive(state)),
+            @"shortcutSyncMaterial":@(toggle),
+            @"scale":@(scene ? [settings[state.role == ICRLeft ? @"ccLeftScale" : @"ccRightScale"] doubleValue] : [settings[@"shortcutScale"] doubleValue])
+        }];
+    }
+    return @{ @"schema":@1, @"timestamp":@([NSDate date].timeIntervalSince1970),
+        @"build":@IC_BUILD_VERSION, @"hookLeading":@(ICRPillLeadingHookInstalled),
+        @"hookMinimal":@(ICRPillMinimalHookInstalled), @"generation":@(ICRGeneration),
+        @"shortcutMaterialRevoked":@(ICRShortcutMaterialRevoked),
+        @"selected":@(ICRCurrent.settings[@"recordingSelectedID"] != nil &&
+                      [ICRCurrent.settings[@"recordingSelectedID"] length] != 0),
+        @"points":points };
+}
+static void ICRSchedulePointStatus(void) {
+    if (!NSThread.isMainThread || !ICRControlQueue) return;
+    static BOOL queued;
+    if (queued) return;
+    queued = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        queued = NO;
+        NSDictionary *record = ICRPointStatusSnapshot();
+        dispatch_async(ICRControlQueue, ^{
+            NSString *path = [ICRootDirectory() stringByAppendingPathComponent:@"recording-points-status.plist"];
+            NSData *data = [NSPropertyListSerialization dataWithPropertyList:record
+                format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
+            if (data.length && data.length <= 16384) [data writeToFile:path options:NSDataWritingAtomic error:NULL];
+        });
+    });
+}
 
 @implementation ICRPortal
 - (void)restore {
@@ -495,7 +566,7 @@ static UIView *ICRUniquePortal(UIView *host) {
     if (!self.retryingTransition) ++self.transition;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try { [self restoreNow]; }
-    @finally { [CATransaction commit]; }
+    @finally { [CATransaction commit]; ICRSchedulePointStatus(); }
 }
 - (void)restoreNow {
     self.pendingRestore = NO;
@@ -525,7 +596,7 @@ static UIView *ICRUniquePortal(UIView *host) {
     if (!NSThread.isMainThread || self.busy) return;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try { [self reconcileNow]; }
-    @finally { [CATransaction commit]; }
+    @finally { [CATransaction commit]; ICRSchedulePointStatus(); }
 }
 - (void)reconcileNow {
     UIView *host = self.host; BOOL scene = self.role != ICRShortcut;
@@ -591,7 +662,13 @@ static UIView *ICRUniquePortal(UIView *host) {
     overlay.center = CGPointMake(CGRectGetMidX(host.bounds) + offset, CGRectGetMidY(host.bounds));
     if (overlay.playbackSpeed != expectedSnapshot.playbackSpeed) overlay.playbackSpeed = expectedSnapshot.playbackSpeed;
     overlay.alpha = MAX(.25, [settings[@"recordingOpacity"] doubleValue]);
-    if (overlay.frames != ICRCurrent.frames) overlay.frames = ICRCurrent.frames;
+    ICDecorationFrames *materialFrames = scene ? ICRCurrent.frames : ICRShortcutMaterialFrames();
+    if (!materialFrames) { [self restore]; return; }
+    if (overlay.frames != materialFrames || (!scene && self.materialGeneration != ICRGeneration)) {
+        overlay.frames = nil;
+        overlay.frames = materialFrames;
+    }
+    self.materialGeneration = ICRGeneration;
     NSInteger direction = [settings[@"rotationDirection"] integerValue];
     double spin = [settings[@"rotationSpeed"] doubleValue], beat = [settings[@"heartbeatSpeed"] doubleValue];
     BOOL heartbeat = [settings[@"heartbeatEnabled"] boolValue];

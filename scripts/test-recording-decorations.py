@@ -143,13 +143,21 @@ checks = {
         'ICRVisitShortcutRelated(YES);' not in authorization and
         'ICRVisitRecordingScenes' in text,
     'shortcut reuses current material without changing independent controls':
-        'if (overlay.frames != ICRCurrent.frames) overlay.frames = ICRCurrent.frames;' in reconcile and
+        'ICRShortcutMaterialFrames()' in reconcile and
+        'if (overlay.frames != materialFrames || (!scene && self.materialGeneration != ICRGeneration))' in reconcile and
         'NSString *scaleKey = scene ? (self.role == ICRLeft ? @"ccLeftScale" : @"ccRightScale") : @"shortcutScale";' in reconcile and
         'NSString *uuid = settings[@"recordingSelectedID"];' in start and
         'settings[@"recordingSelectedID"] =' not in text and
         'settings[@"ccLeftScale"] =' not in text and
         'settings[@"ccRightScale"] =' not in text and
         'settings[@"shortcutScale"] =' not in text,
+    'recording point diagnostics cover all roles and frame match':
+        'recording-points-status.plist' in text and
+        'ICRPointStatusSnapshot' in text and
+        'ICRPointRoleName' in text and
+        'framesMatchCurrent' in text and
+        'hookLeading' in text and 'hookMinimal' in text and
+        'showRecordingPointDiagnostics' in (ROOT / 'prefs/Resources/RecordingStyle.plist').read_text(),
     'reuse retires identity and both old slots': all(s in text for s in (
         'ICRRetire(host, stale.element)', '[state restore]; state.element = nil;',
         'if (leading.host == host)', 'if (minimal.host == host)')),
