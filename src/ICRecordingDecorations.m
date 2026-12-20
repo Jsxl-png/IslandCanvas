@@ -425,6 +425,7 @@ static void ICRTransition(ICRState *state) {
     __weak UIWindow *window = state.host.window;
     static const int waits[] = {0, 32, 150, 400, 1000, 2000};
     NSUInteger count = shortcut ? sizeof(waits) / sizeof(waits[0]) : 3;
+    // Ordinary recording scenes retain the legacy effective bound: i < 3.
     for (NSUInteger i = 0; i < count; ++i) {
         int64_t wait = waits[i] * NSEC_PER_MSEC;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,wait),dispatch_get_main_queue(), ^{
