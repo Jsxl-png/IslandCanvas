@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute extracted 0.1.6 shortcut retry control flow on a C++ host.
+"""Execute extracted 0.1.8 shortcut retry control flow on a C++ host.
 
 No SDK or Objective-C runtime is required. ICRTransition, activity/visibility
 helpers, restore/reconcile wrappers and the COMPLETE reconcileNow admission
@@ -78,6 +78,13 @@ def adapt(text):
         ("expectedSnapshot.settings", "settingsOf(expectedSnapshot)"),
         ("ICRCurrent.settings", "settingsOf(ICRCurrent)"),
         ("ICRCurrent.frames", "framesOf(ICRCurrent)"),
+        ('NSDate.date.timeIntervalSince1970', '(clockNS / 1e9)'),
+        ('reason.length', '(reason && *reason)'),
+        ('NSString *reason', 'const char *reason'),
+        ('@"new-transition"', '"new-transition"'),
+        ('@"deadline"', '"deadline"'),
+        ('@"explicit-restore"', '"explicit-restore"'),
+        ('@"retire"', '"retire"'),
     ):
         text = text.replace(old, new)
     for name in ("leading", "minimal", "l", "r"):
@@ -106,7 +113,8 @@ def program(source):
     fragments = []
     state_methods = source[source.index("@implementation ICRState"):]
     for signature in ("static BOOL ICRVisible(", "static BOOL ICRHasShortcutForHost(",
-                      "static BOOL ICRStateActive(", "static BOOL ICRCanPreserveTransitionRetry(",
+                      "static BOOL ICRStateActive(", "static void ICRRememberVisibility(",
+                      "static BOOL ICRCanPreserveTransitionRetry(",
                       "static void ICRCancelTransitionRetry(", "- (void)restore {",
                       "- (void)restoreForVisibility {", "- (void)reconcile {", "- (void)reconcileNow {",
                       "static void ICRTransition("):
@@ -163,6 +171,8 @@ struct ICRState {
     Element *transitionRetryElement=nullptr;
     UIWindow *transitionRetryWindow=nullptr;
     ICRSnapshot *transitionRetrySnapshot=nullptr;
+    double lastHierarchyVisibleAt=0, lastRetryCancelAt=0;
+    const char *lastRetryCancelReason=nullptr;
     bool displayed=false; NSUInteger transition=0;
     int reconciles=0, restores=0, applies=0;
 };

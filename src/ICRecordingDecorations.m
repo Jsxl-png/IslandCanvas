@@ -181,7 +181,7 @@ static BOOL ICRHasVisibleShortcut(void);
 static BOOL ICRHasShortcutForHost(UIView *host);
 static BOOL ICRStateActive(ICRState *state);
 static BOOL ICRCanPreserveTransitionRetry(ICRState *state);
-static void ICRCancelTransitionRetry(ICRState *state);
+static void ICRCancelTransitionRetry(ICRState *state, NSString *reason);
 static void ICRRefreshShortcutScenes(void);
 static void ICRVisitShortcutRelated(BOOL restore);
 static void ICRAttemptPillHooks(void);
@@ -228,6 +228,9 @@ static ICRSnapshot *ICRCurrent;
 @property(nonatomic, weak) ICRSnapshot *transitionRetrySnapshot;
 @property(nonatomic) NSUInteger transition;
 @property(nonatomic) NSUInteger materialGeneration;
+@property(nonatomic) NSTimeInterval lastHierarchyVisibleAt;
+@property(nonatomic, copy) NSString *lastRetryCancelReason;
+@property(nonatomic) NSTimeInterval lastRetryCancelAt;
 @end
 
 // The shortcut point must consume the frames actually installed on one of the
@@ -244,18 +247,71 @@ static ICDecorationFrames *ICRShortcutMaterialFrames(void) {
     }
     return frames ?: ICRCurrent.frames;
 }
-static NSString *ICRVisibilityReason(UIView *view) {
-    if (!view.window) return @"no-window";
-    if (!isfinite(view.bounds.origin.x) || !isfinite(view.bounds.origin.y)) return @"nonfinite-origin";
-    if (!isfinite(view.bounds.size.width)) return @"nonfinite-width";
-    if (!isfinite(view.bounds.size.height)) return @"nonfinite-height";
-    if (view.bounds.size.width <= 0) return @"zero-width";
-    if (view.bounds.size.height <= 0) return @"zero-height";
-    for (UIView *v = view; v; v = v.superview) {
-        if (v.hidden) return v == view ? @"host-hidden" : @"ancestor-hidden";
-        if (!isfinite(v.alpha) || v.alpha <= .001) return v == view ? @"host-alpha" : @"ancestor-alpha";
+static BOOL ICRVisibilityProbe(UIView *view, NSString **reasonOut,
+                                UIView **failureOut, NSUInteger *depthOut) {
+    if (reasonOut) *reasonOut = @"unknown";
+    if (failureOut) *failureOut = nil;
+    if (depthOut) *depthOut = NSNotFound;
+    if (!view) {
+        if (reasonOut) *reasonOut = @"no-view";
+        return NO;
     }
-    return @"visible";
+    if (!view.window) {
+        if (reasonOut) *reasonOut = @"no-window";
+        if (failureOut) *failureOut = view;
+        if (depthOut) *depthOut = 0;
+        return NO;
+    }
+    if (!isfinite(view.bounds.origin.x) || !isfinite(view.bounds.origin.y)) {
+        if (reasonOut) *reasonOut = @"nonfinite-origin";
+        if (failureOut) *failureOut = view;
+        if (depthOut) *depthOut = 0;
+        return NO;
+    }
+    if (!isfinite(view.bounds.size.width)) {
+        if (reasonOut) *reasonOut = @"nonfinite-width";
+        if (failureOut) *failureOut = view;
+        if (depthOut) *depthOut = 0;
+        return NO;
+    }
+    if (!isfinite(view.bounds.size.height)) {
+        if (reasonOut) *reasonOut = @"nonfinite-height";
+        if (failureOut) *failureOut = view;
+        if (depthOut) *depthOut = 0;
+        return NO;
+    }
+    if (view.bounds.size.width <= 0) {
+        if (reasonOut) *reasonOut = @"zero-width";
+        if (failureOut) *failureOut = view;
+        if (depthOut) *depthOut = 0;
+        return NO;
+    }
+    if (view.bounds.size.height <= 0) {
+        if (reasonOut) *reasonOut = @"zero-height";
+        if (failureOut) *failureOut = view;
+        if (depthOut) *depthOut = 0;
+        return NO;
+    }
+    NSUInteger depth = 0;
+    for (UIView *v = view; v; v = v.superview, ++depth) {
+        if (v.hidden) {
+            if (reasonOut) *reasonOut = v == view ? @"host-hidden" : @"ancestor-hidden";
+            if (failureOut) *failureOut = v;
+            if (depthOut) *depthOut = depth;
+            return NO;
+        }
+        if (!isfinite(v.alpha) || v.alpha <= .001) {
+            if (reasonOut) *reasonOut = v == view ? @"host-alpha" : @"ancestor-alpha";
+            if (failureOut) *failureOut = v;
+            if (depthOut) *depthOut = depth;
+            return NO;
+        }
+    }
+    if (reasonOut) *reasonOut = @"visible";
+    return YES;
+}
+static void ICRRememberVisibility(ICRState *state, UIView *host) {
+    if (state && ICRVisible(host)) state.lastHierarchyVisibleAt = NSDate.date.timeIntervalSince1970;
 }
 static id ICRPointDiagnosticNumber(CGFloat value) {
     return isfinite(value) ? @(value) : @"nonfinite";
@@ -273,12 +329,22 @@ static NSDictionary *ICRPointStatusSnapshot(void) {
         BOOL toggle = [settings[@"recordingShortcutSyncMaterial"] boolValue];
         BOOL allowed = ICRShortcutMaterialAllowed(scene, ICRHasShortcutForHost(host), toggle, ICRShortcutMaterialRevoked);
         BOOL frameMatch = state.overlay.frames && ICRCurrent.frames && state.overlay.frames == ICRCurrent.frames;
+        NSString *visibilityReason = nil; UIView *visibilityFailure = nil; NSUInteger visibilityFailureDepth = NSNotFound;
+        BOOL visible = ICRVisibilityProbe(host, &visibilityReason, &visibilityFailure, &visibilityFailureDepth);
+        NSString *failureClass = visibilityFailure ? (NSStringFromClass(ICRNativeClass(visibilityFailure)) ?: @"unknown") : @"";
+        id failureAlpha = visibilityFailure ? ICRPointDiagnosticNumber(visibilityFailure.alpha) : @"none";
+        BOOL failureHidden = visibilityFailure ? visibilityFailure.hidden : NO;
+        ICRRememberVisibility(state, host);
         [points addObject:@{
             @"role":ICRPointRoleName(state.role),
             @"bound":@(state.element != nil),
             @"identifierMatched":@(state.element && ICRMatches(state.element, scene)),
             @"hostClass":NSStringFromClass(ICRNativeClass(host)) ?: @"unknown",
-            @"visible":@(ICRVisible(host)), @"visibilityReason":ICRVisibilityReason(host),
+            @"visible":@(visible), @"visibilityReason":visibilityReason ?: @"unknown",
+            @"visibilityFailureClass":failureClass,
+            @"visibilityFailureDepth":@(visibilityFailure ? (NSInteger)visibilityFailureDepth : -1),
+            @"visibilityFailureAlpha":failureAlpha, @"visibilityFailureHidden":@(failureHidden),
+            @"lastHierarchyVisibleAt":@(state.lastHierarchyVisibleAt),
             @"boundsWidth":ICRPointDiagnosticNumber(host.bounds.size.width),
             @"boundsHeight":ICRPointDiagnosticNumber(host.bounds.size.height),
             @"alpha":ICRPointDiagnosticNumber(host.alpha), @"hidden":@(host.hidden),
@@ -289,6 +355,8 @@ static NSDictionary *ICRPointStatusSnapshot(void) {
             @"framesMatchCurrent":@(frameMatch), @"allowed":@(allowed),
             @"active":@(ICRStateActive(state)),
             @"retryPending":@(state.transitionRetryPending), @"transitionTicket":@(state.transition),
+            @"lastRetryCancelReason":state.lastRetryCancelReason ?: @"",
+            @"lastRetryCancelAt":@(state.lastRetryCancelAt),
             @"shortcutSyncMaterial":@(toggle),
             @"scale":@(scene ? [settings[state.role == ICRLeft ? @"ccLeftScale" : @"ccRightScale"] doubleValue] : [settings[@"shortcutScale"] doubleValue])
         }];
@@ -400,7 +468,7 @@ static void ICRTransition(ICRState *state) {
     if (!state || state.busy || !NSThread.isMainThread) return;
     // A new transition replaces any older retry window. Ordinary refreshes do
     // not call this function and are allowed to preserve a still-valid window.
-    ICRCancelTransitionRetry(state);
+    ICRCancelTransitionRetry(state, @"new-transition");
     [state reconcile];
     BOOL shortcut = state.role == ICRShortcut;
     // A bound shortcut may arrive before its first visible layout. Admission
@@ -441,7 +509,7 @@ static void ICRTransition(ICRState *state) {
                     now.retryingTransition = NO;
                 }
                 if (i + 1 == count && ticket == now.transition)
-                    ICRCancelTransitionRetry(now);
+                    ICRCancelTransitionRetry(now, @"deadline");
             }
         });
     }
@@ -608,8 +676,12 @@ static BOOL ICRCanPreserveTransitionRetry(ICRState *state) {
     return ICRShortcutMaterialAllowed(NO, ICRHasShortcutForHost(state.host),
         [settings[@"recordingShortcutSyncMaterial"] boolValue], ICRShortcutMaterialRevoked);
 }
-static void ICRCancelTransitionRetry(ICRState *state) {
+static void ICRCancelTransitionRetry(ICRState *state, NSString *reason) {
     if (!state) return;
+    if (state.transitionRetryPending && reason.length) {
+        state.lastRetryCancelReason = reason;
+        state.lastRetryCancelAt = NSDate.date.timeIntervalSince1970;
+    }
     state.transitionRetryPending = NO;
     state.transitionRetryElement = nil;
     state.transitionRetryWindow = nil;
@@ -649,7 +721,7 @@ static UIView *ICRUniquePortal(UIView *host) {
     // Ordinary scenes retain their existing retry-in-progress exemption.
     if (self.role == ICRShortcut || !self.retryingTransition) {
         ++self.transition;
-        ICRCancelTransitionRetry(self);
+        ICRCancelTransitionRetry(self, @"explicit-restore");
     }
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try { [self restoreNow]; }
@@ -696,6 +768,7 @@ static UIView *ICRUniquePortal(UIView *host) {
 }
 - (void)reconcileNow {
     UIView *host = self.host; BOOL scene = self.role != ICRShortcut;
+    ICRRememberVisibility(self, host);
     id expectedElement = self.element; ICRRole expectedRole = self.role;
     ICRSnapshot *expectedSnapshot = ICRCurrent;
     NSDictionary *settings = expectedSnapshot.settings;
@@ -839,7 +912,7 @@ static void ICRRetire(UIView *host, id element) {
     if (!host) return;
     ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
     if (state && state.element == element) {
-        ICRCancelTransitionRetry(state);
+        ICRCancelTransitionRetry(state, @"retire");
         [state restore]; state.element = nil;
         if (state.role == ICRShortcut) ICRRefreshShortcutScenes();
     }

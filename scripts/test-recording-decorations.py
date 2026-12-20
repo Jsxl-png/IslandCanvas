@@ -157,7 +157,16 @@ checks = {
         'ICRPointRoleName' in text and
         'framesMatchCurrent' in text and
         'hookLeading' in text and 'hookMinimal' in text and
-        'showRecordingPointDiagnostics' in (ROOT / 'prefs/Resources/RecordingStyle.plist').read_text(),
+        'ICRecordingRuntimeAssessment' in (ROOT / 'prefs/ICDecorationsListController.m').read_text() and
+        'runtimeBuildMatchesReporter' in (ROOT / 'prefs/ICDecorationsListController.m').read_text() and
+        'sampleAgeSeconds' in (ROOT / 'prefs/ICDecorationsListController.m').read_text() and
+        'freshnessReason' in (ROOT / 'prefs/ICDecorationsListController.m').read_text() and
+        'visibilityFailureClass' in text and
+        'visibilityFailureDepth' in text and
+        'lastHierarchyVisibleAt' in text and
+        'lastRetryCancelReason' in text and
+        'showRecordingPointDiagnostics' in (ROOT / 'prefs/Resources/RecordingStyle.plist').read_text() and
+        '当前已生效的同步素材' in (ROOT / 'prefs/Resources/RecordingStyle.plist').read_text(),
     'reuse retires identity and both old slots': all(s in text for s in (
         'ICRRetire(host, stale.element)', '[state restore]; state.element = nil;',
         'if (leading.host == host)', 'if (minimal.host == host)')),
