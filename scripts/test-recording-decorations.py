@@ -157,6 +157,10 @@ checks = {
         'ICRPointRoleName' in text and
         'framesMatchCurrent' in text and
         'hookLeading' in text and 'hookMinimal' in text and
+        'ICRecordingRuntimeAssessment' in (ROOT / 'prefs/ICDecorationsListController.m').read_text() and
+        'runtimeBuildMatchesReporter' in (ROOT / 'prefs/ICDecorationsListController.m').read_text() and
+        'sampleAgeSeconds' in (ROOT / 'prefs/ICDecorationsListController.m').read_text() and
+        'freshnessReason' in (ROOT / 'prefs/ICDecorationsListController.m').read_text() and
         'showRecordingPointDiagnostics' in (ROOT / 'prefs/Resources/RecordingStyle.plist').read_text(),
     'reuse retires identity and both old slots': all(s in text for s in (
         'ICRRetire(host, stale.element)', '[state restore]; state.element = nil;',

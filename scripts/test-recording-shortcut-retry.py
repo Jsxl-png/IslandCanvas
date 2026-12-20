@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute extracted 0.1.6 shortcut retry control flow on a C++ host.
+"""Execute extracted 0.1.7 shortcut retry control flow on a C++ host.
 
 No SDK or Objective-C runtime is required. ICRTransition, activity/visibility
 helpers, restore/reconcile wrappers and the COMPLETE reconcileNow admission

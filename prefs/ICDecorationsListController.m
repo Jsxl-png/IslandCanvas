@@ -89,11 +89,52 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
 - (void)presentPendingDecorationError;
 @end
 
+static BOOL ICFiniteDiagnosticNumber(id value) {
+    return [value isKindOfClass:NSNumber.class] && isfinite([value doubleValue]);
+}
+static NSDictionary *ICRecordingRuntimeAssessment(NSDictionary *runtime, NSString *reporterBuild) {
+    id schema = runtime[@"schema"];
+    id build = runtime[@"build"];
+    id timestamp = runtime[@"timestamp"];
+    BOOL schemaValid = [schema isKindOfClass:NSNumber.class] && [schema integerValue] == 1;
+    BOOL buildPresent = [build isKindOfClass:NSString.class] && [build length] != 0;
+    BOOL timestampValid = ICFiniteDiagnosticNumber(timestamp) && [timestamp doubleValue] > 0;
+    BOOL buildMatches = buildPresent && [build isEqualToString:reporterBuild];
+    NSString *state = !schemaValid || !buildPresent || !timestampValid ? @"invalid" :
+        (buildMatches ? @"available" : @"build-mismatch");
+    NSString *reason = !schemaValid ? @"schema-invalid" :
+        (!buildPresent ? @"runtime-build-missing" :
+        (!timestampValid ? @"timestamp-invalid" :
+        (buildMatches ? @"validated-fields-only" : @"runtime-build-differs-from-reporter")));
+    NSMutableDictionary *assessment = [@{
+        @"state":state, @"reason":reason,
+        @"schemaValid":@(schemaValid), @"reporterBuild":reporterBuild,
+        @"runtimeBuild":buildPresent ? build : @"",
+        @"runtimeBuildMatchesReporter":@(buildMatches),
+        @"timestampValid":@(timestampValid),
+        @"freshness":timestampValid ? @"unknown" : @"invalid",
+        @"freshnessReason":timestampValid ? @"event-driven-snapshot-has-no-heartbeat" : @"timestamp-missing-or-nonfinite"
+    } mutableCopy];
+    if (timestampValid) {
+        double age = NSDate.date.timeIntervalSince1970 - [timestamp doubleValue];
+        if (isfinite(age)) {
+            assessment[@"sampleAgeSeconds"] = @(age);
+            if (age < -300) assessment[@"freshnessReason"] = @"clock-skew-or-future-timestamp";
+        }
+    }
+    return assessment;
+}
+
 @implementation ICDecorationsListController
 - (NSString *)pageName { return @"RecordingStyle"; }
 - (void)showRecordingPointDiagnostics {
     NSString *path = [ICRootDirectory() stringByAppendingPathComponent:@"recording-points-status.plist"];
-    NSDictionary *runtime = [NSDictionary dictionaryWithContentsOfFile:path];
+    BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:path];
+    NSError *readError = nil, *parseError = nil;
+    NSData *data = [NSData dataWithContentsOfFile:path options:0 error:&readError];
+    id propertyList = data ? [NSPropertyListSerialization propertyListWithData:data
+        options:NSPropertyListImmutable format:NULL error:&parseError] : nil;
+    NSDictionary *runtime = [propertyList isKindOfClass:NSDictionary.class] ? propertyList : nil;
     NSDictionary *settings = self.decorationSnapshot ?: ICDecorationDefaults();
     NSMutableDictionary *report = [NSMutableDictionary dictionary];
     report[@"settings"] = @{
@@ -104,10 +145,31 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
         @"leftScale":settings[@"ccLeftScale"] ?: @1,
         @"rightScale":settings[@"ccRightScale"] ?: @1
     };
-    report[@"reporter"] = @{ @"build":@IC_BUILD_VERSION, @"page":@"RecordingStyle" };
-    report[@"runtime"] = runtime ?: @{ @"state":@"unavailable", @"reason":@"SpringBoard has not written recording-points-status.plist" };
-    NSData *data = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:NULL];
-    NSString *text = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"诊断生成失败";
+    NSString *reporterBuild = @IC_BUILD_VERSION;
+    report[@"reporter"] = @{ @"build":reporterBuild, @"page":@"RecordingStyle" };
+    NSDictionary *assessment = nil;
+    NSDictionary *runtimeFallback = nil;
+    if (runtime) {
+        assessment = ICRecordingRuntimeAssessment(runtime, reporterBuild);
+    } else if (!data) {
+        NSString *reason = !exists ? @"missing-runtime-status" :
+            (readError ? @"runtime-status-read-failed" : @"runtime-status-empty");
+        assessment = @{ @"state":@"unavailable", @"reason":reason,
+            @"freshness":@"unknown", @"reporterBuild":reporterBuild };
+        runtimeFallback = @{ @"state":@"unavailable", @"reason":reason };
+    } else if (parseError) {
+        assessment = @{ @"state":@"invalid", @"reason":@"plist-invalid",
+            @"freshness":@"invalid", @"reporterBuild":reporterBuild };
+        runtimeFallback = @{ @"state":@"invalid", @"reason":@"plist-invalid" };
+    } else {
+        assessment = @{ @"state":@"invalid", @"reason":@"runtime-not-dictionary",
+            @"freshness":@"invalid", @"reporterBuild":reporterBuild };
+        runtimeFallback = @{ @"state":@"invalid", @"reason":@"runtime-not-dictionary" };
+    }
+    report[@"runtime"] = runtime ?: runtimeFallback;
+    report[@"runtimeAssessment"] = assessment;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:NULL];
+    NSString *text = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"诊断生成失败";
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"录屏点诊断" message:text preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"复制诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         UIPasteboard.generalPasteboard.string = text;
