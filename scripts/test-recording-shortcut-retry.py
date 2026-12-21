@@ -2,9 +2,9 @@
 """Execute extracted 0.1.8 shortcut retry control flow on a C++ host.
 
 No SDK or Objective-C runtime is required. ICRTransition, activity/visibility
-helpers, restore/reconcile wrappers and the COMPLETE reconcileNow admission
-prefix come from production. Only ObjC access/messages/blocks are adapted;
-the rendering tail is a counted fake apply. Dispatch uses a deterministic clock.
+helpers, exact bound-shortcut discovery, invisible cleanup, restore/reconcile
+wrappers and the COMPLETE reconcileNow admission prefix come from production.
+Only ObjC access/messages/blocks are adapted; the rendering tail is a counted fake apply. Dispatch uses a deterministic clock.
 Not a UIKit/ARC/thread, rendering, observer-delivery or device test. Objects stay
 alive: __weak is a raw, non-owning capture here (zeroing/deallocation is untested).
 The transaction stubs cannot throw; @try/@finally become sequential scopes.
@@ -113,11 +113,11 @@ def program(source):
     fragments = []
     state_methods = source[source.index("@implementation ICRState"):]
     for signature in ("static BOOL ICRVisible(", "static BOOL ICRHasShortcutForHost(",
-                      "static BOOL ICRStateActive(", "static void ICRRememberVisibility(",
+                      "static BOOL ICRHasBoundShortcut(", "static BOOL ICRStateActive(", "static void ICRRememberVisibility(",
                       "static BOOL ICRCanPreserveTransitionRetry(",
                       "static void ICRCancelTransitionRetry(", "- (void)restore {",
                       "- (void)restoreForVisibility {", "- (void)reconcile {", "- (void)reconcileNow {",
-                      "static void ICRTransition("):
+                      "static void ICRTransition(", "static void ICRCleanupInvisibleShortcutHosts("):
         body = extract(state_methods if signature.startswith("- (void)") else source, signature)
         if signature == "- (void)reconcileNow {":
             # All production identity, role/class, toggle/revoke, material,
@@ -199,6 +199,8 @@ static BOOL ICRMatches(Element *e, BOOL scene) {
 static BOOL ICRVisible(UIView *);
 static BOOL ICRHasShortcutForHost(UIView *);
 static BOOL ICRStateActive(ICRState *);
+static void ICRCancelTransitionRetry(ICRState *, const char *);
+static void restoreForVisibility(ICRState *);
 static void restoreState(ICRState *);
 static void reconcileGate(ICRState *);
 static void productionReconcile(ICRState *);
@@ -308,6 +310,38 @@ static void hiddenAndCancellation() {
       check(f.state.reconciles==calls && f.state.applies==0,"external restore cancellation"); }
     puts("PASS permanently invisible, retrying restore exemption and real external cancellation");
 }
+static void boundShortcutDiscovery() {
+    { Fixture f; f.host.window=nullptr;
+      check(ICRHasBoundShortcut(),"bound screen-recording getter remains discoverable before window attachment"); }
+    { Fixture f; f.element.leading.host=nullptr; f.element.minimal.host=&f.host;
+      check(ICRHasBoundShortcut(),"minimalView slot can independently bind shortcut host"); }
+    { Fixture f; f.element.leading.host=nullptr; f.element.minimal.host=nullptr;
+      check(!ICRHasBoundShortcut(),"unbound host must not create background discovery"); }
+    { Fixture f; f.state.role=ICRLeft;
+      check(!ICRHasBoundShortcut(),"ordinary scene must not enter shortcut-only refresh path"); }
+    { Fixture f; f.element.identifier="not-recording";
+      check(!ICRHasBoundShortcut(),"unrelated pill identity must not enter shortcut refresh path"); }
+    puts("PASS background discovery requires an exact bound recording shortcut slot");
+}
+static void invisibleCleanupPreservesOnlyValidTicket() {
+    { Fixture f; f.start(); f.countSix(); runTo(32); auto ticket=f.state.transition;
+      f.root.alpha=0; ICRCleanupInvisibleShortcutHosts();
+      check(f.state.transition==ticket && f.state.transitionRetryPending,
+            "temporary ancestor alpha cleanup must preserve valid shortcut ticket");
+      check(!f.state.displayed,"visibility cleanup must restore native pixels");
+      f.root.alpha=1; f.host.hidden=false; runTo(150);
+      check(f.state.applies==1 && f.state.displayed,"preserved ticket must recover when ancestor becomes visible"); }
+    { Fixture f; f.start(); f.countSix(); runTo(32); auto ticket=f.state.transition;
+      f.host.window=nullptr; ICRCleanupInvisibleShortcutHosts();
+      check(f.state.transition>ticket && !f.state.transitionRetryPending,
+            "lost window must cancel shortcut ticket instead of preserving it");
+      runTo(3000); check(f.state.applies==0,"windowless shortcut must never apply"); }
+    { Fixture f; f.start(); f.countSix(); runTo(32); auto ticket=f.state.transition;
+      f.settings.recordingShortcutSyncMaterial=false; ICRCleanupInvisibleShortcutHosts();
+      check(f.state.transition>ticket && !f.state.transitionRetryPending,
+            "disabled sync setting must cancel visibility retry"); }
+    puts("PASS visibility cleanup preserves only current authorized shortcut retries");
+}
 static void admission() {
     for (int which=0; which<8; ++which) {
         Fixture f;
@@ -411,7 +445,8 @@ static void stopAndReplacement() {
 }
 int main() {
     try {
-        lateVisibility(); immediateOrdinaryRefresh(); hiddenAndCancellation(); admission(); fences();
+        lateVisibility(); immediateOrdinaryRefresh(); hiddenAndCancellation();
+        invisibleCleanupPreservesOnlyValidTicket(); boundShortcutDiscovery(); admission(); fences();
         completeGate(); ordinaryScenes(); ordinarySceneGateDuringRetry(); stopAndReplacement();
         puts("PASS extracted production shortcut retry host regression"); return 0;
     } catch (const std::exception &e) {

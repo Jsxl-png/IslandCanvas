@@ -79,6 +79,19 @@ def missing_recovery_guards(source):
             'else if (ICRRetryMissing(ICRLoading, ICRReloadQueued)) ICRReload();' in missing and
             'ICDecorationReadMaterial' not in missing and 'ICDecorationPrepareAsset' not in missing)
 
+def shortcut_background_refresh_guard(source):
+    body = block(source, 'ICRValidateMaterial')
+    try:
+        branch = body[body.index('if (!ICRForeground && !ICRHasVisibleShortcut())'):body.index('ICRValidationLoading = YES;')]
+    except ValueError:
+        return False
+    return ('if (ICRCurrent && ICRHasBoundShortcut() &&' in branch and
+            '[ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue]' in branch and
+            'ICRVisitShortcut(NO);' in branch and
+            'ICRVisitShortcutRelated' not in branch and
+            'dispatch_async(ICRControlQueue' not in branch and
+            'dispatch_async(ICRValidationQueue' not in branch)
+
 match = re.search(r'// BEGIN PORTABLE RECORDING HELPERS\n(.*?)// END PORTABLE RECORDING HELPERS', text, re.S)
 if not match:
     raise SystemExit('FAIL: portable helper region absent')
@@ -197,6 +210,7 @@ checks = {
         'dispatch_async(ICRQueue' not in validate and
         'ICRRetryMissing(ICRLoading, ICRReloadQueued)' in validate,
     'empty snapshots recover only when authorized and no reload is pending': missing_recovery_guards(text),
+    'background visibility reconciliation targets only an exactly bound shortcut': shortcut_background_refresh_guard(text),
     'stop authorization check does not wait for decode queue': all(s in text for s in (
         'ICRControlQueue = dispatch_queue_create', 'ICRAuthorizationCheckQueued = YES; ICRCheckAuthorization();',
         'ICRRevokeCurrent();')) and
@@ -264,9 +278,9 @@ for name, old, new, guard in (
      'ICRCurrent = nil; ICRVisit(YES); ' + before_decode, preflight_guards),
     ('notification eager revoke', event,
      'dispatch_get_main_queue(), ^(__unused int token) { ICRCurrent = nil; ICRVisit(YES); ICRReload(); });', event_reload_only),
-    ('empty snapshot timer suppression',
-     'if (ICRValidationLoading || (!ICRForeground && !ICRHasVisibleShortcut())) return;',
-     'if (ICRValidationLoading || !ICRCurrent || (!ICRForeground && !ICRHasVisibleShortcut())) return;', missing_recovery_guards),
+    ('background shortcut refresh requires exact binding and enabled toggle',
+     '[ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue]',
+     'YES', shortcut_background_refresh_guard),
     ('empty snapshot retries while decoding',
      'else if (ICRRetryMissing(ICRLoading, ICRReloadQueued)) ICRReload();',
      'else ICRReload();', missing_recovery_guards),

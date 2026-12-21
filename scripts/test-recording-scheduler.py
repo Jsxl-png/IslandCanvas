@@ -52,6 +52,8 @@ for old, new in (
     ('[settings[@"recordingSelectedID"] isKindOfClass:NSString.class]', 'selection(settings) != nil'),
     ('[settings[@"enabled"] boolValue]', '(settings && settings->enabled)'),
     ('[settings[@"recordingEnabled"] boolValue]', '(settings && settings->recording)'),
+    ('[ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue]',
+     '(ICRCurrent && ICRCurrent->settings && ICRCurrent->settings->shortcutSyncMaterial)'),
     ('BOOL shortcutSyncMaterial = [settings[@"recordingShortcutSyncMaterial"] boolValue];',
      'bool shortcutSyncMaterial = settings && settings->shortcutSyncMaterial;'),
     ('![snapshot.settings[@"recordingShortcutSyncMaterial"] boolValue]',
@@ -120,8 +122,9 @@ std::deque<ICRSnapshot> pool;
 ICRSnapshot *snapshotFor(NSDictionary *s, ICDecorationAsset *asset, double speed) {
     pool.push_back({s,asset->data,speed}); return &pool.back();
 }
-bool available = true, visibleShortcut = false;
+bool available = true, visibleShortcut = false, boundShortcut = false;
 bool ICRHasVisibleShortcut() { return visibleShortcut; }
+bool ICRHasBoundShortcut() { return boundShortcut; }
 int reads = 0, installs = 0, restores = 0, shortcutRestores = 0, shortcutRetries = 0, sceneInstalls = 0, sceneRestores = 0;
 void ICRVisitShortcut(bool restore) {
     assert(!restore); ++shortcutRetries;
@@ -232,6 +235,12 @@ int main() {
     // running, but no invisible/unbound shortcut may start background polling.
     ICRForeground=false; visibleShortcut=false; int priorReads=reads;
     ICRValidateMaterial(); idle(); assert(reads==priorReads);
+    boundShortcut=true; int priorBoundRetries=shortcutRetries;
+    ICRValidateMaterial(); idle(); assert(shortcutRetries==priorBoundRetries+1 && reads==priorReads);
+    auto *boundSnapshot=ICRCurrent; auto *boundSettings=boundSnapshot->settings;
+    boundSnapshot->settings=&shortcutOff; priorBoundRetries=shortcutRetries;
+    ICRValidateMaterial(); idle(); assert(shortcutRetries==priorBoundRetries && reads==priorReads);
+    boundSnapshot->settings=boundSettings; boundShortcut=false;
     visibleShortcut=true; int priorRetries=shortcutRetries;
     ICRValidateMaterial(); run(validation); run(mainQueue); idle();
     assert(ICRCurrent && shortcutRetries==priorRetries+1);

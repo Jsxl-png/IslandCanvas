@@ -70,10 +70,11 @@ def adapt_lifecycle(body: str) -> str:
                       "ICRState *state=stateFor(host);", body)
     if n != 1:
         raise RuntimeError(f"state-association adapter expected once, found {n}")
+    body, nvisibility = re.subn(r"\[state restoreForVisibility\]", "restoreForVisibilityState(state)", body)
     body, nrestore = re.subn(r"\[state restore\]", "restoreState(state)", body)
     body, nreconcile = re.subn(r"\[state reconcile\]", "reconcileState(state)", body)
-    if not nrestore or not nreconcile:
-        raise RuntimeError("expected restore and reconcile messages in production body")
+    if not nrestore and not nvisibility or not nreconcile:
+        raise RuntimeError("expected restore/visibility-restore and reconcile messages in production body")
     return body.replace("state.", "state->")
 
 
@@ -139,7 +140,7 @@ struct UIView {
 static constexpr int ICRShortcut=1, ICRLeft=2, ICRRight=3;
 struct ICRState {
     int role=0; bool shortcutRelated=false, overlayPresent=false, nativeSuppressed=false;
-    int restores=0, reconciles=0;
+    int restores=0, reconciles=0; bool transitionRetryPending=false;
 };
 struct Registry { std::vector<UIView *> values; const std::vector<UIView *> &allObjects() const { return values; } };
 static Registry ICRHosts;
@@ -156,6 +157,9 @@ static BOOL ICRHasShortcutForHost(UIView *host) {
 static void restoreState(ICRState *s) {
     if (!s) return;
     ++s->restores; s->overlayPresent=false; s->nativeSuppressed=false;
+}
+static void restoreForVisibilityState(ICRState *s) {
+    restoreState(s); // Native output is restored; the current shortcut ticket survives.
 }
 static void reconcileState(ICRState *s) { if (s) ++s->reconciles; }
 @@CLEANUP@@
@@ -248,6 +252,7 @@ static void testInvisibleCleanup() {
     ICRState pillState; UIView *ancestor=new UIView; ancestor->window=&w; ancestor->hidden=true;
     UIView *pill=makeView(&pillState,&w,ICRShortcut); pill->superview=ancestor;
     pillState.overlayPresent=true; pillState.nativeSuppressed=true;
+    pillState.transitionRetryPending=true;
     ICRState sceneState; UIView *scene=makeView(&sceneState,&w,ICRLeft);
     sceneState.shortcutRelated=true;
     ICRState neverState; UIView *never=makeView(&neverState,&w,ICRRight);
@@ -255,7 +260,8 @@ static void testInvisibleCleanup() {
     ICRHosts.values={pill,scene,never};
     ICRCleanupInvisibleShortcutHosts();
     check(!ICRVisible(pill) && pillState.restores==1 && !pillState.overlayPresent &&
-          !pillState.nativeSuppressed, "hidden pill ancestor did not trigger exit cleanup");
+          !pillState.nativeSuppressed && pillState.transitionRetryPending,
+          "hidden pill cleanup did not restore native pixels while preserving its retry ticket");
     check(sceneState.reconciles==1 && !sceneState.shortcutRelated,
           "lost scene association was not reconciled/retired");
     check(neverState.restores==0 && neverState.reconciles==0,

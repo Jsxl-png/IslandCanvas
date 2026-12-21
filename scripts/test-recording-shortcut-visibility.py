@@ -24,6 +24,7 @@ def contracts(text):
     visible = body(text, 'ICRHasVisibleShortcut'); validate = body(text, 'ICRValidateMaterial')
     authorization = body(text, 'ICRCheckAuthorization')
     binding = body(text, 'ICRBind'); install = body(text, 'ICRInstall')
+    bound_shortcut = body(text, 'ICRHasBoundShortcut')
     return all((
         'return foreground || (visible && (!scene || shortcutSession));' in body(text, 'ICRRoleActive'),
         'ICRRoleActive(scene, ICRForeground, ICRVisible(state.host), ICRHasShortcutForHost(state.host))' in active,
@@ -35,7 +36,14 @@ def contracts(text):
         'state.role != ICRShortcut || state.host != host || !ICRVisible(host)' in visible,
         '!ICRMatches(state.element, NO)' in visible,
         'leading.host == host || minimal.host == host' in visible,
-        'ICRValidationLoading || (!ICRForeground && !ICRHasVisibleShortcut())' in validate,
+        '!ICRVisible(host)' not in bound_shortcut and 'host.window' not in bound_shortcut,
+        'state.role != ICRShortcut' in bound_shortcut and '!ICRMatches(state.element, NO)' in bound_shortcut,
+        'leading.host == host || minimal.host == host' in bound_shortcut,
+        'if (!ICRForeground && !ICRHasVisibleShortcut())' in validate,
+        'if (ICRCurrent && ICRHasBoundShortcut() &&' in validate and
+        '[ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue]' in validate,
+        'ICRVisitShortcut(NO);' in validate.split('if (!ICRForeground && !ICRHasVisibleShortcut())', 1)[1].split('ICRValidationLoading = YES;', 1)[0],
+        'ICRVisitShortcutRelated(NO);' not in validate.split('if (!ICRForeground && !ICRHasVisibleShortcut())', 1)[1].split('ICRValidationLoading = YES;', 1)[0],
         'ICRAttemptPillHooks();' in validate,
         'else if (valid && settingsMatch)' in validate and 'ICRVisitShortcutRelated(NO);' in validate,
         'ICRCurrent != snapshot' in validate and validate.find('ICRVisitShortcutRelated(NO);') >= 0 and
@@ -63,8 +71,10 @@ def contracts(text):
         'if (state.role == ICRShortcut) ICRRefreshShortcutScenes();' in body(text, 'ICRRetire'),
         'ICRCleanupInvisibleShortcutHosts();' in body(text, 'ICRValidateMaterial'),
         body(text, 'ICRValidateMaterial').find('ICRCleanupInvisibleShortcutHosts();') <
-            body(text, 'ICRValidateMaterial').find('if (ICRValidationLoading ||'),
+            body(text, 'ICRValidateMaterial').find('if (ICRValidationLoading) return;'),
         'state.role==ICRShortcut && !ICRVisible(host)' in body(text, 'ICRCleanupInvisibleShortcutHosts'),
+        '[state restoreForVisibility];' in body(text, 'ICRCleanupInvisibleShortcutHosts'),
+        body(text, 'ICRCleanupInvisibleShortcutHosts').count('[state restore];') == 0,
         'state.shortcutRelated &&' in body(text, 'ICRCleanupInvisibleShortcutHosts'),
         '[state reconcile];' in body(text, 'ICRCleanupInvisibleShortcutHosts'),
         'state.shortcutRelated=NO;' in body(text, 'ICRCleanupInvisibleShortcutHosts'),
@@ -84,7 +94,7 @@ mutations = (
  ('post-insert guard', 'ICRCurrent == expectedSnapshot, ICRStateActive(self)', 'ICRCurrent == expectedSnapshot, ICRForeground'),
  ('transition retry', '!ICRStateActive(state)', '!ICRForeground'),
  ('handover', 'ICRRoleActive(scene, ICRForeground, ICRVisible(old.host), ICRHasShortcutForHost(old.host))', 'ICRForeground'),
- ('timer availability', 'ICRValidationLoading || (!ICRForeground && !ICRHasVisibleShortcut())', 'ICRValidationLoading || !ICRForeground'),
+ ('timer availability', 'if (ICRCurrent && ICRHasBoundShortcut() &&\n            [ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue])', 'if (ICRCurrent && ICRHasBoundShortcut())'),
  ('identity fence', 'state.host != host || !ICRVisible(host) ||\n            !ICRMatches(state.element, NO)', 'state.host != host || !ICRVisible(host) ||\n            !state.element'),
  ('slot fence', 'leading.host == host || minimal.host == host', 'host != nil'),
  ('no blind retry', 'else if (valid && settingsMatch)', 'else if (valid)'),

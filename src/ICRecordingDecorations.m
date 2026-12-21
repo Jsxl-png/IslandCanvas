@@ -178,6 +178,7 @@ static double ICRPlaybackSpeed(NSDictionary *settings, double compactPlaybackSpe
 @end
 static BOOL ICRVisible(UIView *view);
 static BOOL ICRHasVisibleShortcut(void);
+static BOOL ICRHasBoundShortcut(void);
 static BOOL ICRHasShortcutForHost(UIView *host);
 static BOOL ICRStateActive(ICRState *state);
 static BOOL ICRCanPreserveTransitionRetry(ICRState *state);
@@ -686,6 +687,17 @@ static void ICRCancelTransitionRetry(ICRState *state, NSString *reason) {
     state.transitionRetryElement = nil;
     state.transitionRetryWindow = nil;
     state.transitionRetrySnapshot = nil;
+}
+static BOOL ICRHasBoundShortcut(void) {
+    for (UIView *host in ICRHosts.allObjects) {
+        ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
+        if (!state || state.role != ICRShortcut || state.host != host ||
+            !ICRMatches(state.element, NO)) continue;
+        ICRBinding *leading = objc_getAssociatedObject(state.element, &ICRLeadingKey);
+        ICRBinding *minimal = objc_getAssociatedObject(state.element, &ICRMinimalKey);
+        if (leading.host == host || minimal.host == host) return YES;
+    }
+    return NO;
 }
 static BOOL ICRHasVisibleShortcut(void) {
     for (UIView *host in ICRHosts.allObjects) {
@@ -1225,7 +1237,7 @@ static void ICRCleanupInvisibleShortcutHosts(void) {
     for (UIView *host in ICRHosts.allObjects) {
         ICRState *state=objc_getAssociatedObject(host,&ICRStateKey);
         if (!state) continue;
-        if (state.role==ICRShortcut && !ICRVisible(host)) [state restore];
+        if (state.role==ICRShortcut && !ICRVisible(host)) [state restoreForVisibility];
         if ((state.role==ICRLeft || state.role==ICRRight) && state.shortcutRelated &&
             !ICRHasShortcutForHost(host)) {
             [state reconcile];
@@ -1243,7 +1255,17 @@ static void ICRValidateMaterial(void) {
     // Re-read authorization as well as bytes; unchanged old bytes do not bless
     // a now-disabled indicator or stale settings snapshot. Separate serial
     // lanes prevent timer I/O from queueing behind GIF preparation or stop checks.
-    if (ICRValidationLoading || (!ICRForeground && !ICRHasVisibleShortcut())) return;
+    // A bound ScreenRecording getter remains eligible for visibility-only
+    // reconciliation while SpringBoard is backgrounded. This performs no
+    // preference/material I/O and still grants no display permission: reconcile
+    // retains the full identity, authorization and hierarchy-visibility gates.
+    if (ICRValidationLoading) return;
+    if (!ICRForeground && !ICRHasVisibleShortcut()) {
+        if (ICRCurrent && ICRHasBoundShortcut() &&
+            [ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue])
+            ICRVisitShortcut(NO);
+        return;
+    }
     ICRValidationLoading = YES;
     ICRSnapshot *snapshot = ICRCurrent; NSUInteger generation = ICRGeneration;
     if (!snapshot) {
