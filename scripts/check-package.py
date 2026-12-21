@@ -200,7 +200,7 @@ def check(scheme, deb):
         require(not (bundle / 'Decorations.plist').exists(), 'Obsolete intermediate settings page')
         require(not any(x.get('action') == 'openExpandedAlbumStyle' for x in album['items']), 'Nested link')
         home = plistlib.loads((bundle / 'Root.plist').read_bytes())
-        routes = ['Compact', 'Expanded', 'ExpandedAlbumStyle', 'AlbumStyle', 'RecordingDance', 'RecordingStyle', 'VideoBackground', 'NotificationFlight']
+        routes = ['Compact', 'Expanded', 'ExpandedAlbumStyle', 'AlbumStyle', 'RecordingStyle', 'RecordingDance', 'VideoBackground', 'NotificationFlight']
         links = [x for x in home['items'] if x.get('cell') == 'PSLinkCell']
         require([(x.get('detail'), x.get('ICHomeIcon')) for x in links] ==
                 [('IC'+r+'ListController', r) for r in routes], 'Wrong direct settings routes/icons')
