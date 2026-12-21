@@ -87,9 +87,11 @@ class StaticContracts(unittest.TestCase):
         self.assertIn('base * .35', album)
         self.assertNotIn('fmax(.25, base *', album)
         self.assertIn('heartbeatUsesVisibilityFloor', MEDIA_H)
-        self.assertIn('self.preview.heartbeatUsesVisibilityFloor = !album;', PREFS)
-        self.assertIn('double low = self.heartbeatUsesVisibilityFloor ?', MEDIA)
-        self.assertIn('double lower = self.heartbeatUsesVisibilityFloor ?', MEDIA)
+        self.assertIn('self.preview.heartbeatUsesVisibilityFloor = !album && !dance;', PREFS)
+        self.assertIn('self.preview.heartbeatUsesRecordEyeXTiming = dance;', PREFS)
+        self.assertIn('self.heartbeatUsesRecordEyeXTiming ?', MEDIA)
+        self.assertIn('double low = self.heartbeatUsesRecordEyeXTiming ?', MEDIA)
+        self.assertIn('double lower = self.heartbeatUsesRecordEyeXTiming ?', MEDIA)
         self.assertIn('[config[state.expanded ? @"albumExpandedHeartbeatEnabled" : @"albumHeartbeatEnabled"] boolValue]',
                       (ROOT / 'src/ICAlbumDecorations.m').read_text())
 
@@ -140,13 +142,15 @@ class StaticContracts(unittest.TestCase):
         for token in ('kCAGravityResizeAspect', '(__bridge id)image.CGImage', 'kCAAnimationDiscrete',
                       '[values addObject:values.lastObject]', 'animation.keyTimes = self.frames.keyTimes',
                       'animation.duration = self.frames.duration', 'animation.duration = 1.0 / fabs(rate)',
-                      'double low = self.heartbeatUsesVisibilityFloor ?',
-                      'double lower = self.heartbeatUsesVisibilityFloor ?', '@[@0, @0.18, @0.36, @0.68, @1]',
+                      'double low = self.heartbeatUsesRecordEyeXTiming ?',
+                      'double lower = self.heartbeatUsesRecordEyeXTiming ?',
+                      '@[@0, @0.181818, @0.363636, @0.68, @1]', '@[@0, @0.18, @0.36, @0.68, @1]',
                       '1.0 / self.heartbeatSpeed', 'didMoveToWindow', 'self.active && self.window',
                       'NSCAssert(NSThread.isMainThread'):
             self.assertIn(token, MEDIA)
         for setter, updater in (('setDirection:', 'updateRotation'), ('setRotationsPerSecond:', 'updateRotation'),
-                                ('setHeartbeat:', 'updateOpacity'), ('setHeartbeatSpeed:', 'updateOpacity')):
+                                ('setHeartbeat:', 'updateOpacity'), ('setHeartbeatSpeed:', 'updateOpacity'),
+                                ('setHeartbeatUsesRecordEyeXTiming:', 'updateOpacity')):
             method = section(MEDIA, setter, '\n}')
             self.assertIn('ICDMMain()', method)
             self.assertIn('[self ' + updater + ']', method)
@@ -156,7 +160,7 @@ class StaticContracts(unittest.TestCase):
         self.assertIn('animationForKey:ICDMContentsKey] == running', contents)
         for kind, key in (('rotation', 'ICDMRotationKey'), ('opacity', 'ICDMOpacityKey')):
             method = section(MEDIA, '- (void)update' + kind.capitalize() + ' {', '\n}')
-            change = f'if (!ICDMAnimationChange(self.{kind}Rate, rate, existing != nil)' + (') return' if kind == 'rotation' else ' && self.appliedOpacityScale == self.alpha) return')
+            change = f'if (!ICDMAnimationChange(self.{kind}Rate, rate, existing != nil)' + (') return' if kind == 'rotation' else ' &&\n        self.appliedOpacityScale == self.alpha &&\n        self.appliedHeartbeatTiming == self.heartbeatUsesRecordEyeXTiming) return')
             advance = f'ICDMPhase(self.{kind}Phase, self.{kind}Rate, now - self.{kind}Time)'
             self.assertIn(change, method)
             self.assertIn(advance, method)
@@ -174,7 +178,7 @@ class StaticContracts(unittest.TestCase):
 
     def test_selection_is_whitelisted_partial_and_async(self):
         self.assertIn('initWithSelectionKey:(NSString *)selectionKey', PREFS_H)
-        self.assertIn('@[@"recordingSelectedID", @"albumSelectedID"] containsObject:selectionKey', PREFS)
+        self.assertIn('danceKey || [@[@"recordingSelectedID", @"albumSelectedID"] containsObject:selectionKey', PREFS)
         for bad in ('ICWriteSettings', '@"selectedID"',
                     '@"enabled":', '@"recordingEnabled":', '@"albumEnabled":',
                     '@"albumExpandedEnabled":', '@"independentSwitches":'):
@@ -368,7 +372,7 @@ class StaticContracts(unittest.TestCase):
                       'stringByAppendingString:@"Speed"',
                       'NSString *playbackKey = expandedAlbum ? @"albumExpandedPlaybackSpeed" :',
                       '(compactAlbum ? @"albumPlaybackSpeed" : @"recordingPlaybackSpeed")',
-                      'self.preview.playbackSpeed = [(self.syncedPreviewSpeed ?: self.snapshot[playbackKey]) doubleValue];',
+                      'self.preview.playbackSpeed = dance ? 1.0 : [(self.syncedPreviewSpeed ?: self.snapshot[playbackKey]) doubleValue];',
                       'stringByAppendingString:@"RotationDirection"', 'rotationSpeed',
                       'heartbeatSpeed', 'heartbeatEnabled', 'albumHeartbeatSpeed', 'albumHeartbeatEnabled',
                       'expandedAlbum ? @"albumExpandedHeartbeatEnabled"',

@@ -21,7 +21,8 @@ helpers = (region('static int ICRShortcutMaterialAllowed(', 'static double ICRSc
            region('static int ICRAcceptGeneration(', 'static int ICRNeedsRestore('))
 state = (region('static dispatch_queue_t ICRQueue,', 'static int ICRNotifyToken') +
          region('static BOOL ICRValidationLoading;', 'static NSMutableArray *ICRObservers;') +
-         region('static ICRSnapshot *ICRCurrent;', '@interface ICRBinding'))
+         region('static ICRSnapshot *ICRCurrent;', '// Both stores') +
+         'static NSDictionary *ICRReadEffectiveSettings(void) { return ICReadDecorations(); }\n')
 # The scheduler shim uses only the control-state subset; the runtime-only pill
 # hook counters are covered by the shortcut visibility source contracts.
 for declaration in (
@@ -49,15 +50,17 @@ logic = logic[:cleanup_start] + 'static void __attribute__((unused)) ICRCleanupI
 # order, flag changes and publication in the source, not a hand-copied model.
 for old, new in (
     ('^{', '[=]{'), ('@autoreleasepool', ''),
-    ('[settings[@"recordingSelectedID"] isKindOfClass:NSString.class]', 'selection(settings) != nil'),
-    ('[settings[@"enabled"] boolValue]', '(settings && settings->enabled)'),
-    ('[settings[@"recordingEnabled"] boolValue]', '(settings && settings->recording)'),
-    ('[ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue]',
+    ('ICRShortcutSyncEnabled(ICRCurrent.settings)',
      '(ICRCurrent && ICRCurrent->settings && ICRCurrent->settings->shortcutSyncMaterial)'),
-    ('BOOL shortcutSyncMaterial = [settings[@"recordingShortcutSyncMaterial"] boolValue];',
+    ('BOOL shortcutSyncMaterial = ICRShortcutSyncEnabled(settings);',
      'bool shortcutSyncMaterial = settings && settings->shortcutSyncMaterial;'),
-    ('![snapshot.settings[@"recordingShortcutSyncMaterial"] boolValue]',
+    ('!ICRShortcutSyncEnabled(snapshot.settings)',
      '!snapshot->settings->shortcutSyncMaterial'),
+    ('ICRMasterEnabled(settings)', '(settings && settings->enabled)'),
+    ('ICRRecordingProfileEnabled(settings)', '(settings && settings->enabled && settings->recording)'),
+    ('ICRMaterialID(settings)', 'selection(settings)'),
+    ('[uuid isEqualToString:ICRMaterialID(snapshot.settings)]',
+     '(uuid && uuid == selection(snapshot->settings))'),
     ('ICRVisitShortcut(YES);', '++shortcutRestores;'),
     ('ICRVisitShortcutRelated(NO);', '++shortcutRetries; if (visibleShortcut) ++sceneInstalls;'),
     ('ICRAttemptPillHooks();', '((void)0);'),
@@ -72,9 +75,6 @@ for old, new in (
     ('BOOL playbackSpeedMatch = ICRPlaybackSpeed(settings, compactPlaybackSpeed) == snapshot.playbackSpeed;', 'bool playbackSpeedMatch = true;'),
     ('[[ICRSnapshot alloc] initWithSettings:settings asset:asset playbackSpeed:playbackSpeed]', 'snapshotFor(settings, asset, playbackSpeed)'),
     ('ICRPlaybackSpeed(settings, compactPlaybackSpeed)', '1.0'),
-    ('[uuid isEqualToString:snapshot.settings[@"recordingSelectedID"]]',
-     '(uuid && uuid == selection(snapshot->settings))'),
-    ('settings[@"recordingSelectedID"]', 'selection(settings)'),
     ('[current isEqualToData:snapshot.material]', '(current == snapshot->material)'),
     ('[settings isEqualToDictionary:snapshot.settings]', '(settings && settings == snapshot->settings)'),
 ):

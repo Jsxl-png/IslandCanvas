@@ -41,7 +41,7 @@ def contracts(text):
         'leading.host == host || minimal.host == host' in bound_shortcut,
         'if (!ICRForeground && !ICRHasVisibleShortcut())' in validate,
         'if (ICRCurrent && ICRHasBoundShortcut() &&' in validate and
-        '[ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue]' in validate,
+        'ICRShortcutSyncEnabled(ICRCurrent.settings)' in validate,
         'ICRVisitShortcut(NO);' in validate.split('if (!ICRForeground && !ICRHasVisibleShortcut())', 1)[1].split('ICRValidationLoading = YES;', 1)[0],
         'ICRVisitShortcutRelated(NO);' not in validate.split('if (!ICRForeground && !ICRHasVisibleShortcut())', 1)[1].split('ICRValidationLoading = YES;', 1)[0],
         'ICRAttemptPillHooks();' in validate,
@@ -94,7 +94,7 @@ mutations = (
  ('post-insert guard', 'ICRCurrent == expectedSnapshot, ICRStateActive(self)', 'ICRCurrent == expectedSnapshot, ICRForeground'),
  ('transition retry', '!ICRStateActive(state)', '!ICRForeground'),
  ('handover', 'ICRRoleActive(scene, ICRForeground, ICRVisible(old.host), ICRHasShortcutForHost(old.host))', 'ICRForeground'),
- ('timer availability', 'if (ICRCurrent && ICRHasBoundShortcut() &&\n            [ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue])', 'if (ICRCurrent && ICRHasBoundShortcut())'),
+ ('timer availability', 'if (ICRCurrent && ICRHasBoundShortcut() && ICRShortcutSyncEnabled(ICRCurrent.settings))', 'if (ICRCurrent && ICRHasBoundShortcut())'),
  ('identity fence', 'state.host != host || !ICRVisible(host) ||\n            !ICRMatches(state.element, NO)', 'state.host != host || !ICRVisible(host) ||\n            !state.element'),
  ('slot fence', 'leading.host == host || minimal.host == host', 'host != nil'),
  ('no blind retry', 'else if (valid && settingsMatch)', 'else if (valid)'),

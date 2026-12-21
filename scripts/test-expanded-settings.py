@@ -722,8 +722,14 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         gate = definition(callback, callback.index('if (!ICClearDecorationSelectionsMatchingAsset)'))
         self.assertIn('if (cleanupError) *cleanupError = ICDMMaterialError(', gate)
         self.assertTrue(gate.endswith('return NO;\n            }'))
-        self.assertEqual(callback[callback.index(gate) + len(gate):].strip(),
-                         'return ICClearDecorationSelectionsMatchingAsset(uuid, cleanupError);\n        }')
+        self.assertIn('BOOL danceCleared = NO;', callback)
+        self.assertIn('if (!ICDanceClearSelectionMatchingAsset(uuid, &danceCleared, cleanupError)) return NO;', callback)
+        self.assertLess(callback.index('ICDanceClearSelectionMatchingAsset('),
+                        callback.index('ICClearDecorationSelectionsMatchingAsset(uuid, cleanupError)'))
+        self.assertIn('if (!ICClearDecorationSelectionsMatchingAsset)', callback)
+        self.assertIn('if (!legacyCleared && danceCleared)', callback)
+        self.assertIn('ICDanceRestoreSelectionIfEmpty(uuid, NULL)', callback)
+        self.assertTrue(callback.rstrip().endswith('return legacyCleared;\n        }'))
         self.assertIn('}, &error);', code)
         self.assertNotRegex(code, r'\b(?:ICReadDecorations|ICWriteDecorations|ICReadSettings|'
                             r'ICWriteSettings|ICDeleteAsset|ICWithStore|CFPreferences\w+)\s*\(|'

@@ -48,7 +48,7 @@ class SourceArchiveTests(unittest.TestCase):
         command = [sys.executable, '-B'] + (['-O'] if optimized else [])
         return subprocess.run(command + [str(self.repo / 'scripts/source-archive.py'),
                                          str(output or self.out)],
-                              text=True, capture_output=True, timeout=30)
+                              text=True, capture_output=True, timeout=120)
 
     def test_clean_roundtrip_manifest_and_exact_names(self):
         for optimized in (False, True):

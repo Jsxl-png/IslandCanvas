@@ -103,7 +103,9 @@ def adapt(text):
                      ("NSThread.isMainThread", "mainThread"), ("__weak ", ""),
                      ("^{", "[=]{"), ("@try", ""), ("@finally", "")):
         text = text.replace(old, new)
-    # C++'s NULL is not necessarily pointer-typed (notably clang on Linux).
+    # The extracted retry harness models the legacy master switch; the
+    # independent dance profile is checked in its runtime/source contracts.
+    text = text.replace('ICRMasterEnabled(settings)', '(settings && settings->enabled)')
     return re.sub(r"\bNULL\b", "nullptr", text)
 
 
@@ -163,6 +165,8 @@ struct ICRBinding { UIView *host=nullptr; };
 struct Element { const char *identifier="screenreplayrecording"; ICRBinding leading, minimal; };
 using id=Element *;
 struct NSDictionary { bool enabled=true, recordingEnabled=true, recordingShortcutSyncMaterial=true; };
+static bool ICRRecordingProfileEnabled(NSDictionary *settings) { return settings && settings->recordingEnabled; }
+static bool ICRShortcutSyncEnabled(NSDictionary *settings) { return settings && settings->recordingShortcutSyncMaterial; }
 struct ICRSnapshot { NSDictionary *settings=nullptr; void *frames=nullptr; };
 struct ICRState {
     UIView *host=nullptr; Element *element=nullptr; ICRRole role=ICRShortcut;

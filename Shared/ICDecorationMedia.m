@@ -324,6 +324,7 @@ static BOOL ICDMMain(void) {
 @property(nonatomic, strong) ICDecorationFrames *animatedFrames;
 @property(nonatomic) double rotationPhase, rotationRate, rotationTime;
 @property(nonatomic) double opacityPhase, opacityRate, opacityTime, appliedOpacityScale;
+@property(nonatomic) BOOL appliedHeartbeatTiming;
 @end
 // Retiming one discrete contents animation must not affect the layer clock,
 // rotation or heartbeat. beginTime/timeOffset are in the layer's local time.
@@ -399,8 +400,11 @@ static double ICDMPlaybackPhase(double now, double begin, double offset, double 
 - (void)updateOpacity {
     double rate = [self canAnimate] && self.heartbeat ? self.heartbeatSpeed : 0;
     CAAnimation *existing = [self.layer animationForKey:ICDMOpacityKey];
-    if (!ICDMAnimationChange(self.opacityRate, rate, existing != nil) && self.appliedOpacityScale == self.alpha) return;
+    if (!ICDMAnimationChange(self.opacityRate, rate, existing != nil) &&
+        self.appliedOpacityScale == self.alpha &&
+        self.appliedHeartbeatTiming == self.heartbeatUsesRecordEyeXTiming) return;
     self.appliedOpacityScale = self.alpha;
+    self.appliedHeartbeatTiming = self.heartbeatUsesRecordEyeXTiming;
     double now = [self.layer convertTime:CACurrentMediaTime() fromLayer:nil];
     self.opacityPhase = ICDMPhase(self.opacityPhase, self.opacityRate, now - self.opacityTime);
     self.opacityTime = now; self.opacityRate = rate;
@@ -408,10 +412,13 @@ static double ICDMPlaybackPhase(double now, double begin, double offset, double 
     if (!rate) return;
     CAKeyframeAnimation *animation = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
     double opacity = self.alpha;
-    double low = self.heartbeatUsesVisibilityFloor ? fmax(.25, opacity * .18) : opacity * .18;
-    double lower = self.heartbeatUsesVisibilityFloor ? fmax(.25, opacity * .35) : opacity * .35;
+    double low = self.heartbeatUsesRecordEyeXTiming ? opacity * .181818 :
+        (self.heartbeatUsesVisibilityFloor ? fmax(.25, opacity * .18) : opacity * .18);
+    double lower = self.heartbeatUsesRecordEyeXTiming ? opacity * .35 :
+        (self.heartbeatUsesVisibilityFloor ? fmax(.25, opacity * .35) : opacity * .35);
     animation.values = @[@(opacity), @(low), @(opacity), @(lower), @(opacity)];
-    animation.keyTimes = @[@0, @0.18, @0.36, @0.68, @1];
+    animation.keyTimes = self.heartbeatUsesRecordEyeXTiming ?
+        @[@0, @0.181818, @0.363636, @0.68, @1] : @[@0, @0.18, @0.36, @0.68, @1];
     animation.duration = 1.0 / self.heartbeatSpeed; animation.repeatCount = HUGE_VALF;
     animation.beginTime = now; animation.timeOffset = self.opacityPhase * animation.duration;
     animation.calculationMode = kCAAnimationLinear;
@@ -464,6 +471,10 @@ static double ICDMPlaybackPhase(double now, double begin, double offset, double 
     double value = ICDMSpeed(speed);
     if (_heartbeatSpeed == value) return;
     _heartbeatSpeed = value; [self updateOpacity];
+}
+- (void)setHeartbeatUsesRecordEyeXTiming:(BOOL)value {
+    if (!ICDMMain() || _heartbeatUsesRecordEyeXTiming == value) return;
+    _heartbeatUsesRecordEyeXTiming = value; [self updateOpacity];
 }
 - (void)setAlpha:(CGFloat)alpha {
     if (!ICDMMain()) return;

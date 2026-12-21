@@ -2,6 +2,7 @@
 #import "ICDecorationsListController.h"
 #import "ICDecorationMaterialController.h"
 #import "../Shared/ICDecorations.h"
+#import "../Shared/ICRecordingDanceStore.h"
 #import "../Shared/ICShared.h"
 #import "../Shared/ICBuildVersion.h"
 #import <Preferences/PSSpecifier.h>
@@ -42,6 +43,59 @@
 }
 @end
 
+// Recovered page's labelled, precise value affordance, isolated to the new
+// recording-dance sliders so the pre-existing pages retain their old cells.
+@interface ICRecordingDanceSliderCell : ICDecorationSliderCell
+@end
+@implementation ICRecordingDanceSliderCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier specifier:(PSSpecifier *)specifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier specifier:specifier];
+    if (!self) return nil;
+    self.valueLabel.userInteractionEnabled = YES;
+    [self.valueLabel addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(beginPreciseInput:)]];
+    UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(beginPreciseInput:)];
+    [self.valueLabel addGestureRecognizer:longPress];
+    return self;
+}
+- (void)beginPreciseInput:(id)sender {
+    if ([sender isKindOfClass:UILongPressGestureRecognizer.class] &&
+        ((UILongPressGestureRecognizer *)sender).state != UIGestureRecognizerStateBegan) return;
+    UIResponder *responder = self;
+    while (responder && ![responder isKindOfClass:UIViewController.class]) responder = responder.nextResponder;
+    UIViewController *host = (UIViewController *)responder;
+    if (!host || host.presentedViewController) return;
+    double low = [[self.specifier propertyForKey:@"min"] doubleValue];
+    double high = [[self.specifier propertyForKey:@"max"] doubleValue];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:self.specifier.name
+        message:[NSString stringWithFormat:@"范围 %.2f ～ %.2f", low, high]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+        field.text = [NSString stringWithFormat:@"%.4f", self.slider.value];
+        field.accessibilityLabel = self.specifier.name;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        NSString *raw = [alert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSScanner *scanner = [NSScanner scannerWithString:raw ?: @""];
+        scanner.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        double number = 0;
+        BOOL valid = raw.length && [scanner scanDouble:&number] && scanner.isAtEnd && isfinite(number);
+        if (!valid) return;
+        number = fmin(high, fmax(low, number));
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) cell = weakSelf;
+            if (!cell) return;
+            cell.slider.value = number;
+            [cell updateValue];
+            [(ICDecorationsListController *)cell.specifier.target setPreferenceValue:@(number) specifier:cell.specifier];
+        });
+    }]];
+    [host presentViewController:alert animated:YES completion:nil];
+}
+@end
+
 // Reads and writes share a process-local serial queue across the panes.
 // Each controller admits at most one I/O operation and one bounded pending
 // dictionary (plus a bounded stop-command fence); never one block per event.
@@ -58,13 +112,28 @@ static BOOL ICDecorationIsStopCommand(NSString *key, id value) {
     static NSSet *stopKeys;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        stopKeys = [NSSet setWithArray:@[@"enabled", @"recordingEnabled", @"recordingShortcutSyncMaterial", @"heartbeatEnabled",
+        stopKeys = [NSSet setWithArray:@[@"enabled", @"recordingEnabled", @"recordingDanceEnabled", @"recordingShortcutSyncMaterial", @"heartbeatEnabled", @"recordingDanceHeartbeatEnabled",
             @"albumModuleEnabled", @"albumEnabled", @"albumReplacementEnabled", @"albumExpandedEnabled",
             @"albumExpandedReplacementEnabled", @"albumExpandedSyncPlayback", @"albumExpandedHeartbeatEnabled",
             @"albumHideBackdrop", @"albumRotation", @"albumExpandedRotation", @"albumExpandedHideBackdrop", @"albumExpandedRotationDirection", @"albumExpandedOpacity",
             @"albumSyncPlayback", @"albumHeartbeatEnabled", @"rotationDirection", @"albumRotationDirection"]];
     });
     return [stopKeys containsObject:key] && [value doubleValue] == 0;
+}
+static BOOL ICDecorationPageUsesDanceStore(NSString *pageName) {
+    return [@[@"RecordingDance", @"RecordingDanceAnimation", @"RecordingDancePosition"] containsObject:pageName];
+}
+static NSDictionary *ICDecorationPageDefaults(BOOL recordingDance) {
+    return recordingDance ? ICDanceDefaults() : ICDecorationDefaults();
+}
+static NSDictionary *ICReadDecorationPage(BOOL recordingDance) {
+    return recordingDance ? ICDanceRead() : ICReadDecorations();
+}
+static NSDictionary *ICNormalizeDecorationPage(BOOL recordingDance, id patch) {
+    return recordingDance ? ICDanceNormalize(patch) : ICNormalizeDecorations(patch);
+}
+static BOOL ICWriteDecorationPage(BOOL recordingDance, NSDictionary *patch, NSError **error) {
+    return recordingDance ? ICDanceWrite(patch, error) : ICWriteDecorations(patch, error);
 }
 @interface ICDecorationsListController ()
 @property(nonatomic, copy) NSDictionary *decorationSnapshot;
@@ -191,12 +260,17 @@ static NSDictionary *ICRecordingRuntimeAssessment(NSDictionary *runtime, NSStrin
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    if (!self.decorationSnapshot) self.decorationSnapshot = ICDecorationDefaults();
+    if (!self.decorationSnapshot) self.decorationSnapshot = ICDecorationPageDefaults(ICDecorationPageUsesDanceStore(self.pageName));
     self.title = [self.pageName isEqualToString:@"ExpandedAlbumStyle"] ? @"展开态专辑独立设置" :
-        ([self.pageName isEqualToString:@"AlbumStyle"] ? @"专辑样式独立设置" : @"录屏点样式独立设置");
+        ([self.pageName isEqualToString:@"AlbumStyle"] ? @"专辑样式独立设置" :
+        ([self.pageName isEqualToString:@"RecordingDance"] ? @"录屏跳舞独立设置" :
+        ([self.pageName isEqualToString:@"RecordingDanceAnimation"] ? @"指示点动画" :
+        ([self.pageName isEqualToString:@"RecordingDancePosition"] ? @"位置大小调节" : @"录屏点样式独立设置"))));
     __weak typeof(self) weakSelf = self;
     int token = -1;
-    if (notify_register_dispatch(ICDecorationsChangedNotification.UTF8String, &token,
+    const char *notification = ICDecorationPageUsesDanceStore(self.pageName) ?
+        ICRecordingDanceChangedNotification.UTF8String : ICDecorationsChangedNotification.UTF8String;
+    if (notify_register_dispatch(notification, &token,
         dispatch_get_main_queue(), ^(__unused int observedToken) {
             [weakSelf refreshDecorationSnapshot];
         }) == NOTIFY_STATUS_OK) {
@@ -273,7 +347,7 @@ static NSDictionary *ICRecordingRuntimeAssessment(NSDictionary *runtime, NSStrin
     self.sourceReadFailed = !snapshot;
     self.confirmedDecorationSnapshot = snapshot;
     [self updateDecorationPrompt];
-    NSMutableDictionary *display = [(snapshot ?: ICDecorationDefaults()) mutableCopy];
+    NSMutableDictionary *display = [(snapshot ?: ICDecorationPageDefaults(ICDecorationPageUsesDanceStore(self.pageName))) mutableCopy];
     // Acknowledging an older write must not overwrite newer user intent.
     [display addEntriesFromDictionary:self.pendingDecorationPatch ?: @{}];
     if (![self.decorationSnapshot isEqualToDictionary:display]) {
@@ -304,7 +378,7 @@ static NSDictionary *ICRecordingRuntimeAssessment(NSDictionary *runtime, NSStrin
         self.decorationRefreshRequested = NO; // The write validates/readbacks source.
         NSUInteger generation = self.refreshGeneration;
         dispatch_async(ICDecorationPreferencesQueue(), ^{
-            NSDictionary *current = ICReadDecorations();
+            NSDictionary *current = ICReadDecorationPage(ICDecorationPageUsesDanceStore(self.pageName));
             NSMutableDictionary *changes = [candidate mutableCopy];
             NSMutableDictionary *failedStops = [NSMutableDictionary dictionary];
             for (NSString *key in candidate) {
@@ -315,8 +389,8 @@ static NSDictionary *ICRecordingRuntimeAssessment(NSDictionary *runtime, NSStrin
             NSError *error = nil;
             // Skip equal source values, including duplicate touch-up/accessibility
             // commits and changes another pane has already persisted. No notify.
-            BOOL saved = !patch.count || ICWriteDecorations(patch, &error);
-            NSDictionary *snapshot = patch.count ? ICReadDecorations() : current;
+            BOOL saved = !patch.count || ICWriteDecorationPage(ICDecorationPageUsesDanceStore(self.pageName), patch, &error);
+            NSDictionary *snapshot = patch.count ? ICReadDecorationPage(ICDecorationPageUsesDanceStore(self.pageName)) : current;
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.decorationWriteInFlight = NO;
                 // If a stop was not saved/confirmed, do not replay an already
@@ -348,7 +422,7 @@ static NSDictionary *ICRecordingRuntimeAssessment(NSDictionary *runtime, NSStrin
         // Keep the owner alive only until this bounded operation completes.
         ICDecorationsListController *strongSelf = self;
         dispatch_async(ICDecorationPreferencesQueue(), ^{
-            NSDictionary *snapshot = ICReadDecorations();
+            NSDictionary *snapshot = ICReadDecorationPage(ICDecorationPageUsesDanceStore(strongSelf.pageName));
             dispatch_async(dispatch_get_main_queue(), ^{
                 strongSelf.decorationReadInFlight = NO;
                 if (generation != strongSelf.refreshGeneration || strongSelf.pendingWrites) {
@@ -366,7 +440,7 @@ static NSDictionary *ICRecordingRuntimeAssessment(NSDictionary *runtime, NSStrin
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
     if (![key isKindOfClass:NSString.class]) return nil;
-    return (self.decorationSnapshot ?: ICDecorationDefaults())[key];
+    return (self.decorationSnapshot ?: ICDecorationPageDefaults(ICDecorationPageUsesDanceStore(self.pageName)))[key];
 }
 - (void)presentPendingDecorationError {
     if (!self.pendingDecorationError.length) return;
@@ -402,7 +476,7 @@ static NSDictionary *ICRecordingRuntimeAssessment(NSDictionary *runtime, NSStrin
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
     if (![key isKindOfClass:NSString.class] || !value) return;
-    NSDictionary *validated = ICNormalizeDecorations(@{key:value});
+    NSDictionary *validated = ICNormalizeDecorationPage(ICDecorationPageUsesDanceStore(self.pageName), @{key:value});
     if (!validated) { [self showDecorationError:@"数值、方向或素材标识无效；没有保存。"]; return; }
     id normalizedValue = validated[key];
     // Do not suppress a retry after a read/save failure, or the first explicit
@@ -413,7 +487,7 @@ static NSDictionary *ICRecordingRuntimeAssessment(NSDictionary *runtime, NSStrin
         [self scheduleDecorationIO];
         return;
     }
-    NSMutableDictionary *optimistic = [(self.decorationSnapshot ?: ICDecorationDefaults()) mutableCopy];
+    NSMutableDictionary *optimistic = [(self.decorationSnapshot ?: ICDecorationPageDefaults(ICDecorationPageUsesDanceStore(self.pageName))) mutableCopy];
     optimistic[key] = normalizedValue;
     self.decorationSnapshot = [optimistic copy];
     self.pendingDecorationError = nil;
@@ -431,6 +505,11 @@ static NSDictionary *ICRecordingRuntimeAssessment(NSDictionary *runtime, NSStrin
 - (void)openRecordingLibrary {
     ICDecorationMaterialController *library = [[ICDecorationMaterialController alloc]
         initWithSelectionKey:@"recordingSelectedID"];
+    [self.navigationController pushViewController:library animated:YES];
+}
+- (void)openRecordingDanceLibrary {
+    ICDecorationMaterialController *library = [[ICDecorationMaterialController alloc]
+        initWithSelectionKey:@"recordingDanceSelectedID"];
     [self.navigationController pushViewController:library animated:YES];
 }
 - (void)openAlbumLibrary {
@@ -506,4 +585,13 @@ static NSDictionary *ICRecordingRuntimeAssessment(NSDictionary *runtime, NSStrin
 @end
 @implementation ICExpandedAlbumStyleListController
 - (NSString *)pageName { return @"ExpandedAlbumStyle"; }
+@end
+@implementation ICRecordingDanceListController
+- (NSString *)pageName { return @"RecordingDance"; }
+@end
+@implementation ICRecordingDanceAnimationListController
+- (NSString *)pageName { return @"RecordingDanceAnimation"; }
+@end
+@implementation ICRecordingDancePositionListController
+- (NSString *)pageName { return @"RecordingDancePosition"; }
 @end

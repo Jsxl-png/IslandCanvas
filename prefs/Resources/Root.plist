@@ -82,6 +82,16 @@
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>label</key>
+			<string>录屏跳舞独立设置</string>
+			<key>detail</key>
+			<string>ICRecordingDanceListController</string>
+			<key>ICHomeIcon</key>
+			<string>RecordingDance</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
 			<string>视频背景独立设置</string>
 			<key>detail</key>
 			<string>ICVideoBackgroundListController</string>
@@ -102,7 +112,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>0.1.8 · Pgg · MIT</string>
+			<string>0.1.9 · Pgg · MIT</string>
 		</dict>
 	</array>
 </dict>

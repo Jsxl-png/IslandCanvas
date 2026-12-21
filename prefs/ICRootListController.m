@@ -163,6 +163,21 @@ static UIImage *ICHomeIcon(NSString *name) {
             CGContextFillPath(c);
         });
     }
+    if ([name isEqualToString:@"RecordingDance"]) {
+        return ICHomeTile(0xFFAD57, 0xE62E78, ^(CGContextRef c) {
+            CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
+            CGContextSetLineWidth(c, 1.8);
+            CGContextSetLineCap(c, kCGLineCapRound);
+            CGContextAddArc(c, 14.5, 14.5, 8, .3, 5.55, 0);
+            CGContextStrokePath(c);
+            CGPoint arrowA[] = {{20.8, 8.3}, {24, 8.5}, {22.2, 11.1}};
+            CGPoint arrowB[] = {{8.2, 20.7}, {5, 20.5}, {6.8, 17.9}};
+            CGContextSetFillColorWithColor(c, UIColor.whiteColor.CGColor);
+            CGContextAddLines(c, arrowA, 3); CGContextFillPath(c);
+            CGContextAddLines(c, arrowB, 3); CGContextFillPath(c);
+            ICHomeDisc(c, 14.5, 14.5, 3.25, 0xFFFFFF);
+        });
+    }
     if ([name isEqualToString:@"RecordingStyle"]) {
         return ICHomeTile(0xFF7165, 0xE00050, ^(CGContextRef c) {
             CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);

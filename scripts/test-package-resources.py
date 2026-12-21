@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('package_checker', ROOT / 'scripts/check-package.py')
 CHECKER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECKER)
-NAMES = ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist')
+NAMES = ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'RecordingDance.plist', 'RecordingDanceAnimation.plist', 'RecordingDancePosition.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist')
 
 
 class PlistResourceContracts(unittest.TestCase):
@@ -129,9 +129,12 @@ class PlistResourceContracts(unittest.TestCase):
         (root / 'NotificationFlight').mkdir(parents=True)
         with self.assertRaises(ValueError): CHECKER.check_notification_assets(root, ROOT)
 
-    def test_package_loop_checks_all_seven_resources(self):
+    def test_package_loop_checks_all_ten_resources(self):
         source = (ROOT / 'scripts/check-package.py').read_text()
-        self.assertIn("for name in ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist'):", source)
+        self.assertIn("for name in ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'RecordingDance.plist', 'RecordingDanceAnimation.plist', 'RecordingDancePosition.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist'):", source)
+        self.assertIn("b'ICRecordingDanceListController'", source)
+        self.assertIn("b'ICRecordingDanceAnimationListController'", source)
+        self.assertIn("b'ICRecordingDancePositionListController'", source)
         self.assertIn("bundle / 'VideoBackground.plist'", source)
         self.assertIn("b'ICVideoBackgroundController'", source)
         self.assertIn("'NotificationFlight'", source)

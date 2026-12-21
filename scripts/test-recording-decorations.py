@@ -60,7 +60,7 @@ def preflight_guards(source):
         commit = body.index('ICRCurrent = snapshot;')
     except ValueError:
         return False
-    return (body.index('ICReadDecorations()') < stop < revoke_at < stop_end < read < decode < final_read < commit and
+    return (body.index('ICRReadEffectiveSettings()') < stop < revoke_at < stop_end < read < decode < final_read < commit and
             body[:decode].count('ICRRevokeCurrent();') == 1 and
             body[stop:stop_end].count('ICRRevokeCurrent();') == 1 and
             'ICRCurrent = nil' not in body and 'ICRVisit(YES)' not in body)
@@ -86,7 +86,7 @@ def shortcut_background_refresh_guard(source):
     except ValueError:
         return False
     return ('if (ICRCurrent && ICRHasBoundShortcut() &&' in branch and
-            '[ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue]' in branch and
+            'ICRShortcutSyncEnabled(ICRCurrent.settings)' in branch and
             'ICRVisitShortcut(NO);' in branch and
             'ICRVisitShortcutRelated' not in branch and
             'dispatch_async(ICRControlQueue' not in branch and
@@ -123,12 +123,14 @@ checks = {
         'ICDecorationPrepareAsset(uuid, data, ICRCachedAsset)' in start and
         'ICDMReadFD(fd, &length)' in reader and 'st->st_size <= IC_DM_BYTES' in media,
     'weak host registry': 'weakObjectsHashTable' in text,
-    'settings domain notification': 'ICDecorationsChangedNotification' in text,
+    'separate settings domains are both reloaded':
+        'ICRecordingDanceChangedNotification' in text and
+        'ICDanceRead()' in text and 'ICReadDecorations()' in text,
     'effective compact album clock is shared by both recording island roles and preview':
         'ICRResolvePlaybackSpeed(' in playback and
         'ICRResolvePlaybackSpeed(YES, followsCompactMedia' in preview and
         'ICRecordingPlayback.h' in preview and
-        'return [settings[@"recordingSyncCompactPlayback"] boolValue] &&' in compact_speed_gate and
+        'return !ICRDanceProfileActive(settings) && [settings[@"recordingSyncCompactPlayback"] boolValue] &&' in compact_speed_gate and
         'ICRSceneLeading' in text and 'ICRSceneMinimal' in text and
         'overlay.playbackSpeed != expectedSnapshot.playbackSpeed' in reconcile,
     'playback speed is read before decode and stable-checked before snapshot commit':
@@ -156,10 +158,14 @@ checks = {
         'ICRVisitShortcutRelated(YES);' not in authorization and
         'ICRVisitRecordingScenes' in text,
     'shortcut reuses current material without changing independent controls':
+        'ICRMasterEnabled(settings)' in text and
+        'ICRecordingDanceChangedNotification' in text and 'ICDanceRead()' in text and
+        'recordingDanceSelectedID' not in (ROOT / 'Shared/ICDecorations.h').read_text() and
         'ICRShortcutMaterialFrames()' in reconcile and
         'if (overlay.frames != materialFrames || (!scene && self.materialGeneration != ICRGeneration))' in reconcile and
-        'NSString *scaleKey = scene ? (self.role == ICRLeft ? @"ccLeftScale" : @"ccRightScale") : @"shortcutScale";' in reconcile and
-        'NSString *uuid = settings[@"recordingSelectedID"];' in start and
+        'self.role == ICRLeft ? @"recordingDanceCCLeftScale" : @"recordingDanceCCRightScale"' in reconcile and
+        'ICRProfileNumber(settings, @"recordingDanceShortcutScale", @"shortcutScale")' in reconcile and
+        'NSString *uuid = ICRMaterialID(settings);' in start and
         'settings[@"recordingSelectedID"] =' not in text and
         'settings[@"ccLeftScale"] =' not in text and
         'settings[@"ccRightScale"] =' not in text and
@@ -202,7 +208,7 @@ checks = {
         r'if \(!overlay\.active\) overlay\.active = YES;[\s\S]*?self\.mutating = NO; self\.busy = NO;[\s\S]*?'
         r'if \(ICRNeedsRestore\(self\.pendingRestore,[\s\S]*?\[self restore\];\s*\}', text)),
     'bounded unchanged material validation checks current settings off decode lanes': all(s in text for s in (
-        'ICRValidationQueue = dispatch_queue_create', 'ICReadDecorations()',
+        'ICRValidationQueue = dispatch_queue_create', 'ICRReadEffectiveSettings()',
         '[current isEqualToData:snapshot.material]',
         'BOOL settingsMatch = [settings isEqualToDictionary:snapshot.settings]',
         'ICRCurrent != snapshot', 'timerWithTimeInterval:2 repeats:YES')) and
@@ -224,7 +230,7 @@ checks = {
         reload.index('ICRCheckAuthorization();') < reload.index('dispatch_after('),
     'background serial read prepares candidate before guarded main commit':
         'DISPATCH_QUEUE_SERIAL' in text and
-        start.index('dispatch_async(ICRQueue') < start.index('ICReadDecorations()') <
+        start.index('dispatch_async(ICRQueue') < start.index('ICRReadEffectiveSettings()') <
         start.index('ICDecorationReadMaterial(uuid)') < start.index('ICDecorationPrepareAsset(') <
         start.index('NSDictionary *finalSettings') < start.index('ICRCurrent = snapshot;') < start.index('ICRVisit(NO);') and
         'ICDecorationPrepareAsset(uuid, data, ICRCachedAsset)' in start,
@@ -279,7 +285,7 @@ for name, old, new, guard in (
     ('notification eager revoke', event,
      'dispatch_get_main_queue(), ^(__unused int token) { ICRCurrent = nil; ICRVisit(YES); ICRReload(); });', event_reload_only),
     ('background shortcut refresh requires exact binding and enabled toggle',
-     '[ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue]',
+     'ICRShortcutSyncEnabled(ICRCurrent.settings)',
      'YES', shortcut_background_refresh_guard),
     ('empty snapshot retries while decoding',
      'else if (ICRRetryMissing(ICRLoading, ICRReloadQueued)) ICRReload();',

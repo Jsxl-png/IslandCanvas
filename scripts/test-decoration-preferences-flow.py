@@ -17,7 +17,7 @@ PREFS = (ROOT / 'prefs/ICDecorationsListController.m').read_text()
 HEADER = (ROOT / 'prefs/ICDecorationsListController.h').read_text()
 SCHEMA = (ROOT / 'Shared/ICDecorations.h').read_text()
 PAGES = {name: plistlib.loads((ROOT / ('prefs/Resources/' + name + '.plist')).read_bytes())
-         for name in ('RecordingStyle', 'AlbumStyle', 'ExpandedAlbumStyle')}
+         for name in ('RecordingStyle', 'RecordingDance', 'RecordingDanceAnimation', 'RecordingDancePosition', 'AlbumStyle', 'ExpandedAlbumStyle')}
 NUMBERS = dict(recordingPlaybackSpeed=(1,.25,4), recordingOpacity=(1,.25,1),
                albumPlaybackSpeed=(1,.25,4), albumOpacity=(1,0,1), rotationSpeed=(1, .25, 3), heartbeatSpeed=(1, .1, 3),
                shortcutScale=(1, .5, 5), shortcutOffset=(0, -5, 5),
@@ -29,13 +29,14 @@ NUMBERS = dict(recordingPlaybackSpeed=(1,.25,4), recordingOpacity=(1,.25,1),
                albumExpandedRightScale=(1, .5, 5), albumExpandedHeartbeatSpeed=(1, .1, 3),
                albumSyncPlaybackSpeed=(1, .25, 4), albumHeartbeatSpeed=(1, .1, 3),
                albumExpandedOffsetX=(0, -5, 5), albumExpandedOffsetY=(0, -5, 5))
-BOOLS = dict(enabled=False, recordingEnabled=False, recordingSyncCompactPlayback=False, recordingShortcutSyncMaterial=True, heartbeatEnabled=False,
+BOOLS = dict(enabled=False, recordingEnabled=False,
+             recordingSyncCompactPlayback=False, recordingShortcutSyncMaterial=True, heartbeatEnabled=False,
              albumModuleEnabled=False, albumEnabled=False, albumReplacementEnabled=False, albumExpandedEnabled=False, independentSwitches=False,
              albumExpandedReplacementEnabled=True, albumExpandedSyncPlayback=False, albumExpandedHeartbeatEnabled=False, albumHideBackdrop=False,
              albumSyncPlayback=False, albumHeartbeatEnabled=False, albumCircle=True, albumRotation=True,
              albumExpandedCircle=False, albumExpandedRotation=False, albumExpandedHideBackdrop=False)
 DIRECTIONS = dict(rotationDirection=1, albumRotationDirection=1, albumExpandedRotationDirection=1)
-STOPS = (set(BOOLS) - {'recordingSyncCompactPlayback', 'independentSwitches', 'albumCircle', 'albumExpandedCircle'}) | set(DIRECTIONS) | {'albumExpandedOpacity'}
+STOPS = (set(BOOLS) - {'recordingSyncCompactPlayback', 'independentSwitches', 'albumCircle', 'albumExpandedCircle'}) | set(DIRECTIONS) | {'albumExpandedOpacity', 'recordingDanceEnabled', 'recordingDanceHeartbeatEnabled'}
 DEFAULTS = dict(BOOLS, **{k: v[0] for k, v in NUMBERS.items()}, **DIRECTIONS,
                 recordingSelectedID='', albumSelectedID='', albumExpandedSelectedID='')
 
@@ -153,16 +154,19 @@ class UIResourceContracts(unittest.TestCase):
         for page in PAGES.values():
             self.assertFalse(any(i.get('detail') == 'ICBackgroundStyleListController' for i in page['items']))
         links = {i['detail'] for i in plistlib.loads((ROOT/'prefs/Resources/Root.plist').read_bytes())['items'] if i.get('cell') == 'PSLinkCell'}
-        self.assertEqual(links, {'ICRecordingStyleListController', 'ICAlbumStyleListController', 'ICExpandedAlbumStyleListController', 'ICCompactListController', 'ICExpandedListController', 'ICVideoBackgroundListController', 'ICNotificationFlightListController'})
+        self.assertEqual(links, {'ICRecordingStyleListController', 'ICRecordingDanceListController', 'ICAlbumStyleListController', 'ICExpandedAlbumStyleListController', 'ICCompactListController', 'ICExpandedListController', 'ICVideoBackgroundListController', 'ICNotificationFlightListController'})
 
     def test_all_original_keys_exactly_once_and_schema_unchanged(self):
-        items = [i for p in PAGES.values() for i in p['items'] if 'key' in i]
+        items = [i for name, page in PAGES.items() if not name.startswith('RecordingDance') for i in page['items'] if 'key' in i]
         self.assertEqual(len(items), len(set(i['key'] for i in items)))
         keyed = {i['key']: i for i in items}
+        dance_items = [i for name, page in PAGES.items() if name.startswith('RecordingDance') for i in page['items'] if 'key' in i]
+        self.assertTrue(dance_items)
+        self.assertTrue(all(i['defaults'] == 'com.jsxl.islandcanvas.recordingdance' for i in dance_items))
         public_numbers = set(NUMBERS) - {'albumSyncPlaybackSpeed'}
         self.assertEqual(set(keyed), (set(BOOLS) - {'enabled', 'independentSwitches'}) | public_numbers | set(DIRECTIONS))
+        self.assertTrue(all(item['defaults'] == 'com.jsxl.islandcanvas.decorations' for item in keyed.values()))
         for key, item in keyed.items():
-            self.assertEqual(item['defaults'], 'com.jsxl.islandcanvas.decorations')
             self.assertEqual(item['get'], 'readPreferenceValue:')
             self.assertEqual(item['set'], 'setPreferenceValue:specifier:')
             self.assertEqual(item['default'], DEFAULTS[key])
@@ -224,7 +228,7 @@ class ProductionFlowContracts(unittest.TestCase):
         self.assertIn('if (self.decorationWriteInFlight || self.decorationReadInFlight) return', drain)
         self.assertIn('candidate[key] && ![candidate[key] isEqual:value]', drain)
         self.assertIn('[current[key] isEqual:candidate[key]]', drain)
-        self.assertIn('BOOL saved = !patch.count || ICWriteDecorations(patch, &error)', drain)
+        self.assertIn('BOOL saved = !patch.count || ICWriteDecorationPage(ICDecorationPageUsesDanceStore(self.pageName), patch, &error)', drain)
         self.assertIn('if (self.decorationDrainScheduled) return', method('void)scheduleDecorationIO'))
         self.assertEqual(PREFS.count('dispatch_async(ICDecorationPreferencesQueue()'), 2)
 
@@ -254,7 +258,7 @@ class ProductionFlowContracts(unittest.TestCase):
         self.assertIn('self.pendingDecorationError = message', method('void)showDecorationError:'))
         self.assertIn('navigation.topViewController ?: self', method('void)presentPendingDecorationError'))
         self.assertIn('animateAlongsideTransition:nil completion:', method('void)showDecorationError:'))
-        keys = PREFS.split('static BOOL ICDecorationIsStopCommand', 1)[1].split('@interface', 1)[0]
+        keys = PREFS.split('static BOOL ICDecorationIsStopCommand', 1)[1].split('\n}', 1)[0]
         self.assertEqual(set(re.findall(r'@"(\w+)"', keys)), STOPS)
 
 

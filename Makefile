@@ -14,7 +14,7 @@ endif
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = IslandCanvas
-IslandCanvas_FILES = src/Tweak.m src/ICExpandedRuntime.m src/ICExpandedBridge.m src/ICDecorationBridge.m src/ICRecordingDecorations.m src/ICAlbumDecorations.m src/ICVideoBackgroundRuntime.m Shared/ICShared.m Shared/ICDecorations.m Shared/ICDecorationMedia.m Shared/ICVideoBackground.m
+IslandCanvas_FILES = src/Tweak.m src/ICExpandedRuntime.m src/ICExpandedBridge.m src/ICDecorationBridge.m src/ICRecordingDecorations.m src/ICAlbumDecorations.m src/ICVideoBackgroundRuntime.m Shared/ICShared.m Shared/ICDecorations.m Shared/ICRecordingDanceStore.m Shared/ICDecorationMedia.m Shared/ICVideoBackground.m
 # Notification-flight runtime; kept in the root tweak, not the prefs subproject.
 IslandCanvas_FILES += src/ICNIFHost.S src/ICNIFPortSupport.m src/ICNIFDanmuPath.m src/ICNIFIslandAnimation.m src/ICNIFTrailEffect.m
 IslandCanvas_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-nullability-completeness

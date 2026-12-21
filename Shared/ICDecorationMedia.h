@@ -56,6 +56,8 @@ FOUNDATION_EXPORT double ICDecorationAdvancePhase(double phase, double rate, dou
 /* Recording previews retain a visibility floor; album previews use the
  * configured opacity exactly, including zero, to match album runtime. */
 @property(nonatomic) BOOL heartbeatUsesVisibilityFloor;
+/* Exact recovered RecordEyeX dual-pulse key times; off for existing modules. */
+@property(nonatomic) BOOL heartbeatUsesRecordEyeXTiming;
 @property(nonatomic) BOOL active;
 @end
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #import "ICDecorationMaterialController.h"
 #import "../Shared/ICDecorationMedia.h"
+#import "../Shared/ICRecordingDanceStore.h"
 #import "../Shared/ICDecorations.h"
 #import "../Shared/ICShared.h"
 #import "../Shared/ICRecordingPlayback.h"
@@ -287,11 +288,12 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
 @implementation ICDecorationMaterialController
 - (instancetype)initWithSelectionKey:(NSString *)selectionKey {
     if (![selectionKey isKindOfClass:NSString.class]) return nil;
-    BOOL compactKey = [@[@"recordingSelectedID", @"albumSelectedID"] containsObject:selectionKey];
+    BOOL danceKey = [selectionKey isEqualToString:@"recordingDanceSelectedID"];
+    BOOL compactKey = danceKey || [@[@"recordingSelectedID", @"albumSelectedID"] containsObject:selectionKey];
     if (!compactKey && ![selectionKey isEqualToString:@"albumExpandedSelectedID"]) return nil;
     if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
         _selectionKey = [selectionKey copy]; _materials = @[];
-        _snapshot = ICDecorationDefaults(); _selectedID = @"";
+        _snapshot = danceKey ? ICDanceDefaults() : ICDecorationDefaults(); _selectedID = @"";
     }
     return self;
 }
@@ -313,7 +315,8 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
     self.previewQueue.maxConcurrentOperationCount = 1;
     self.previewQueue.qualityOfService = NSQualityOfServiceUserInitiated;
     self.title = [self.selectionKey isEqualToString:@"albumExpandedSelectedID"] ? @"展开态专辑素材" :
-        ([self.selectionKey isEqualToString:@"albumSelectedID"] ? @"专辑独立素材" : @"录屏点独立素材");
+        ([self.selectionKey isEqualToString:@"albumSelectedID"] ? @"专辑独立素材" :
+        ([self.selectionKey isEqualToString:@"recordingDanceSelectedID"] ? @"录屏跳舞独立素材" : @"录屏点独立素材"));
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
         target:self action:@selector(chooseImport)];
     UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 156)];
@@ -344,7 +347,9 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
         ^(int observed) { (void)observed; [weakSelf refreshMaterials]; }) == NOTIFY_STATUS_OK) {
         self.libraryToken = token; self.hasLibraryToken = YES;
     }
-    if (notify_register_dispatch(ICDecorationsChangedNotification.UTF8String, &token, dispatch_get_main_queue(),
+    const char *configNotification = [self.selectionKey isEqualToString:@"recordingDanceSelectedID"] ?
+        ICRecordingDanceChangedNotification.UTF8String : ICDecorationsChangedNotification.UTF8String;
+    if (notify_register_dispatch(configNotification, &token, dispatch_get_main_queue(),
         ^(int observed) { (void)observed; [weakSelf refreshSelection]; }) == NOTIFY_STATUS_OK) {
         self.decorationsToken = token; self.hasDecorationsToken = YES;
     }
@@ -414,25 +419,33 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
 - (void)applyPreviewSettings {
     BOOL expandedAlbum = [self.selectionKey isEqualToString:@"albumExpandedSelectedID"];
     BOOL compactAlbum = [self.selectionKey isEqualToString:@"albumSelectedID"];
+    BOOL dance = [self.selectionKey isEqualToString:@"recordingDanceSelectedID"];
     BOOL album = expandedAlbum || compactAlbum;
     NSString *albumPrefix = expandedAlbum ? @"albumExpanded" : @"album";
-    NSString *speedKey = album ? [albumPrefix stringByAppendingString:@"Speed"] : @"rotationSpeed";
+    NSString *speedKey = dance ? @"recordingDanceRotationSpeed" : (album ? [albumPrefix stringByAppendingString:@"Speed"] : @"rotationSpeed");
     NSString *rotationKey = album ? [albumPrefix stringByAppendingString:@"Rotation"] : nil;
     NSString *directionKey = album ? [albumPrefix stringByAppendingString:@"RotationDirection"] : @"rotationDirection";
     NSString *playbackKey = expandedAlbum ? @"albumExpandedPlaybackSpeed" :
         (compactAlbum ? @"albumPlaybackSpeed" : @"recordingPlaybackSpeed");
-    NSString *heartbeatKey = expandedAlbum ? @"albumExpandedHeartbeatEnabled" :
-        (compactAlbum ? @"albumHeartbeatEnabled" : @"heartbeatEnabled");
-    NSString *heartbeatSpeedKey = expandedAlbum ? @"albumExpandedHeartbeatSpeed" :
-        (compactAlbum ? @"albumHeartbeatSpeed" : @"heartbeatSpeed");
+    NSString *heartbeatKey = dance ? @"recordingDanceHeartbeatEnabled" : (expandedAlbum ? @"albumExpandedHeartbeatEnabled" :
+        (compactAlbum ? @"albumHeartbeatEnabled" : @"heartbeatEnabled"));
+    NSString *heartbeatSpeedKey = dance ? @"recordingDanceHeartbeatSpeed" : (expandedAlbum ? @"albumExpandedHeartbeatSpeed" :
+        (compactAlbum ? @"albumHeartbeatSpeed" : @"heartbeatSpeed"));
     NSString *opacityKey = album ? [albumPrefix stringByAppendingString:@"Opacity"] : @"recordingOpacity";
     NSString *circleKey = album ? [albumPrefix stringByAppendingString:@"Circle"] : nil;
     self.preview.rotationsPerSecond = [self.snapshot[speedKey] doubleValue];
-    self.preview.direction = album && ![self.snapshot[rotationKey] boolValue] ? 0 : [self.snapshot[directionKey] integerValue];
-    self.preview.playbackSpeed = [(self.syncedPreviewSpeed ?: self.snapshot[playbackKey]) doubleValue];
-    self.preview.alpha = [self.snapshot[opacityKey] doubleValue];
+    NSInteger direction = album && ![self.snapshot[rotationKey] boolValue] ? 0 : [self.snapshot[directionKey] integerValue];
+    if (dance) {
+        BOOL clockwise = [self.snapshot[@"recordingDanceClockwiseEnabled"] boolValue];
+        BOOL counterclockwise = [self.snapshot[@"recordingDanceCounterclockwiseEnabled"] boolValue];
+        direction = !clockwise && !counterclockwise ? 0 : (clockwise && !counterclockwise ? -1 : 1);
+    }
+    self.preview.direction = direction;
+    self.preview.playbackSpeed = dance ? 1.0 : [(self.syncedPreviewSpeed ?: self.snapshot[playbackKey]) doubleValue];
+    self.preview.alpha = dance ? 1.0 : [self.snapshot[opacityKey] doubleValue];
     self.preview.heartbeatSpeed = [self.snapshot[heartbeatSpeedKey] doubleValue];
-    self.preview.heartbeatUsesVisibilityFloor = !album;
+    self.preview.heartbeatUsesVisibilityFloor = !album && !dance;
+    self.preview.heartbeatUsesRecordEyeXTiming = dance;
     self.preview.heartbeat = [self.snapshot[heartbeatKey] boolValue];
     BOOL round = circleKey && [self.snapshot[circleKey] boolValue];
     self.preview.layer.cornerRadius = round ? 48 : 0;
@@ -494,7 +507,7 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
     // Settings are lightweight; do not queue behind GIF decoding.
     dispatch_async(ICDMMaterialQueue(), ^{
         if (ticket.cancelled) return;
-        NSDictionary *snapshot = ICReadDecorations();
+        NSDictionary *snapshot = [key isEqualToString:@"recordingDanceSelectedID"] ? ICDanceRead() : ICReadDecorations();
         // Resolve the matching right-side GIF rate off-main, without changing the saved local speed.
         NSNumber *syncedSpeed = nil;
         if ([key isEqualToString:@"albumExpandedSelectedID"] && [snapshot[@"albumExpandedSyncPlayback"] boolValue]) {
@@ -728,7 +741,8 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
                 valid = data && digest && (sameValidatedBytes || ICDecorationDecode(data) != nil);
             }
         }
-        BOOL saved = valid && ICWriteDecorations(@{key:uuid}, &error);
+        BOOL saved = valid && ([key isEqualToString:@"recordingDanceSelectedID"] ?
+            ICDanceWrite(@{key:uuid}, &error) : ICWriteDecorations(@{key:uuid}, &error));
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) owner = weakSelf;
             if (!owner) return;
@@ -820,11 +834,20 @@ static UIImage *ICDMListThumbnail(UIImage *image) {
             // Conditional compare+clear MUST share the writer's mutex. A
             // read snapshot followed by ICWriteDecorations can overwrite a
             // newer choice from another source; never use that fallback.
+            BOOL danceCleared = NO;
+            if (!ICDanceClearSelectionMatchingAsset(uuid, &danceCleared, cleanupError)) return NO;
             if (!ICClearDecorationSelectionsMatchingAsset) {
+                if (danceCleared) (void)ICDanceRestoreSelectionIfEmpty(uuid, NULL);
                 if (cleanupError) *cleanupError = ICDMMaterialError(@"关联选择的条件清理接口尚未就绪；已取消删除，未清除其他选择。");
                 return NO;
             }
-            return ICClearDecorationSelectionsMatchingAsset(uuid, cleanupError);
+            BOOL legacyCleared = ICClearDecorationSelectionsMatchingAsset(uuid, cleanupError);
+            if (!legacyCleared && danceCleared) {
+                // The other domain vetoed deletion. Restore only if dance
+                // selection is still empty so a newer choice wins.
+                (void)ICDanceRestoreSelectionIfEmpty(uuid, NULL);
+            }
+            return legacyCleared;
         }, &error);
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) owner = weakSelf;
