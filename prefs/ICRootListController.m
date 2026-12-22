@@ -70,16 +70,23 @@
 - (void)updateValue {
     NSString *key = [self.specifier propertyForKey:@"key"];
     float v = self.slider.value;
-    if ([key isEqualToString:@"speed"] || [key isEqualToString:@"expandedSpeed"] || [key isEqualToString:@"albumHeartbeatSpeed"]) self.valueLabel.text = [NSString stringWithFormat:@"%.2f×", v];
-    else if ([key isEqualToString:@"opacity"] || [key isEqualToString:@"expandedOpacity"]) self.valueLabel.text = [NSString stringWithFormat:@"%.0f%%", v * 100];
-    else if ([key isEqualToString:@"expandedRotationDuration"]) self.valueLabel.text = [NSString stringWithFormat:@"%.0f 秒", v];
+    if ([key isEqualToString:@"speed"] || [key isEqualToString:@"expandedSpeed"] ||
+        [key isEqualToString:@"expandedRightSpeed"] || [key isEqualToString:@"albumHeartbeatSpeed"])
+        self.valueLabel.text = [NSString stringWithFormat:@"%.2f×", v];
+    else if ([key isEqualToString:@"opacity"] || [key isEqualToString:@"expandedOpacity"] ||
+             [key isEqualToString:@"expandedRightOpacity"])
+        self.valueLabel.text = [NSString stringWithFormat:@"%.0f%%", v * 100];
+    else if ([key isEqualToString:@"expandedRotationDuration"] || [key isEqualToString:@"expandedRightRotationDuration"])
+        self.valueLabel.text = [NSString stringWithFormat:@"%.0f 秒", v];
     else self.valueLabel.text = [NSString stringWithFormat:@"%.0f 点", v];
     self.slider.accessibilityValue = self.valueLabel.text;
 }
 - (void)changed:(UISlider *)slider {
     NSString *key = [self.specifier propertyForKey:@"key"];
-    BOOL speed = [key isEqualToString:@"speed"] || [key isEqualToString:@"expandedSpeed"] || [key isEqualToString:@"albumHeartbeatSpeed"];
-    BOOL opacity = [key isEqualToString:@"opacity"] || [key isEqualToString:@"expandedOpacity"];
+    BOOL speed = [key isEqualToString:@"speed"] || [key isEqualToString:@"expandedSpeed"] ||
+        [key isEqualToString:@"expandedRightSpeed"] || [key isEqualToString:@"albumHeartbeatSpeed"];
+    BOOL opacity = [key isEqualToString:@"opacity"] || [key isEqualToString:@"expandedOpacity"] ||
+        [key isEqualToString:@"expandedRightOpacity"];
     double step = speed ? 0.05 : (opacity ? 0.01 : 1.0);
     slider.value = round(slider.value / step) * step;
     [self updateValue];
@@ -146,6 +153,16 @@ static UIImage *ICHomeIcon(NSString *name) {
             ICHomeRoundRect(CGRectMake(7, 18.5, 15, 1.5), .75, 0xDFD5FF);
             ICHomeRoundRect(CGRectMake(7, 18.5, 9, 1.5), .75, 0x7744EC);
             ICHomeDisc(c, 16, 19.25, 1.5, 0x7744EC);
+        });
+    }
+    if ([name isEqualToString:@"ExpandedRight"]) {
+        // Distinct sound-wave badge for the expanded right-only profile.
+        return ICHomeTile(0x66E5D5, 0x126E91, ^(CGContextRef c) {
+            ICHomeRoundRect(CGRectMake(3, 8, 23, 13), 6, 0x102B43);
+            ICHomeDisc(c, 8, 14.5, 2.6, 0xA6FFE7);
+            const CGFloat heights[] = {4, 8, 5, 10, 6};
+            for (int i = 0; i < 5; ++i)
+                ICHomeRoundRect(CGRectMake(13 + 2*i, 14.5 - heights[i]/2, 1.3, heights[i]), .65, 0xE9FFF8);
         });
     }
     if ([name isEqualToString:@"ExpandedAlbumStyle"]) {

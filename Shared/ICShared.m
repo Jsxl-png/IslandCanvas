@@ -105,7 +105,12 @@ static NSDictionary *ICDefaults(void) {
         @"expandedEnabled":@NO, @"expandedSelectedID":@"", @"expandedSpeed":@1.0,
         @"expandedSize":@28.0, @"expandedOffsetX":@0.0, @"expandedOffsetY":@0.0,
         @"expandedOpacity":@1.0, @"expandedFitMode":@0, @"expandedShowWhenPaused":@NO,
-        @"expandedRotateArtwork":@NO, @"expandedRotationDuration":@8.0 };
+        @"expandedRotateArtwork":@NO, @"expandedRotationDuration":@8.0,
+        @"expandedRightEnabled":@NO, @"expandedRightSelectedID":@"", @"expandedRightSpeed":@1.0,
+        @"expandedRightSize":@28.0, @"expandedRightOffsetX":@0.0, @"expandedRightOffsetY":@0.0,
+        @"expandedRightOpacity":@1.0, @"expandedRightFitMode":@0,
+        @"expandedRightShowWhenPaused":@NO, @"expandedRightRotateArtwork":@NO,
+        @"expandedRightRotationDuration":@8.0 };
 }
 static NSDictionary *ICNormalizeSettings(NSDictionary *s) {
     return @{ @"enabled":@(ICBoolean(s[@"enabled"], NO)),
@@ -130,7 +135,18 @@ static NSDictionary *ICNormalizeSettings(NSDictionary *s) {
         @"expandedFitMode":@((NSInteger)ICNumber(s[@"expandedFitMode"], 0, 0, 1)),
         @"expandedShowWhenPaused":@(ICBoolean(s[@"expandedShowWhenPaused"], NO)),
         @"expandedRotateArtwork":@(ICBoolean(s[@"expandedRotateArtwork"], NO)),
-        @"expandedRotationDuration":@(ICNumber(s[@"expandedRotationDuration"], 8, 2, 30)) };
+        @"expandedRotationDuration":@(ICNumber(s[@"expandedRotationDuration"], 8, 2, 30)),
+        @"expandedRightEnabled":@(ICBoolean(s[@"expandedRightEnabled"], NO)),
+        @"expandedRightSelectedID":ICUUID(s[@"expandedRightSelectedID"]) ?: @"",
+        @"expandedRightSpeed":@(ICNumber(s[@"expandedRightSpeed"], 1, .25, 4)),
+        @"expandedRightSize":@(ICNumber(s[@"expandedRightSize"], 28, 16, 64)),
+        @"expandedRightOffsetX":@(ICNumber(s[@"expandedRightOffsetX"], 0, -120, 120)),
+        @"expandedRightOffsetY":@(ICNumber(s[@"expandedRightOffsetY"], 0, -60, 160)),
+        @"expandedRightOpacity":@(ICNumber(s[@"expandedRightOpacity"], 1, 0, 1)),
+        @"expandedRightFitMode":@((NSInteger)ICNumber(s[@"expandedRightFitMode"], 0, 0, 1)),
+        @"expandedRightShowWhenPaused":@(ICBoolean(s[@"expandedRightShowWhenPaused"], NO)),
+        @"expandedRightRotateArtwork":@(ICBoolean(s[@"expandedRightRotateArtwork"], NO)),
+        @"expandedRightRotationDuration":@(ICNumber(s[@"expandedRightRotationDuration"], 8, 2, 30)) };
 }
 NSDictionary *ICExpandedDisplaySettings(NSDictionary *settings) {
     NSDictionary *normalized = ICNormalizeSettings([settings isKindOfClass:NSDictionary.class] ? settings : @{});
@@ -145,6 +161,25 @@ NSDictionary *ICExpandedDisplaySettings(NSDictionary *settings) {
         @"showWhenPaused":normalized[@"expandedShowWhenPaused"],
         @"rotateArtwork":normalized[@"expandedRotateArtwork"],
         @"rotationDuration":normalized[@"expandedRotationDuration"] };
+}
+NSDictionary *ICExpandedRightDisplaySettings(NSDictionary *settings) {
+    NSDictionary *normalized = ICNormalizeSettings([settings isKindOfClass:NSDictionary.class] ? settings : @{});
+    return @{ @"enabled":normalized[@"expandedRightEnabled"],
+        @"selectedID":normalized[@"expandedRightSelectedID"],
+        @"speed":normalized[@"expandedRightSpeed"],
+        @"size":normalized[@"expandedRightSize"],
+        @"offsetX":normalized[@"expandedRightOffsetX"],
+        @"offsetY":normalized[@"expandedRightOffsetY"],
+        @"opacity":normalized[@"expandedRightOpacity"],
+        @"fitMode":normalized[@"expandedRightFitMode"],
+        @"showWhenPaused":normalized[@"expandedRightShowWhenPaused"],
+        @"rotateArtwork":normalized[@"expandedRightRotateArtwork"],
+        @"rotationDuration":normalized[@"expandedRightRotationDuration"] };
+}
+NSDictionary *ICExpandedEffectiveDisplaySettings(NSDictionary *settings) {
+    NSDictionary *normalized = ICNormalizeSettings([settings isKindOfClass:NSDictionary.class] ? settings : @{});
+    return [normalized[@"expandedRightEnabled"] boolValue] ?
+        ICExpandedRightDisplaySettings(normalized) : ICExpandedDisplaySettings(normalized);
 }
 
 /* No path standardization or realpath: only Darwin's system /var alias may be
@@ -637,6 +672,8 @@ BOOL ICWriteSettings(NSDictionary *settings, NSError **error) {
         if (selected.length && !ICAssetLocked(root, selected)) normalized[@"selectedID"] = @"";
         NSString *expandedSelected = normalized[@"expandedSelectedID"];
         if (expandedSelected.length && !ICAssetLocked(root, expandedSelected)) normalized[@"expandedSelectedID"] = @"";
+        NSString *expandedRightSelected = normalized[@"expandedRightSelectedID"];
+        if (expandedRightSelected.length && !ICAssetLocked(root, expandedRightSelected)) normalized[@"expandedRightSelectedID"] = @"";
         return ICAtomicPlist(root, @"settings.plist", normalized, inner);
     }, error);
     if (ok) ICNotify();
@@ -673,6 +710,13 @@ NSDictionary *ICSelectedExpandedAsset(void) {
     __block NSDictionary *asset = nil;
     ICWithStore(^BOOL(int root, NSError **error) {
         (void)error; asset = ICAssetLocked(root, ICSettingsLocked(root)[@"expandedSelectedID"]); return YES;
+    }, NULL);
+    return asset;
+}
+NSDictionary *ICSelectedExpandedRightAsset(void) {
+    __block NSDictionary *asset = nil;
+    ICWithStore(^BOOL(int root, NSError **error) {
+        (void)error; asset = ICAssetLocked(root, ICSettingsLocked(root)[@"expandedRightSelectedID"]); return YES;
     }, NULL);
     return asset;
 }
@@ -1083,9 +1127,11 @@ BOOL ICDeleteAssetWithCleanup(NSString *assetID, BOOL (^cleanup)(NSError **error
         NSDictionary *originalSettings = [settings copy];
         BOOL selected = [settings[@"selectedID"] isEqualToString:uuid];
         BOOL expandedSelected = [settings[@"expandedSelectedID"] isEqualToString:uuid];
-        if (selected || expandedSelected) {
+        BOOL expandedRightSelected = [settings[@"expandedRightSelectedID"] isEqualToString:uuid];
+        if (selected || expandedSelected || expandedRightSelected) {
             if (selected) settings[@"selectedID"] = @"";
             if (expandedSelected) settings[@"expandedSelectedID"] = @"";
+            if (expandedRightSelected) settings[@"expandedRightSelectedID"] = @"";
             if (!ICAtomicPlist(root, @"settings.plist", settings, inner)) {
                 (void)renameat(library, trash.fileSystemRepresentation, library, uuid.fileSystemRepresentation);
                 close(library); return NO;
@@ -1093,7 +1139,7 @@ BOOL ICDeleteAssetWithCleanup(NSString *assetID, BOOL (^cleanup)(NSError **error
         }
         if (cleanup && !cleanup(inner)) {
             // No library API may be called by cleanup: the store lock is held.
-            BOOL settingsRestored = !(selected || expandedSelected) ||
+            BOOL settingsRestored = !(selected || expandedSelected || expandedRightSelected) ||
                 ICAtomicPlist(root, @"settings.plist", originalSettings, NULL);
             BOOL assetRestored = renameat(library, trash.fileSystemRepresentation,
                 library, uuid.fileSystemRepresentation) == 0;

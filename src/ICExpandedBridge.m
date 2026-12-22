@@ -52,8 +52,7 @@ static double ICBNumber(id value, double fallback, double low, double high) {
 static NSNumber *ICBBool(id value) {
     return @([value isKindOfClass:NSNumber.class] && [value boolValue]);
 }
-/* Explicit eleven-key allowlist, not a prefix filter. Never inherit compact
- * mode, selection, switches, or arbitrary caller-provided settings. */
+/* Explicit independent allowlist; neither profile inherits compact settings. */
 static NSDictionary *ICBSettings(NSDictionary *s) {
     return @{ @"expandedEnabled":ICBBool(s[@"expandedEnabled"]),
         @"expandedSelectedID":ICBUUID(s[@"expandedSelectedID"]) ?: @"",
@@ -65,7 +64,27 @@ static NSDictionary *ICBSettings(NSDictionary *s) {
         @"expandedFitMode":@((NSInteger)ICBNumber(s[@"expandedFitMode"], 0, 0, 1)),
         @"expandedShowWhenPaused":ICBBool(s[@"expandedShowWhenPaused"]),
         @"expandedRotateArtwork":ICBBool(s[@"expandedRotateArtwork"]),
-        @"expandedRotationDuration":@(ICBNumber(s[@"expandedRotationDuration"], 8, 2, 30)) };
+        @"expandedRotationDuration":@(ICBNumber(s[@"expandedRotationDuration"], 8, 2, 30)),
+        @"expandedRightEnabled":ICBBool(s[@"expandedRightEnabled"]),
+        @"expandedRightSelectedID":ICBUUID(s[@"expandedRightSelectedID"]) ?: @"",
+        @"expandedRightSpeed":@(ICBNumber(s[@"expandedRightSpeed"], 1, .25, 4)),
+        @"expandedRightSize":@(ICBNumber(s[@"expandedRightSize"], 28, 16, 64)),
+        @"expandedRightOffsetX":@(ICBNumber(s[@"expandedRightOffsetX"], 0, -120, 120)),
+        @"expandedRightOffsetY":@(ICBNumber(s[@"expandedRightOffsetY"], 0, -60, 160)),
+        @"expandedRightOpacity":@(ICBNumber(s[@"expandedRightOpacity"], 1, 0, 1)),
+        @"expandedRightFitMode":@((NSInteger)ICBNumber(s[@"expandedRightFitMode"], 0, 0, 1)),
+        @"expandedRightShowWhenPaused":ICBBool(s[@"expandedRightShowWhenPaused"]),
+        @"expandedRightRotateArtwork":ICBBool(s[@"expandedRightRotateArtwork"]),
+        @"expandedRightRotationDuration":@(ICBNumber(s[@"expandedRightRotationDuration"], 8, 2, 30)) };
+}
+static NSDictionary *ICBEffectiveSettings(NSDictionary *settings) {
+    return ICExpandedEffectiveDisplaySettings(settings);
+}
+static NSDictionary *ICBSelectedAssetForSettings(NSDictionary *settings) {
+    return [settings[@"expandedRightEnabled"] boolValue] ? ICSelectedExpandedRightAsset() : ICSelectedExpandedAsset();
+}
+static BOOL ICBAnyExpandedEnabled(NSDictionary *settings) {
+    return [settings[@"expandedEnabled"] boolValue] || [settings[@"expandedRightEnabled"] boolValue];
 }
 static NSDictionary *ICBKinds(void) {
     return @{ @"media.jpg":@"image", @"media.png":@"image", @"media.heic":@"image",
@@ -653,10 +672,11 @@ static ICBResult ICBPublish(uint64_t generation, BOOL forcePublication, BOOL act
     NSDictionary *settings = ICBSettings(ICReadSettings());
     /* An ordinary disabled tick must not locate a container or touch the
      * mirror. Startup/settings/request generations still publish OFF once. */
-    if (![settings[@"expandedEnabled"] boolValue] && !forcePublication) return ICBSkipped;
-    BOOL wantsAsset = [settings[@"expandedEnabled"] boolValue] && [settings[@"expandedSelectedID"] length];
-    NSDictionary *selected = wantsAsset ? ICBMetadata(ICSelectedExpandedAsset()) : nil;
-    if (![selected[@"id"] isEqual:settings[@"expandedSelectedID"]]) selected = nil;
+    if (!ICBAnyExpandedEnabled(settings) && !forcePublication) return ICBSkipped;
+    NSDictionary *effective = ICBEffectiveSettings(settings);
+    BOOL wantsAsset = [effective[@"enabled"] boolValue] && [effective[@"selectedID"] length];
+    NSDictionary *selected = wantsAsset ? ICBMetadata(ICBSelectedAssetForSettings(settings)) : nil;
+    if (![selected[@"id"] isEqual:effective[@"selectedID"]]) selected = nil;
     NSString *sourcePath = selected ? ICAssetPath(selected) : nil;
     NSString *originalPath = ICBAbsolute(ICRootDirectory());
     if (![originalPath isEqualToString:@"/private/var/mobile/Library/IslandCanvas"]) return ICBFailed;
@@ -667,7 +687,7 @@ static ICBResult ICBPublish(uint64_t generation, BOOL forcePublication, BOOL act
     ICBResult result = ICBFailed;
     do {
         if (original < 0) break;
-        NSDictionary *asset = selected ? ICBOpenAsset(original, settings[@"expandedSelectedID"], &sourceDir, &source, &sourceStat) : nil;
+        NSDictionary *asset = selected ? ICBOpenAsset(original, effective[@"selectedID"], &sourceDir, &source, &sourceStat) : nil;
         NSString *expected = selected ? [[[originalPath stringByAppendingPathComponent:@"Library"]
             stringByAppendingPathComponent:selected[@"id"]] stringByAppendingPathComponent:selected[@"filename"]] : nil;
         if (!ICBSame(asset, selected) || (selected && ![ICBAbsolute(sourcePath) isEqualToString:expected])) {
@@ -718,7 +738,7 @@ static ICBResult ICBPublish(uint64_t generation, BOOL forcePublication, BOOL act
         }
         int checkDir = -1, checkMedia = -1;
         struct stat checkStat = {0};
-        NSDictionary *current = wantsAsset ? ICBOpenAsset(original, settings[@"expandedSelectedID"], &checkDir, &checkMedia, &checkStat) : nil;
+        NSDictionary *current = wantsAsset ? ICBOpenAsset(original, effective[@"selectedID"], &checkDir, &checkMedia, &checkStat) : nil;
         BOOL stable = ICBSame(current, asset) && (!asset || ICBStableMedia(sourceStat, checkStat));
         if (checkMedia >= 0) close(checkMedia);
         if (checkDir >= 0) close(checkDir);
@@ -941,7 +961,8 @@ BOOL ICExpandedReadMirrorWithStatus(NSDictionary **allSettings, NSDictionary **a
         stage = @"shared-read";
         NSDictionary *all = ICReadSettings();
         NSDictionary *projected = ICBSettings(all);
-        NSDictionary *chosen = [projected[@"expandedEnabled"] boolValue] ? ICSelectedExpandedAsset() : nil;
+        NSDictionary *chosen = ICBAnyExpandedEnabled(projected) ? ICBMetadata(ICBSelectedAssetForSettings(projected)) : nil;
+        NSDictionary *effective = ICBEffectiveSettings(projected);
         stage = @"endpoint-after";
         NSDictionary *after = ICBReadEndpoint(root);
         if (!after || ![before[@"revision"] isEqual:after[@"revision"]] ||
@@ -964,9 +985,9 @@ BOOL ICExpandedReadMirrorWithStatus(NSDictionary **allSettings, NSDictionary **a
         if (!sameRoot) break;
         stage = @"asset-identity";
         NSDictionary *identity = after[@"assetIdentity"];
-        NSString *expandedID = ICBUUID(projected[@"expandedSelectedID"]);
+        NSString *expandedID = ICBUUID(effective[@"selectedID"]);
         if (identity.count) {
-            if (![projected[@"expandedEnabled"] boolValue] || !expandedID ||
+            if (![effective[@"enabled"] boolValue] || !expandedID ||
                 ![chosen[@"id"] isEqualToString:expandedID]) break;
         } else if (chosen) {
             /* Missing/disabled expanded assets must not use a compact item. */

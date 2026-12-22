@@ -3,9 +3,9 @@
 
 /// UIKit child controller; all disk import/thumbnail work is performed off the main queue.
 @interface ICLibraryController : UITableViewController
-/// Main-thread API. Defaults to NO (current compact island); YES selects only expandedSelectedID.
-/// Configure before presentation; later changes invalidate in-flight selection reads.
+/// Main-thread scope flags, set before presentation: compact, generic expanded, or expanded right waveform.
 @property(nonatomic) BOOL expandedSelection;
+@property(nonatomic) BOOL expandedRightSelection;
 @end
 
 /// Installs one process-lifetime Darwin observer, forwarding changes on the main queue.

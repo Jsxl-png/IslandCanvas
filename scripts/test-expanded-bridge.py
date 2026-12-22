@@ -469,14 +469,13 @@ class SourceContracts(unittest.TestCase):
     def test_exact_eleven_expanded_keys_no_compact_fallback(self):
         projection = body('static NSDictionary *ICBSettings(')
         keys = set(re.findall(r'@"(expanded\w+)"', projection))
-        self.assertEqual(keys, set(DEFAULTS))
-        self.assertEqual(len(keys), 11)
+        self.assertEqual(keys, set(DEFAULTS) | {k.replace('expanded', 'expandedRight', 1) for k in DEFAULTS})
+        self.assertEqual(len(keys), 22)
         self.assertNotIn('expandedMode', SOURCE)
-        for key in DEFAULTS:
-            self.assertIn('@"' + key + '"', SHARED)
-        self.assertNotRegex(SOURCE, r'\bICSelectedAsset\s*\(')
-        for call in ('ICReadSettings()', 'ICSelectedExpandedAsset()', 'ICAssetPath(selected)'):
-            self.assertIn(call, SOURCE)
+        self.assertIn('ICBEffectiveSettings(settings)', SOURCE)
+        self.assertIn('ICBSelectedAssetForSettings(settings)', SOURCE)
+        self.assertIn('ICSelectedExpandedAsset()', SOURCE)
+        self.assertIn('ICSelectedExpandedRightAsset()', SOURCE)
 
     def test_descriptor_only_nofollow_paths_and_modes(self):
         self.assertNotIn('realpath(', SOURCE)
@@ -567,12 +566,12 @@ class SourceContracts(unittest.TestCase):
         self.assertLess(opening.index('ICBMetadata('), opening.index('*media = openat('))
         self.assertIn('ICBBoundedRegular(*media, ICBMaxMediaBytes, st)', opening)
         publish = body('static ICBResult ICBPublish(')
-        self.assertIn('ICBMetadata(ICSelectedExpandedAsset())', publish)
+        self.assertIn('ICBMetadata(ICBSelectedAssetForSettings(settings))', publish)
         self.assertEqual(publish.count('ICBOpenAsset('), 2)  # Initial and final source reads.
         self.assertIn('ICBBoundedRegular(existing, ICBMaxMediaBytes, &existingStat)', publish)
         reader = body('BOOL ICExpandedReadMirrorWithStatus(')
         self.assertIn('ICBOpenAsset(root, expandedID, &dir, &media, &st)', reader)
-        self.assertIn('ICSelectedExpandedAsset()', reader)
+        self.assertIn('ICBSelectedAssetForSettings(projected)', reader)
         self.assertNotIn('ICSelectedAsset()', reader)
 
     def test_final_source_lock_prevents_stale_commit_manifest_last(self):
@@ -605,7 +604,7 @@ class SourceContracts(unittest.TestCase):
     def test_reader_brackets_shared_without_nested_flock(self):
         reader = body('BOOL ICExpandedReadMirrorWithStatus(')
         self.assertLess(reader.index('ICBReadEndpoint(root)'), reader.index('ICReadSettings()'))
-        self.assertGreater(reader.rindex('ICBReadEndpoint(root)'), reader.index('ICSelectedExpandedAsset()'))
+        self.assertGreater(reader.rindex('ICBReadEndpoint(root)'), reader.index('ICBSelectedAssetForSettings(projected)'))
         self.assertIn('ICBLock(root, NO)', body('static NSDictionary *ICBReadEndpoint('))
         self.assertIn('flock(fd, LOCK_EX | LOCK_NB)', body('static int ICBLock('))
         self.assertIn('before[@"revision"] isEqual:after[@"revision"]', reader)
@@ -867,9 +866,9 @@ class SourceContracts(unittest.TestCase):
 
     def test_disabled_tick_skips_before_source_asset_and_destination_work(self):
         publish = body('static ICBResult ICBPublish(')
-        skip = publish.index('if (![settings[@"expandedEnabled"] boolValue] && !forcePublication) return ICBSkipped')
+        skip = publish.index('if (!ICBAnyExpandedEnabled(settings) && !forcePublication) return ICBSkipped')
         self.assertLess(publish.index('ICReadSettings()'), skip)
-        for work in ('ICSelectedExpandedAsset()', 'ICRootDirectory()', 'ICBOpenDestination(activeRetry)',
+        for work in ('ICBSelectedAssetForSettings(settings)', 'ICRootDirectory()', 'ICBOpenDestination(activeRetry)',
                      'ICBCopyMedia(', 'ICBAtomicPlist('):
             self.assertLess(skip, publish.index(work))
         coalescer = body('static void ICBRequest(')

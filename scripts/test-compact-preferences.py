@@ -9,6 +9,7 @@ class CompactPane(unittest.TestCase):
  def test_home_is_navigation_without_compact_keys(self):
   home=page('Root'); self.assertFalse(any('key' in x for x in home['items']))
   routes=[('Compact','右侧波形独立设置'),('Expanded','展开波形独立设置'),
+          ('ExpandedRight','展开态右侧音波独立设置'),
           ('ExpandedAlbumStyle','展开专辑独立设置'),('AlbumStyle','专辑样式独立设置'),
           ('RecordingStyle','录屏样式独立设置'),('RecordingRight','录屏右侧独立设置'),('VideoBackground','视频背景独立设置'),
           ('NotificationFlight','通知弹幕独立设置')]

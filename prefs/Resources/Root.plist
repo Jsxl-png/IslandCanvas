@@ -52,6 +52,16 @@
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>label</key>
+			<string>展开态右侧音波独立设置</string>
+			<key>detail</key>
+			<string>ICExpandedRightListController</string>
+			<key>ICHomeIcon</key>
+			<string>ExpandedRight</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
 			<string>展开专辑独立设置</string>
 			<key>detail</key>
 			<string>ICExpandedAlbumStyleListController</string>
@@ -112,7 +122,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>0.1.10 · Pgg · MIT</string>
+			<string>0.1.11 · Pgg · MIT</string>
 		</dict>
 	</array>
 </dict>

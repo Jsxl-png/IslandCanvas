@@ -195,10 +195,14 @@ static NSDictionary *ICExpandedFileEvidence(NSDictionary *status, NSTimeInterval
 }
 
 static NSDictionary *ICExpandedPreferenceDefaults(void) {
-    return @{@"expandedEnabled": @NO, @"expandedSelectedID": @"", @"expandedSpeed": @1,
+    return @{ @"expandedEnabled": @NO, @"expandedSelectedID": @"", @"expandedSpeed": @1,
              @"expandedSize": @28, @"expandedOffsetX": @0, @"expandedOffsetY": @0,
              @"expandedOpacity": @1, @"expandedFitMode": @0, @"expandedShowWhenPaused": @NO,
-             @"expandedRotateArtwork": @NO, @"expandedRotationDuration": @8};
+             @"expandedRotateArtwork": @NO, @"expandedRotationDuration": @8,
+             @"expandedRightEnabled": @NO, @"expandedRightSelectedID": @"", @"expandedRightSpeed": @1,
+             @"expandedRightSize": @28, @"expandedRightOffsetX": @0, @"expandedRightOffsetY": @0,
+             @"expandedRightOpacity": @1, @"expandedRightFitMode": @0, @"expandedRightShowWhenPaused": @NO,
+             @"expandedRightRotateArtwork": @NO, @"expandedRightRotationDuration": @8};
 }
 
 @implementation ICExpandedListController
@@ -208,7 +212,6 @@ static NSDictionary *ICExpandedPreferenceDefaults(void) {
 }
 - (NSMutableArray *)specifiers {
     if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:@"Expanded" target:self];
-    // Preserve the parent's dynamic slider heights and Class/string cellClass guard.
     return [super specifiers];
 }
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
@@ -223,7 +226,11 @@ static NSDictionary *ICExpandedPreferenceDefaults(void) {
     NSDictionary *ranges = @{@"expandedSpeed": @[@0.25, @4], @"expandedSize": @[@16, @64],
                              @"expandedOffsetX": @[@(-120), @120], @"expandedOffsetY": @[@(-60), @160],
                              @"expandedOpacity": @[@0, @1], @"expandedFitMode": @[@0, @1],
-                             @"expandedRotationDuration": @[@2, @30]};
+                             @"expandedRotationDuration": @[@2, @30],
+                             @"expandedRightSpeed": @[@0.25, @4], @"expandedRightSize": @[@16, @64],
+                             @"expandedRightOffsetX": @[@(-120), @120], @"expandedRightOffsetY": @[@(-60), @160],
+                             @"expandedRightOpacity": @[@0, @1], @"expandedRightFitMode": @[@0, @1],
+                             @"expandedRightRotationDuration": @[@2, @30]};
     NSArray *range = ranges[key];
     if (range) {
         if (![value respondsToSelector:@selector(doubleValue)]) return;
@@ -232,7 +239,7 @@ static NSDictionary *ICExpandedPreferenceDefaults(void) {
         number = fmin([range[1] doubleValue], fmax([range[0] doubleValue], number));
         if ([key isEqualToString:@"expandedFitMode"]) number = round(number);
         value = @(number);
-    } else if ([key isEqualToString:@"expandedSelectedID"]) {
+    } else if ([key isEqualToString:@"expandedSelectedID"] || [key isEqualToString:@"expandedRightSelectedID"]) {
         if (![value isKindOfClass:NSString.class]) return;
     } else {
         if (![value respondsToSelector:@selector(boolValue)]) return;
@@ -264,7 +271,11 @@ static NSDictionary *ICExpandedPreferenceDefaults(void) {
         @"diskPreferencesBundleMetadata":diskMetadata,
         @"diskPackage":@{@"state":@"not-inspected-by-reporter", @"packagePayloadVerified":@NO},
         @"sourceConfiguration":@{@"expandedEnabled":@([settings[@"expandedEnabled"] boolValue]),
-            @"expandedSelectionPresent":@([settings[@"expandedSelectedID"] length] > 0)},
+            @"expandedSelectionPresent":@([settings[@"expandedSelectedID"] length] > 0),
+            @"expandedRightEnabled":@([settings[@"expandedRightEnabled"] boolValue]),
+            @"expandedRightSelectionPresent":@([settings[@"expandedRightSelectedID"] length] > 0),
+            @"activeProfile":[settings[@"expandedRightEnabled"] boolValue] ? @"expanded-right" :
+                ([settings[@"expandedEnabled"] boolValue] ? @"expanded-general" : @"none")},
         @"liveDiagnosticHints":@{@"request":request,@"read":read,@"health":health,@"hostCapabilities":capability,
             @"ownCacheInitialization":ownCacheInitialization},
         @"lastRelayedExpandedFile":ICExpandedFileEvidence(lastExpanded,now,reporter),
@@ -275,8 +286,11 @@ static NSDictionary *ICExpandedPreferenceDefaults(void) {
     NSString *diagnostics = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
     NSString *live = [health[@"fresh"] boolValue] ? [NSString stringWithFormat:@"最近提示：build %@，%@（未认证）",health[@"reportedBuild"],health[@"reason"]] :
         @"当前展开宿主版本未确认：没有近期有效提示；可能尚未加载、通知访问受限，或宿主需要刷新。";
-    NSString *message = [NSString stringWithFormat:@"报告器编译版本：%@\nBundle 元数据：%@（可能缓存）\n磁盘元数据：%@（不是可执行文件认证）\n源设置：展开%@／%@\n%@\n请求：%@ / %@ / %@\n读取：%@ / %@ / %@\nown-cache 初始化：%@ / %@（独立样本，非心跳，未认证）\n旧文件：%@\n\n源设置与宿主已采用状态分开记录；旧文件不代表当前进程。版本与新鲜度分开，任何诊断都不授予显示权限。",reporter,bundleVersion,diskMetadata[@"version"] ?: diskMetadata[@"state"],
-        [settings[@"expandedEnabled"] boolValue] ? @"已开" : @"未开",[settings[@"expandedSelectedID"] length] ? @"已选素材" : @"未选素材",live,
+    NSString *profile = [settings[@"expandedRightEnabled"] boolValue] ? @"右侧优先" :
+        ([settings[@"expandedEnabled"] boolValue] ? @"通用展开态" : @"无模式");
+    NSString *message = [NSString stringWithFormat:@"报告器编译版本：%@\nBundle 元数据：%@（可能缓存）\n磁盘元数据：%@（不是可执行文件认证）\n源设置：通用展开%@／%@；右侧独立%@／%@；有效优先级：%@\n%@\n请求：%@ / %@ / %@\n读取：%@ / %@ / %@\nown-cache 初始化：%@ / %@（独立样本，非心跳，未认证）\n旧文件：%@\n\n源设置与宿主已采用状态分开记录；旧文件不代表当前进程。版本与新鲜度分开，任何诊断都不授予显示权限。",reporter,bundleVersion,diskMetadata[@"version"] ?: diskMetadata[@"state"],
+        [settings[@"expandedEnabled"] boolValue] ? @"已开" : @"未开",[settings[@"expandedSelectedID"] length] ? @"已选素材" : @"未选素材",
+        [settings[@"expandedRightEnabled"] boolValue] ? @"已开" : @"未开",[settings[@"expandedRightSelectedID"] length] ? @"已选素材" : @"未选素材",profile,live,
         request[@"stage"] ?: request[@"state"],request[@"rootStage"] ?: @"unknown",request[@"rootError"] ?: @"unknown",
         read[@"stage"] ?: read[@"state"],read[@"rootStage"] ?: @"unknown",read[@"rootError"] ?: @"unknown",
         ownCacheInitialization[@"stage"] ?: ownCacheInitialization[@"state"],ownCacheInitialization[@"error"] ?: @"unknown",lastExpanded[@"version"] ?: @"无记录"];
@@ -292,4 +306,21 @@ static NSDictionary *ICExpandedPreferenceDefaults(void) {
     library.expandedSelection = YES;
     [self.navigationController pushViewController:library animated:YES];
 }
+- (void)openRightLibrary {
+    ICLibraryController *library = [[ICLibraryController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    library.expandedRightSelection = YES;
+    [self.navigationController pushViewController:library animated:YES];
+}
+@end
+
+@implementation ICExpandedRightListController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"展开态右侧音波独立设置";
+}
+- (NSMutableArray *)specifiers {
+    if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:@"ExpandedRight" target:self];
+    return [super specifiers];
+}
+- (void)openLibrary { [self openRightLibrary]; }
 @end

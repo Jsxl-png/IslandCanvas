@@ -85,6 +85,15 @@ checks = {
         all(k not in RIGHT for k in ('recordingRightShortcutScale', 'recordingRightCCLeftScale', 'recordingRightCCRightScale')) and
         '灵动岛缩小录屏右侧' in (ROOT / 'prefs/Resources/RecordingRight.plist').read_text() and
         'recordingRightSelectedID' in PREFS,
+    'right collapse retry is bounded, identity-fenced, and layout-driven':
+        all(x in block(SOURCE, 'ICRRightTransition') for x in
+            ('static const int waits[] = {0, 32, 150, 400, 1000, 2000}',
+             'ICRRightCurrent == snapshot', 'ICRRightGeneration == generation',
+             'ICRRightSnapshotAllowed(snapshot)', 'ICRRightCompactBinding(currentElement, &currentBound)',
+             'currentBound == currentHost')) and
+        'ICRRightTransition(right);' in block(SOURCE, 'ICRObservedLayout') and
+        'ICRRightTransition(right);' in block(SOURCE, 'ICRObservedMove') and
+        'ICRRightCancelTransition(state);' in block(SOURCE, 'ICRRightRetire'),
 }
 for name, ok in checks.items(): print(('PASS' if ok else 'FAIL') + ': ' + name)
 if not all(checks.values()): raise SystemExit('right recording runtime contracts failed')

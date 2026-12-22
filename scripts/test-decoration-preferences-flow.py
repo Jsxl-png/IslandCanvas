@@ -154,7 +154,7 @@ class UIResourceContracts(unittest.TestCase):
         for page in PAGES.values():
             self.assertFalse(any(i.get('detail') == 'ICBackgroundStyleListController' for i in page['items']))
         links = {i['detail'] for i in plistlib.loads((ROOT/'prefs/Resources/Root.plist').read_bytes())['items'] if i.get('cell') == 'PSLinkCell'}
-        self.assertEqual(links, {'ICRecordingStyleListController', 'ICRecordingRightListController', 'ICAlbumStyleListController', 'ICExpandedAlbumStyleListController', 'ICCompactListController', 'ICExpandedListController', 'ICVideoBackgroundListController', 'ICNotificationFlightListController'})
+        self.assertEqual(links, {'ICRecordingStyleListController', 'ICRecordingRightListController', 'ICAlbumStyleListController', 'ICExpandedAlbumStyleListController', 'ICCompactListController', 'ICExpandedListController', 'ICExpandedRightListController', 'ICVideoBackgroundListController', 'ICNotificationFlightListController'})
 
     def test_all_original_keys_exactly_once_and_schema_unchanged(self):
         items = [i for name, page in PAGES.items() if not name.startswith('RecordingRight') for i in page['items'] if 'key' in i]

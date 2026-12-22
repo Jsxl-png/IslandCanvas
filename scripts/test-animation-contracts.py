@@ -52,10 +52,11 @@ class AnimationContracts(unittest.TestCase):
             'expandedOffsetX', 'expandedOffsetY', 'expandedOpacity', 'expandedFitMode',
             'expandedShowWhenPaused', 'expandedRotateArtwork', 'expandedRotationDuration',
         }
+        expanded_right = {key.replace('expanded', 'expandedRight', 1) for key in expanded}
         for body in (DEFAULTS, NORMALIZE):
             keys = set(re.findall(r'@"(\w+)"\s*:', body))
-            self.assertEqual(keys, set(expected) | expanded)
-            self.assertEqual(keys - expanded, set(expected))  # Original compact whitelist unchanged.
+            self.assertEqual(keys, set(expected) | expanded | expanded_right)
+            self.assertEqual(keys - expanded - expanded_right, set(expected))
         self.assertIn('return @{', NORMALIZE)  # Explicit whitelist, not pass-through.
 
     def test_rotation_setting_types_bounds_and_nonfinite_fallback(self):

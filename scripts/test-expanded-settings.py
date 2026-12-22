@@ -50,6 +50,14 @@ EXPANDED_DEFAULTS = {
     'expandedShowWhenPaused': '@NO', 'expandedRotateArtwork': '@NO',
     'expandedRotationDuration': '@8.0',
 }
+EXPANDED_RIGHT_DEFAULTS = {
+    'expandedRightEnabled': '@NO', 'expandedRightSelectedID': '@""',
+    'expandedRightSpeed': '@1.0', 'expandedRightSize': '@28.0',
+    'expandedRightOffsetX': '@0.0', 'expandedRightOffsetY': '@0.0',
+    'expandedRightOpacity': '@1.0', 'expandedRightFitMode': '@0',
+    'expandedRightShowWhenPaused': '@NO', 'expandedRightRotateArtwork': '@NO',
+    'expandedRightRotationDuration': '@8.0',
+}
 MAPPING = {
     'enabled': 'expandedEnabled', 'selectedID': 'expandedSelectedID',
     'speed': 'expandedSpeed', 'size': 'expandedSize', 'offsetX': 'expandedOffsetX',
@@ -58,6 +66,9 @@ MAPPING = {
     'rotateArtwork': 'expandedRotateArtwork',
     'rotationDuration': 'expandedRotationDuration',
 }
+RIGHT_MAPPING = {canonical: 'expandedRight' + expanded[len('expanded'):]
+                 for canonical, expanded in MAPPING.items()}
+SELECTION_KEYS = ('selectedID', 'expandedSelectedID', 'expandedRightSelectedID')
 # fallback, lower bound, upper bound, integral result
 RANGES = {
     'mode': (0, 0, 2, True), 'speed': (1, .25, 4, False),
@@ -223,6 +234,10 @@ BETA15_ADDED_UNITS = {'ICDeleteAssetWithCleanup'}
 BETA18_ADDED_THUMBNAIL_UNITS = {
     'ICThumbnailStatAllowed', 'ICThumbnailSameFile', 'ICThumbnailReadFD', 'ICThumbnailDecodeData'
 }
+EXPANDED_RIGHT_ADDED_UNITS = {
+    'ICExpandedRightDisplaySettings', 'ICExpandedEffectiveDisplaySettings',
+    'ICSelectedExpandedRightAsset',
+}
 
 
 def defaults_entries():
@@ -255,7 +270,7 @@ def model_normalize(settings):
     """Independent numeric subset of NSNumber semantics; no ObjC is invoked."""
     settings = settings if isinstance(settings, dict) else {}
     result = {}
-    for prefix in ('', 'expanded'):
+    for prefix in ('', 'expanded', 'expandedRight'):
         def key(name):
             return prefix + name[0].upper() + name[1:] if prefix else name
         for name in BOOLEAN_KEYS:
@@ -272,9 +287,18 @@ def model_normalize(settings):
     return result
 
 
-def model_display(settings):
+def model_display(settings, mapping=MAPPING):
     normalized = model_normalize(settings)
-    return {canonical: normalized[expanded] for canonical, expanded in MAPPING.items()}
+    return {canonical: normalized[stored] for canonical, stored in mapping.items()}
+
+
+def model_right_display(settings):
+    return model_display(settings, RIGHT_MAPPING)
+
+
+def model_effective_display(settings):
+    normalized = model_normalize(settings)
+    return model_right_display(normalized) if normalized['expandedRightEnabled'] else model_display(normalized)
 
 
 def model_remote_store(process, bundle, cache, main_thread=True, root=DEFAULT_ROOT):
@@ -304,8 +328,9 @@ class StoreModel:
         stored = self.library.get(canonical)
         return copy.deepcopy(stored) if stored and stored.get('valid') and stored.get('id') == canonical else None
 
-    def selected_asset(self, expanded=False):
-        key = 'expandedSelectedID' if expanded else 'selectedID'
+    def selected_asset(self, expanded=False, right=False):
+        key = ('expandedRightSelectedID' if right else
+               'expandedSelectedID' if expanded else 'selectedID')
         return self.asset(model_normalize(self.settings)[key])
 
     def write(self, update, fail_save=False):
@@ -314,7 +339,7 @@ class StoreModel:
         merged = model_normalize(self.settings)
         merged.update(copy.deepcopy(update))
         normalized = model_normalize(merged)
-        for key in ('selectedID', 'expandedSelectedID'):
+        for key in SELECTION_KEYS:
             if normalized[key] and not self.asset(normalized[key]):
                 normalized[key] = ''
         self.saves += 1
@@ -328,7 +353,7 @@ class StoreModel:
         if not self.asset(item):
             return False
         settings = model_normalize(self.settings)
-        matches = [key for key in ('selectedID', 'expandedSelectedID') if settings[key] == item]
+        matches = [key for key in SELECTION_KEYS if settings[key] == item]
         if matches:
             for key in matches:
                 settings[key] = ''
@@ -350,8 +375,10 @@ class ExpandedSourceContracts(unittest.TestCase):
                 self.assertEqual(dict(entries)[key], value)
 
     def test_expanded_defaults_appended_and_exact_whitelist(self):
-        self.assertEqual(defaults_entries(), list(LEGACY_DEFAULTS.items()) + list(EXPANDED_DEFAULTS.items()))
-        self.assertEqual([key for key, _ in normalize_entries()], list(LEGACY_DEFAULTS) + list(EXPANDED_DEFAULTS))
+        self.assertEqual(defaults_entries(), list(LEGACY_DEFAULTS.items()) +
+                         list(EXPANDED_DEFAULTS.items()) + list(EXPANDED_RIGHT_DEFAULTS.items()))
+        self.assertEqual([key for key, _ in normalize_entries()],
+                         list(LEGACY_DEFAULTS) + list(EXPANDED_DEFAULTS) + list(EXPANDED_RIGHT_DEFAULTS))
 
     def test_legacy_normalization_preserved_value_by_value(self):
         entries = dict(normalize_entries())
@@ -364,9 +391,11 @@ class ExpandedSourceContracts(unittest.TestCase):
 
     def test_expanded_normalization_has_independent_keys_and_identical_bounds(self):
         entries = dict(normalize_entries())
-        for canonical, expanded in MAPPING.items():
-            with self.subTest(key=expanded):
-                self.assertEqual(entries[expanded], entries[canonical].replace('@"' + canonical + '"', '@"' + expanded + '"'))
+        for mapping in (MAPPING, RIGHT_MAPPING):
+            for canonical, stored in mapping.items():
+                with self.subTest(key=stored):
+                    self.assertEqual(entries[stored], entries[canonical].replace('@"' + canonical + '"',
+                                                                                 '@"' + stored + '"'))
 
     def test_numeric_boolean_and_uuid_helpers_are_byte_identical(self):
         hashes = {
@@ -459,9 +488,18 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         expected = old.copy()
         expected.insert(3, diagnostic)
         expected.extend(cleanup_apis)
+        right_apis = [
+            'FOUNDATION_EXPORT NSDictionary *ICExpandedRightDisplaySettings(NSDictionary *settings);',
+            'FOUNDATION_EXPORT NSDictionary *ICExpandedEffectiveDisplaySettings(NSDictionary *settings);',
+            'FOUNDATION_EXPORT NSDictionary * _Nullable ICSelectedExpandedRightAsset(void);',
+        ]
+        projection_index = expected.index('FOUNDATION_EXPORT NSDictionary *ICExpandedDisplaySettings(NSDictionary *settings);') + 1
+        expected[projection_index:projection_index] = right_apis[:2]
+        reader_index = expected.index('FOUNDATION_EXPORT NSDictionary * _Nullable ICSelectedExpandedAsset(void);') + 1
+        expected.insert(reader_index, right_apis[2])
         self.assertEqual(current, expected)
-        self.assertEqual(len(current), len(old) + 3)
-        self.assertEqual(set(current) - set(old), {diagnostic, *cleanup_apis})
+        self.assertEqual(len(current), len(old) + 6)
+        self.assertEqual(set(current) - set(old), {diagnostic, *cleanup_apis, *right_apis})
         self.assertEqual(set(old) - set(current), set())
         code = uncomment(HEADER)
         self.assertEqual(re.findall(r'(?m)^#import\s+(.+)$', code),
@@ -481,40 +519,109 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
 @end'''
         self.assertEqual(re.sub(r'\s+', ' ', media), re.sub(r'\s+', ' ', expected_media))
 
-    def test_display_projection_is_normalized_pure_and_expanded_only(self):
-        body = block(SOURCE, 'NSDictionary *ICExpandedDisplaySettings(')
-        self.assertIn('ICNormalizeSettings([settings isKindOfClass:NSDictionary.class] ? settings : @{})', body)
-        self.assertEqual(re.findall(r'@"(\w+)"\s*:\s*normalized\[@"(\w+)"\]', body), list(MAPPING.items()))
-        self.assertNotRegex(body, r'ICWithStore|ICReadSettings|ICWriteSettings|ICDefaults|ICAssetLocked')
-        self.assertNotRegex(body, r'normalized\[@"(?!expanded)')
-        self.assertEqual(len(MAPPING), 11)
-        self.assertNotIn('mode', MAPPING)
+    def test_display_projections_are_normalized_pure_and_profile_specific(self):
+        generic = block(SOURCE, 'NSDictionary *ICExpandedDisplaySettings(')
+        right = block(SOURCE, 'NSDictionary *ICExpandedRightDisplaySettings(')
+        self.assertIn('ICNormalizeSettings([settings isKindOfClass:NSDictionary.class] ? settings : @{})', generic)
+        self.assertEqual(re.findall(r'@"(\w+)"\s*:\s*normalized\[@"(\w+)"\]', generic), list(MAPPING.items()))
+        self.assertEqual(right, generic.replace('ICExpandedDisplaySettings(', 'ICExpandedRightDisplaySettings(')
+                         .replace('@"expanded', '@"expandedRight'))
+        for body, mapping in ((generic, MAPPING), (right, RIGHT_MAPPING)):
+            with self.subTest(profile='right' if mapping is RIGHT_MAPPING else 'expanded'):
+                self.assertNotRegex(body, r'ICWithStore|ICReadSettings|ICWriteSettings|ICDefaults|ICAssetLocked')
+                self.assertNotRegex(body, r'normalized\[@"(?!(?:expanded|expandedRight))')
+                self.assertEqual(len(mapping), 11)
+                self.assertNotIn('mode', mapping)
+                self.assertEqual(re.findall(r'@"(\w+)"\s*:\s*normalized\[@"(\w+)"\]', body),
+                                 list(mapping.items()))
+        effective = block(SOURCE, 'NSDictionary *ICExpandedEffectiveDisplaySettings(')
+        self.assertIn('ICNormalizeSettings([settings isKindOfClass:NSDictionary.class] ? settings : @{})', effective)
+        self.assertIn('return [normalized[@"expandedRightEnabled"] boolValue] ?', effective)
+        self.assertIn('ICExpandedRightDisplaySettings(normalized) : ICExpandedDisplaySettings(normalized);', effective)
+        self.assertNotRegex(effective, r'ICAssetLocked|ICSelectedExpandedRightAsset|ICSelectedExpandedAsset|ICWithStore')
 
-    def test_expanded_asset_reader_only_changes_selection_key(self):
+    def test_expanded_asset_readers_only_change_selection_key(self):
         compact = block(SOURCE, 'NSDictionary *ICSelectedAsset(')
-        expanded = block(SOURCE, 'NSDictionary *ICSelectedExpandedAsset(')
-        self.assertEqual(expanded, compact.replace('ICSelectedAsset(', 'ICSelectedExpandedAsset(')
-                         .replace('@"selectedID"', '@"expandedSelectedID"'))
-        self.assertEqual(expanded.count('ICWithStore('), 1)
-        self.assertEqual(expanded.count('ICAssetLocked(root, ICSettingsLocked(root)[@"expandedSelectedID"])'), 1)
-        self.assertNotIn('ICWriteSettings', expanded)
+        for name, key in (('ICSelectedExpandedAsset', 'expandedSelectedID'),
+                          ('ICSelectedExpandedRightAsset', 'expandedRightSelectedID')):
+            with self.subTest(reader=name):
+                reader = block(SOURCE, 'NSDictionary *' + name + '(')
+                self.assertEqual(reader, compact.replace('ICSelectedAsset(', name + '(')
+                                 .replace('@"selectedID"', '@"' + key + '"'))
+                self.assertEqual(reader.count('ICWithStore('), 1)
+                self.assertEqual(reader.count('ICAssetLocked(root, ICSettingsLocked(root)[@"' + key + '"])'), 1)
+                self.assertNotIn('ICWriteSettings', reader)
 
-    def test_write_only_adds_expanded_validation_before_one_atomic_save(self):
+    def test_write_only_adds_independent_selection_validation_before_one_atomic_save(self):
         body = block(SOURCE, 'BOOL ICWriteSettings(')
-        addition = ('        NSString *expandedSelected = normalized[@"expandedSelectedID"];\n'
-                    '        if (expandedSelected.length && !ICAssetLocked(root, expandedSelected)) '
-                    'normalized[@"expandedSelectedID"] = @"";\n')
-        self.assertEqual(body.count(addition), 1)
-        self.assertEqual(sha(body.replace(addition, '')),
+        additions = (
+            '''        NSString *expandedSelected = normalized[@"expandedSelectedID"];
+        if (expandedSelected.length && !ICAssetLocked(root, expandedSelected)) normalized[@"expandedSelectedID"] = @"";
+''',
+            '''        NSString *expandedRightSelected = normalized[@"expandedRightSelectedID"];
+        if (expandedRightSelected.length && !ICAssetLocked(root, expandedRightSelected)) normalized[@"expandedRightSelectedID"] = @"";
+''',
+        )
+        for addition in additions:
+            self.assertEqual(body.count(addition), 1)
+        historical = body
+        for addition in additions:
+            historical = historical.replace(addition, '')
+        self.assertEqual(sha(historical),
                          'd065edea8b229e5f9dd63ed123e8755ca62536fbf93d37f31464aa96ddb1c7a3')
         steps = ['ICWithStore(', '[ICSettingsLocked(root) mutableCopy]',
                  '[merged addEntriesFromDictionary:input]', 'ICNormalizeSettings(merged)',
                  'if (selected.length && !ICAssetLocked(root, selected))',
                  'if (expandedSelected.length && !ICAssetLocked(root, expandedSelected))',
+                 'if (expandedRightSelected.length && !ICAssetLocked(root, expandedRightSelected))',
                  'ICAtomicPlist(root, @"settings.plist", normalized, inner)', 'if (ok) ICNotify()']
         positions = [body.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(body.count('ICAtomicPlist('), 1)
+
+    def assert_right_delta(self, name, body):
+        """Reverse exact audited additions only; frozen hashes never change."""
+        edits = {
+            'ICDefaults': [(
+                '''        @"expandedRotateArtwork":@NO, @"expandedRotationDuration":@8.0,
+        @"expandedRightEnabled":@NO, @"expandedRightSelectedID":@"", @"expandedRightSpeed":@1.0,
+        @"expandedRightSize":@28.0, @"expandedRightOffsetX":@0.0, @"expandedRightOffsetY":@0.0,
+        @"expandedRightOpacity":@1.0, @"expandedRightFitMode":@0,
+        @"expandedRightShowWhenPaused":@NO, @"expandedRightRotateArtwork":@NO,
+        @"expandedRightRotationDuration":@8.0 };''',
+                '        @"expandedRotateArtwork":@NO, @"expandedRotationDuration":@8.0 };')],
+            'ICNormalizeSettings': [(
+                '''        @"expandedRotationDuration":@(ICNumber(s[@"expandedRotationDuration"], 8, 2, 30)),
+        @"expandedRightEnabled":@(ICBoolean(s[@"expandedRightEnabled"], NO)),
+        @"expandedRightSelectedID":ICUUID(s[@"expandedRightSelectedID"]) ?: @"",
+        @"expandedRightSpeed":@(ICNumber(s[@"expandedRightSpeed"], 1, .25, 4)),
+        @"expandedRightSize":@(ICNumber(s[@"expandedRightSize"], 28, 16, 64)),
+        @"expandedRightOffsetX":@(ICNumber(s[@"expandedRightOffsetX"], 0, -120, 120)),
+        @"expandedRightOffsetY":@(ICNumber(s[@"expandedRightOffsetY"], 0, -60, 160)),
+        @"expandedRightOpacity":@(ICNumber(s[@"expandedRightOpacity"], 1, 0, 1)),
+        @"expandedRightFitMode":@((NSInteger)ICNumber(s[@"expandedRightFitMode"], 0, 0, 1)),
+        @"expandedRightShowWhenPaused":@(ICBoolean(s[@"expandedRightShowWhenPaused"], NO)),
+        @"expandedRightRotateArtwork":@(ICBoolean(s[@"expandedRightRotateArtwork"], NO)),
+        @"expandedRightRotationDuration":@(ICNumber(s[@"expandedRightRotationDuration"], 8, 2, 30)) };''',
+                '        @"expandedRotationDuration":@(ICNumber(s[@"expandedRotationDuration"], 8, 2, 30)) };')],
+            'ICWriteSettings': [(
+                '''        NSString *expandedRightSelected = normalized[@"expandedRightSelectedID"];
+        if (expandedRightSelected.length && !ICAssetLocked(root, expandedRightSelected)) normalized[@"expandedRightSelectedID"] = @"";
+''', '')],
+            'ICDeleteAssetWithCleanup': [
+                ('        BOOL expandedRightSelected = [settings[@"expandedRightSelectedID"] isEqualToString:uuid];' + chr(10), ''),
+                ('        if (selected || expandedSelected || expandedRightSelected) {',
+                 '        if (selected || expandedSelected) {'),
+                ('            if (expandedRightSelected) settings[@"expandedRightSelectedID"] = @"";' + chr(10), ''),
+                ('            BOOL settingsRestored = !(selected || expandedSelected || expandedRightSelected) ||',
+                 '            BOOL settingsRestored = !(selected || expandedSelected) ||'),
+            ],
+        }
+        edits['ICDeleteAsset'] = edits['ICDeleteAssetWithCleanup'][:3]
+        for current, historical in edits[name]:
+            self.assertEqual(body.count(current), 1, name + ': exact audited addition required')
+            body = body.replace(current, historical)
+        return body
 
     def assert_beta15_delete_delta(self, units=None):
         """Undo only the audited beta15 edits; never refresh a historical hash."""
@@ -528,7 +635,7 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         snapshot = '        NSDictionary *originalSettings = [settings copy];\n'
         rollback = '''        if (cleanup && !cleanup(inner)) {
             // No library API may be called by cleanup: the store lock is held.
-            BOOL settingsRestored = !(selected || expandedSelected) ||
+            BOOL settingsRestored = !(selected || expandedSelected || expandedRightSelected) ||
                 ICAtomicPlist(root, @"settings.plist", originalSettings, NULL);
             BOOL assetRestored = renameat(library, trash.fileSystemRepresentation,
                 library, uuid.fileSystemRepresentation) == 0;
@@ -549,18 +656,23 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         body = self.assert_beta15_delete_delta()
         changed = ('        BOOL selected = [settings[@"selectedID"] isEqualToString:uuid];\n'
                    '        BOOL expandedSelected = [settings[@"expandedSelectedID"] isEqualToString:uuid];\n'
-                   '        if (selected || expandedSelected) {\n'
+                   '        BOOL expandedRightSelected = [settings[@"expandedRightSelectedID"] isEqualToString:uuid];\n'
+                   '        if (selected || expandedSelected || expandedRightSelected) {\n'
                    '            if (selected) settings[@"selectedID"] = @"";\n'
-                   '            if (expandedSelected) settings[@"expandedSelectedID"] = @"";\n')
+                   '            if (expandedSelected) settings[@"expandedSelectedID"] = @"";\n'
+                   '            if (expandedRightSelected) settings[@"expandedRightSelectedID"] = @"";\n')
         original = ('        if ([settings[@"selectedID"] isEqualToString:uuid]) {\n'
                     '            settings[@"selectedID"] = @"";\n')
         self.assertEqual(body.count(changed), 1)
-        self.assertEqual(sha(body.replace(changed, original)),
+        historical = body.replace(changed, original)
+        self.assertEqual(sha(historical),
                          'ebcdf582c8a19527222bccd523ae9b5438c16be05949de39a5174e554ea9037f')
         self.assertEqual(body.count('ICAtomicPlist('), 1)
         save = body.index('ICAtomicPlist(')
-        self.assertLess(body.index('if (selected) settings[@"selectedID"] = @"";'), save)
-        self.assertLess(body.index('if (expandedSelected) settings[@"expandedSelectedID"] = @"";'), save)
+        for reference in ('if (selected) settings[@"selectedID"] = @"";',
+                          'if (expandedSelected) settings[@"expandedSelectedID"] = @"";',
+                          'if (expandedRightSelected) settings[@"expandedRightSelectedID"] = @"";'):
+            self.assertLess(body.index(reference), save)
         self.assertIn('(void)renameat(library, trash.fileSystemRepresentation, library, uuid.fileSystemRepresentation);', body)
         self.assertLess(save, body.index('ICRemoveDirectory('))
 
@@ -571,7 +683,7 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
                  'ICOpenLibrary(root, NO, inner)', 'ICMetadataAt(library, uuid)',
                  'ICRenameExclusive(library, uuid, trash, inner)',
                  '[ICSettingsLocked(root) mutableCopy]', '[settings copy]',
-                 'if (selected || expandedSelected)',
+                 'if (selected || expandedSelected || expandedRightSelected)',
                  'ICAtomicPlist(root, @"settings.plist", settings, inner)',
                  'if (cleanup && !cleanup(inner))', 'ICRemoveDirectory(',
                  'close(library); return YES;', '}, error);',
@@ -598,7 +710,7 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
                       'library, uuid.fileSystemRepresentation);', save_failure)
         self.assertIn('close(library); return NO;', save_failure)
         rollback = definition(body, body.index('if (cleanup && !cleanup(inner))'))
-        self.assertIn('BOOL settingsRestored = !(selected || expandedSelected) ||\n'
+        self.assertIn('BOOL settingsRestored = !(selected || expandedSelected || expandedRightSelected) ||\n'
                       '                ICAtomicPlist(root, @"settings.plist", originalSettings, NULL);', rollback)
         self.assertIn('BOOL assetRestored = renameat(library, trash.fileSystemRepresentation,\n'
                       '                library, uuid.fileSystemRepresentation) == 0;', rollback)
@@ -836,7 +948,10 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         # video removal + initializer rewrite. Inventory every definition, keep
         # original hashes for every unchanged unit, enumerate changed units.
         units = source_units(SOURCE)
-        self.assertEqual(set(units), set(UNCHANGED_HASHES) | BETA12_CHANGED_UNITS | BETA15_ADDED_UNITS | BETA18_ADDED_THUMBNAIL_UNITS)
+        self.assertEqual(set(units), set(UNCHANGED_HASHES) | BETA12_CHANGED_UNITS |
+                         BETA15_ADDED_UNITS | BETA18_ADDED_THUMBNAIL_UNITS | EXPANDED_RIGHT_ADDED_UNITS)
+        self.assertFalse((set(UNCHANGED_HASHES) | BETA12_CHANGED_UNITS | BETA15_ADDED_UNITS |
+                          BETA18_ADDED_THUMBNAIL_UNITS) & EXPANDED_RIGHT_ADDED_UNITS)
         self.assertFalse((set(UNCHANGED_HASHES) | BETA12_CHANGED_UNITS | BETA15_ADDED_UNITS) & BETA18_ADDED_THUMBNAIL_UNITS)
         self.assertFalse(set(UNCHANGED_HASHES) & BETA12_CHANGED_UNITS)
         self.assertFalse((set(UNCHANGED_HASHES) | BETA12_CHANGED_UNITS) & BETA15_ADDED_UNITS)
@@ -844,6 +959,8 @@ FOUNDATION_EXPORT BOOL ICDeleteAsset(NSString *assetID,
         for name, expected in UNCHANGED_HASHES.items():
             with self.subTest(unit=name):
                 body = historical_delete if name == 'ICDeleteAsset' else units[name]
+                if name in ('ICDefaults', 'ICNormalizeSettings', 'ICWriteSettings', 'ICDeleteAsset'):
+                    body = self.assert_right_delta(name, body)
                 if name == 'ICOpenRemoteRootPath':
                     # One audited Darwin flag cleanup, not a refreshed function
                     # hash: ANY still rejects symlinks in every path component.
@@ -901,13 +1018,17 @@ class ExpandedIndependentModelContracts(unittest.TestCase):
                 self.assertEqual(model_remote_store('MediaRemoteUI', bundle, '/Container/Library/Caches',
                                                     root=result[1]), result)
 
-    def test_defaults_are_off_empty_and_exact_for_both_presentations(self):
+    def test_defaults_are_off_empty_and_exact_for_all_presentations(self):
         compact = {'enabled': False, 'mode': 0, 'selectedID': '', 'speed': 1, 'size': 28,
                    'offsetX': 0, 'offsetY': 0, 'opacity': 1, 'fitMode': 0,
                    'showWhenPaused': False, 'rotateArtwork': False, 'rotationDuration': 8}
-        expanded = {expanded: compact[canonical] for canonical, expanded in MAPPING.items()}
-        self.assertEqual(model_normalize({}), dict(compact, **expanded))
-        self.assertEqual(model_display({}), {key: compact[key] for key in MAPPING})
+        expanded = {stored: compact[canonical] for canonical, stored in MAPPING.items()}
+        right = {stored: compact[canonical] for canonical, stored in RIGHT_MAPPING.items()}
+        self.assertEqual(model_normalize({}), dict(compact, **expanded, **right))
+        projection = {key: compact[key] for key in MAPPING}
+        self.assertEqual(model_display({}), projection)
+        self.assertEqual(model_right_display({}), projection)
+        self.assertEqual(model_effective_display({}), projection)
 
     def test_legacy_full_dictionary_does_not_seed_expanded_settings(self):
         legacy = {'enabled': True, 'mode': 2, 'selectedID': A, 'speed': 3, 'size': 61,
@@ -916,35 +1037,39 @@ class ExpandedIndependentModelContracts(unittest.TestCase):
         normalized = model_normalize(legacy)
         self.assert_keys_equal(normalized, legacy, LEGACY_DEFAULTS)
         self.assertEqual(model_display(legacy), model_display({}))
+        self.assertEqual(model_right_display(legacy), model_right_display({}))
 
-    def test_selection_does_not_auto_enable_either_presentation(self):
+    def test_selection_does_not_auto_enable_any_presentation(self):
         for update in ({'selectedID': A}, {'expandedSelectedID': B},
-                       {'selectedID': A, 'expandedSelectedID': B}):
+                       {'expandedRightSelectedID': A},
+                       {'selectedID': A, 'expandedSelectedID': B, 'expandedRightSelectedID': A}):
             with self.subTest(update=update):
                 store = StoreModel()
                 self.assertTrue(store.write(update))
-                self.assertFalse(store.settings['enabled'])
-                self.assertFalse(store.settings['expandedEnabled'])
+                for key in ('enabled', 'expandedEnabled', 'expandedRightEnabled'):
+                    self.assertFalse(store.settings[key])
 
-    def test_enable_does_not_auto_select_or_enable_the_other_presentation(self):
-        for switch, other in (('enabled', 'expandedEnabled'), ('expandedEnabled', 'enabled')):
+    def test_enable_does_not_auto_select_or_enable_another_presentation(self):
+        switches = ('enabled', 'expandedEnabled', 'expandedRightEnabled')
+        for switch in switches:
             with self.subTest(switch=switch):
                 store = StoreModel()
                 self.assertTrue(store.write({switch: True}))
-                self.assertTrue(store.settings[switch])
-                self.assertFalse(store.settings[other])
-                self.assertEqual(store.settings['selectedID'], '')
-                self.assertEqual(store.settings['expandedSelectedID'], '')
+                for other in switches:
+                    self.assertEqual(store.settings[other], other == switch)
+                self.assertEqual(tuple(store.settings[key] for key in SELECTION_KEYS), ('', '', ''))
 
     def test_each_single_key_increment_preserves_every_other_key(self):
         compact = {'enabled': True, 'mode': 2, 'selectedID': A, 'speed': 3, 'size': 61,
                    'offsetX': -100, 'offsetY': 150, 'opacity': .2, 'fitMode': 1,
                    'showWhenPaused': True, 'rotateArtwork': True, 'rotationDuration': 27}
-        expanded = {expanded: compact[canonical] for canonical, expanded in MAPPING.items()}
+        expanded = {stored: compact[canonical] for canonical, stored in MAPPING.items()}
+        right = {stored: compact[canonical] for canonical, stored in RIGHT_MAPPING.items()}
         expanded['expandedSelectedID'] = B
-        initial = dict(compact, **expanded)
+        right['expandedRightSelectedID'] = A
+        initial = dict(compact, **expanded, **right)
         targets = model_normalize({})
-        targets['selectedID'], targets['expandedSelectedID'] = B, A
+        targets['selectedID'], targets['expandedSelectedID'], targets['expandedRightSelectedID'] = B, A, B
         for key in initial:
             with self.subTest(key=key):
                 store = StoreModel(initial)
@@ -1079,7 +1204,8 @@ class ExpandedIndependentModelContracts(unittest.TestCase):
         store = StoreModel()
         self.assertTrue(store.write({'arbitrary': A, 'expandedMode': 1,
                                      'expandedSelectedId': B, 'expandedEnabled': True}))
-        self.assertEqual(set(store.settings), set(LEGACY_DEFAULTS) | set(EXPANDED_DEFAULTS))
+        self.assertEqual(set(store.settings), set(LEGACY_DEFAULTS) | set(EXPANDED_DEFAULTS) |
+                         set(EXPANDED_RIGHT_DEFAULTS))
         self.assertEqual(set(model_display(store.settings)), set(MAPPING))
         self.assertEqual(store.settings['expandedSelectedID'], '')
 

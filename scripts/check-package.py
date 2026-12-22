@@ -155,7 +155,7 @@ def check(scheme, deb):
         arch = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Architecture'], text=True).strip()
         version = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip()
         description = subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Description'], text=True).strip()
-        require(version == '0.1.10', ('Wrong Debian version', version))
+        require(version == '0.1.11', ('Wrong Debian version', version))
         require(description == '灵动岛音乐样式美化插件，支持图片与 GIF 素材、专辑样式、录屏点样式、视频背景及通知弹幕，可在系统设置中独立配置。',
                 ('Wrong Chinese package description', description))
         require(arch == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), arch)
@@ -173,7 +173,7 @@ def check(scheme, deb):
         entry_icon = library / 'PreferenceLoader/Preferences/IslandCanvas.png'
         bundle_icon = bundle / 'IslandCanvas.png'
         home_badge = bundle / 'HomeBadge.png'
-        for file in (dylib, prefs, bundle / 'Root.plist', bundle / 'Expanded.plist', bundle / 'VideoBackground.plist', bundle / 'Info.plist', bundle_icon, home_badge, entry_icon,
+        for file in (dylib, prefs, bundle / 'Root.plist', bundle / 'Expanded.plist', bundle / 'ExpandedRight.plist', bundle / 'VideoBackground.plist', bundle / 'Info.plist', bundle_icon, home_badge, entry_icon,
                      library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist',
                      library / 'PreferenceLoader/Preferences/IslandCanvas.plist'):
             require(file.is_file() and file.stat().st_size > 0, str(file))
@@ -182,16 +182,21 @@ def check(scheme, deb):
         require(info['CFBundleExecutable'] == 'IslandCanvasPrefs', 'Package contract failed')
         plistlib.loads((bundle / 'Root.plist').read_bytes())
         expanded = plistlib.loads((bundle / 'Expanded.plist').read_bytes())
+        expanded_right = plistlib.loads((bundle / 'ExpandedRight.plist').read_bytes())
         keys = {item['key'] for item in expanded['items'] if 'key' in item}
+        right_keys = {item['key'] for item in expanded_right['items'] if 'key' in item}
         require('expandedEnabled' in keys and 'expandedMode' not in keys and all(k.startswith('expanded') for k in keys), 'Expanded keys not isolated')
+        require('expandedRightEnabled' in right_keys and 'expandedRightSelectedID' not in right_keys and
+                all(k.startswith('expandedRight') for k in right_keys), 'Expanded right keys not isolated')
         entry_filter = plistlib.loads((library / 'MobileSubstrate/DynamicLibraries/IslandCanvas.plist').read_bytes())
         require(set(entry_filter['Filter']['Bundles']) == {'com.apple.springboard', 'com.apple.MediaRemoteUI'}, 'Incorrect process filter')
-        require(info['CFBundleShortVersionString'] == '0.1.10', 'Wrong Preferences display version')
-        require(info['CFBundleVersion'] == '33', 'Wrong Preferences build')
+        require(info['CFBundleShortVersionString'] == '0.1.11', 'Wrong Preferences display version')
+        require(info['CFBundleVersion'] == '34', 'Wrong Preferences build')
         for marker in (b'ICExpandedState', b'ICExpandedMediaView', b'MRUActivityNowPlayingView', b'bridge-request.plist'):
             for binary in macho_slices(dylib.read_bytes()):
                 require(marker in binary, ('Expanded integration missing in slice', marker))
         require(b'ICExpandedListController' in prefs.read_bytes(), 'Expanded preferences class missing')
+        require(b'ICExpandedRightListController' in prefs.read_bytes(), 'Expanded right preferences class missing')
         expanded_album = plistlib.loads((bundle / 'ExpandedAlbumStyle.plist').read_bytes())
         expanded_album_keys = {item['key'] for item in expanded_album['items'] if 'key' in item}
         require('albumExpandedScale' in expanded_album_keys and 'albumExpandedOpacity' in expanded_album_keys and
@@ -200,7 +205,7 @@ def check(scheme, deb):
         require(not (bundle / 'Decorations.plist').exists(), 'Obsolete intermediate settings page')
         require(not any(x.get('action') == 'openExpandedAlbumStyle' for x in album['items']), 'Nested link')
         home = plistlib.loads((bundle / 'Root.plist').read_bytes())
-        routes = ['Compact', 'Expanded', 'ExpandedAlbumStyle', 'AlbumStyle', 'RecordingStyle', 'RecordingRight', 'VideoBackground', 'NotificationFlight']
+        routes = ['Compact', 'Expanded', 'ExpandedRight', 'ExpandedAlbumStyle', 'AlbumStyle', 'RecordingStyle', 'RecordingRight', 'VideoBackground', 'NotificationFlight']
         links = [x for x in home['items'] if x.get('cell') == 'PSLinkCell']
         require([(x.get('detail'), x.get('ICHomeIcon')) for x in links] ==
                 [('IC'+r+'ListController', r) for r in routes], 'Wrong direct settings routes/icons')
@@ -223,7 +228,7 @@ def check(scheme, deb):
         for item in expanded_album['items']:
             if item.get('key') in ('albumExpandedScale', 'albumExpandedRightScale'):
                 require(item.get('max') == 5, 'Expanded scale cap mismatch')
-        for name in ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'RecordingRight.plist', 'RecordingRightAnimation.plist', 'RecordingRightPosition.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist'):
+        for name in ('Root.plist', 'Expanded.plist', 'ExpandedRight.plist', 'RecordingStyle.plist', 'RecordingRight.plist', 'RecordingRightAnimation.plist', 'RecordingRightPosition.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist'):
             check_plist_resource(bundle / name, source_root / 'prefs/Resources' / name)
         for binary in macho_slices(dylib.read_bytes()):
             for marker in (b'ICRState', b'ICADState', b'ICDecorationImageView',

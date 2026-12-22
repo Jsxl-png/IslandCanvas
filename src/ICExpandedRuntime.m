@@ -880,7 +880,7 @@ static void ICXReadStore(void) {
             NSDictionary *all = nil, *asset = nil; NSString *revision = nil, *acknowledged = nil; NSTimeInterval stamp = 0;
             NSDictionary *readStatus = nil;
             BOOL valid = ICExpandedReadMirrorWithStatus(&all,&asset,&revision,&stamp,&acknowledged,&readStatus);
-            NSDictionary *settings = ICExpandedDisplaySettings(valid ? all : @{});
+            NSDictionary *settings = ICExpandedEffectiveDisplaySettings(valid ? all : @{});
             dispatch_async(dispatch_get_main_queue(), ^{
                 ICXLoading = NO;
                 if (generation != ICXReadGeneration) { ICXReadStore(); return; }

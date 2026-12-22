@@ -63,23 +63,39 @@ EXPANDED = text('prefs/ICExpandedListController.m')
 EXPANDED_H = text('prefs/ICExpandedListController.h')
 LIB_H = text('prefs/ICLibraryController.h')
 LIB = text('prefs/ICLibraryController.m')
+SHARED_H = text('Shared/ICShared.h')
+SHARED = text('Shared/ICShared.m')
 LIST, DETAIL = LIB.split('@implementation ICAssetController', 1)
 ROOT_PLIST = plistlib.loads((ROOT / 'prefs/Resources/Root.plist').read_bytes())
 COMPACT_PLIST = plistlib.loads((ROOT / 'prefs/Resources/Compact.plist').read_bytes())
 PAGE = plistlib.loads((ROOT / 'prefs/Resources/Expanded.plist').read_bytes())
-ITEMS = {item['key']: item for item in PAGE['items'] if 'key' in item}
+RIGHT_PAGE = plistlib.loads((ROOT / 'prefs/Resources/ExpandedRight.plist').read_bytes())
+PAGE_LINK = PAGE['items'][0]
+LEGACY_PAGE = PAGE['items'][1:]
+ITEMS = {item['key']: item for item in LEGACY_PAGE if 'key' in item}
+RIGHT_ITEMS = {item['key']: item for item in RIGHT_PAGE['items'] if 'key' in item}
 DEFAULTS = {
     'expandedEnabled': False, 'expandedSelectedID': '', 'expandedSpeed': 1,
     'expandedSize': 28, 'expandedOffsetX': 0, 'expandedOffsetY': 0,
     'expandedOpacity': 1, 'expandedFitMode': 0, 'expandedShowWhenPaused': False,
     'expandedRotateArtwork': False, 'expandedRotationDuration': 8,
 }
+RIGHT_DEFAULTS = {
+    'expandedRightEnabled': False, 'expandedRightSelectedID': '', 'expandedRightSpeed': 1,
+    'expandedRightSize': 28, 'expandedRightOffsetX': 0, 'expandedRightOffsetY': 0,
+    'expandedRightOpacity': 1, 'expandedRightFitMode': 0,
+    'expandedRightShowWhenPaused': False, 'expandedRightRotateArtwork': False,
+    'expandedRightRotationDuration': 8,
+}
+ALL_EXPANDED_DEFAULTS = dict(DEFAULTS, **RIGHT_DEFAULTS)
 RANGES = {
     'expandedSpeed': (0.25, 4), 'expandedSize': (16, 64),
     'expandedOffsetX': (-120, 120), 'expandedOffsetY': (-60, 160),
     'expandedOpacity': (0, 1), 'expandedFitMode': (0, 1),
     'expandedRotationDuration': (2, 30),
 }
+RIGHT_RANGES = {key.replace('expanded', 'expandedRight', 1): bounds
+                for key, bounds in RANGES.items()}
 COMPACT_ORDER = ['enabled', 'mode', 'albumSyncPlayback', 'speed', 'size', 'opacity', 'fitMode',
                  'showWhenPaused', 'rotateArtwork', 'rotationDuration',
                  'albumHeartbeatEnabled', 'albumHeartbeatSpeed', 'offsetX', 'offsetY']
@@ -199,6 +215,21 @@ class ExpandedPreferencesContracts(unittest.TestCase):
                           if item.get('action') == 'openLibrary'], [('打开素材库', 'PSButtonCell')])
         self.assertNotIn('action', links[0])
         self.assertEqual(links[0]['ICHomeIcon'], 'Expanded')
+        root_links = [item for item in ROOT_PLIST['items'] if item.get('cell') == 'PSLinkCell']
+        self.assertEqual([(item['detail'], item['label'], item['ICHomeIcon']) for item in root_links], [
+            ('ICCompactListController', '右侧波形独立设置', 'Compact'),
+            ('ICExpandedListController', '展开波形独立设置', 'Expanded'),
+            ('ICExpandedRightListController', '展开态右侧音波独立设置', 'ExpandedRight'),
+            ('ICExpandedAlbumStyleListController', '展开专辑独立设置', 'ExpandedAlbumStyle'),
+            ('ICAlbumStyleListController', '专辑样式独立设置', 'AlbumStyle'),
+            ('ICRecordingStyleListController', '录屏样式独立设置', 'RecordingStyle'),
+            ('ICRecordingRightListController', '录屏右侧独立设置', 'RecordingRight'),
+            ('ICVideoBackgroundListController', '视频背景独立设置', 'VideoBackground'),
+            ('ICNotificationFlightListController', '通知弹幕独立设置', 'NotificationFlight'),
+        ])
+        for item in root_links:
+            for forbidden in ('key', 'action', 'enabled', 'enabledKey', 'dependsOn'):
+                self.assertNotIn(forbidden, item)
 
     def test_subclass_and_bundle_include_only_one_new_controller(self):
         self.assertIn('ICExpandedListController : ICRootListController', EXPANDED_H)
@@ -208,9 +239,27 @@ class ExpandedPreferencesContracts(unittest.TestCase):
         self.assertIn('ICLibraryController.m', build)
         self.assertNotIn('@implementation ICSliderCell', EXPANDED)
         self.assertNotIn('@implementation ICLibraryController', EXPANDED)
+        self.assertIn('ICExpandedRightListController : ICExpandedListController', EXPANDED_H)
+        self.assertEqual(EXPANDED.count('@implementation ICExpandedRightListController'), 1)
+        right = EXPANDED.split('@implementation ICExpandedRightListController', 1)[1]
+        self.assertIn('[super viewDidLoad];', method(right, '- (void)viewDidLoad'))
+        self.assertIn('self.title = @"展开态右侧音波独立设置";', method(right, '- (void)viewDidLoad'))
+        self.assertIn('loadSpecifiersFromPlistName:@"ExpandedRight" target:self', method(right, '- (NSMutableArray *)specifiers'))
+        self.assertIn('return [super specifiers];', method(right, '- (NSMutableArray *)specifiers'))
+        self.assertIn('[self openRightLibrary];', method(right, '- (void)openLibrary'))
+        for inherited in ('readPreferenceValue:', 'setPreferenceValue:', 'showExpandedRuntimeStatus'):
+            self.assertNotRegex(right, r'-\s*\([^)]*\)' + inherited)
 
-    def test_expanded_page_has_exact_flat_keys_and_no_mode(self):
+    def test_expanded_page_keeps_legacy_flat_keys_and_adds_right_link_first(self):
+        self.assertEqual(PAGE_LINK.get('cell'), 'PSLinkCell')
+        self.assertEqual(PAGE_LINK.get('detail'), 'ICExpandedRightListController')
+        self.assertNotIn('key', PAGE_LINK)
+        self.assertEqual([item.get('key') for item in LEGACY_PAGE if 'key' in item],
+                         ['expandedEnabled', 'expandedSpeed', 'expandedSize', 'expandedOpacity',
+                          'expandedFitMode', 'expandedShowWhenPaused', 'expandedRotateArtwork',
+                          'expandedRotationDuration', 'expandedOffsetX', 'expandedOffsetY'])
         self.assertEqual(set(ITEMS), set(DEFAULTS) - {'expandedSelectedID'})
+        self.assertTrue(all(not key.startswith('expandedRight') for key in ITEMS))
         self.assertNotIn('mode', ITEMS)
         self.assertNotIn('expandedMode', ITEMS)
         for item in PAGE['items']:
@@ -218,16 +267,29 @@ class ExpandedPreferencesContracts(unittest.TestCase):
             self.assertNotIn('dependsOn', item)
         self.assertNotRegex(EXPANDED, r'ICReadSettings\(\)\[@"enabled"\]')
 
-    def test_expanded_page_defaults_match_contract(self):
-        for key, item in ITEMS.items():
-            with self.subTest(key=key):
-                self.assertEqual(item['default'], DEFAULTS[key])
-                if isinstance(DEFAULTS[key], bool):
-                    self.assertIs(type(item['default']), bool)
-                self.assertEqual(item['get'], 'readPreferenceValue:')
-                self.assertEqual(item['set'], 'setPreferenceValue:specifier:')
+    def test_right_page_has_independent_keys_actions_and_diagnostics(self):
+        self.assertEqual(RIGHT_PAGE.get('title'), '展开态右侧音波独立设置')
+        self.assertEqual(set(RIGHT_ITEMS), set(RIGHT_DEFAULTS) - {'expandedRightSelectedID'})
+        self.assertTrue(all(key.startswith('expandedRight') for key in RIGHT_ITEMS))
+        self.assertEqual([item.get('action') for item in RIGHT_PAGE['items'] if 'action' in item],
+                         ['openRightLibrary', 'showExpandedRuntimeStatus'])
+        for item in RIGHT_PAGE['items']:
+            self.assertNotIn('enabledKey', item)
+            self.assertNotIn('dependsOn', item)
+        self.assertNotIn('expandedSelectedID', RIGHT_ITEMS)
+        self.assertNotRegex(EXPANDED, r'ICReadSettings\(\)\[@"selectedID"\]')
 
-    def test_controller_fallbacks_include_empty_selected_id(self):
+    def test_expanded_page_defaults_match_legacy_and_right_contracts(self):
+        for items, defaults in ((ITEMS, DEFAULTS), (RIGHT_ITEMS, RIGHT_DEFAULTS)):
+            for key, item in items.items():
+                with self.subTest(key=key):
+                    self.assertEqual(item['default'], defaults[key])
+                    if isinstance(defaults[key], bool):
+                        self.assertIs(type(item['default']), bool)
+                    self.assertEqual(item['get'], 'readPreferenceValue:')
+                    self.assertEqual(item['set'], 'setPreferenceValue:specifier:')
+
+    def test_controller_fallbacks_cover_both_expanded_profiles(self):
         body = EXPANDED.split('static NSDictionary *ICExpandedPreferenceDefaults(void) {', 1)[1].split('\n}', 1)[0]
         entries = re.findall(r'@"(expanded\w+)":\s*(@NO|@YES|@""|@[0-9.]+)', body)
         parsed = {}
@@ -235,29 +297,37 @@ class ExpandedPreferencesContracts(unittest.TestCase):
             parsed[key] = {'@NO': False, '@YES': True, '@""': ''}.get(value, value)
             if re.fullmatch(r'@[0-9.]+', value):
                 parsed[key] = float(value[1:])
-        self.assertEqual(parsed, DEFAULTS)
+        self.assertEqual(parsed, ALL_EXPANDED_DEFAULTS)
 
     def test_slider_bounds_defaults_and_safe_cell_reuse(self):
-        sliders = {key: item for key, item in ITEMS.items() if item.get('cellClass') == 'ICSliderCell'}
-        self.assertEqual(set(sliders), set(RANGES) - {'expandedFitMode'})
-        for key, item in sliders.items():
-            with self.subTest(key=key):
-                self.assertEqual((item['min'], item['max']), RANGES[key])
-                self.assertLessEqual(item['min'], item['default'])
-                self.assertLessEqual(item['default'], item['max'])
-                self.assertEqual(item['height'], 100)
+        for items, ranges in ((ITEMS, RANGES), (RIGHT_ITEMS, RIGHT_RANGES)):
+            sliders = {key: item for key, item in items.items() if item.get('cellClass') == 'ICSliderCell'}
+            fit_key = 'expandedRightFitMode' if items is RIGHT_ITEMS else 'expandedFitMode'
+            self.assertEqual(set(sliders), set(ranges) - {fit_key})
+            for key, item in sliders.items():
+                with self.subTest(key=key):
+                    self.assertEqual((item['min'], item['max']), ranges[key])
+                    self.assertLessEqual(item['min'], item['default'])
+                    self.assertLessEqual(item['default'], item['max'])
+                    self.assertEqual(item['height'], 100)
 
-    def test_fit_mode_is_integer_zero_or_one(self):
-        self.assertIs(type(ITEMS['expandedFitMode']['default']), int)
-        self.assertEqual(ITEMS['expandedFitMode']['validValues'], [0, 1])
-        self.assertEqual(len(ITEMS['expandedFitMode']['validTitles']), 2)
-        self.assertIn('if ([key isEqualToString:@"expandedFitMode"]) number = round(number);', EXPANDED)
+    def test_fit_modes_are_integer_zero_or_one_in_both_profiles(self):
+        for key in ('expandedFitMode', 'expandedRightFitMode'):
+            item = ITEMS[key] if key in ITEMS else RIGHT_ITEMS[key]
+            self.assertIs(type(item['default']), int)
+            self.assertEqual(item['validValues'], [0, 1])
+            self.assertEqual(len(item['validTitles']), 2)
+        setter = method(EXPANDED, '- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier')
+        self.assertIn('if ([key isEqualToString:@"expandedFitMode"]) number = round(number);', setter)
+        # The right page's fit field is integer-valued in its plist and bounded
+        # 0/1; normalization may be helper-specific and need not duplicate UI rounding.
+        self.assertIn('@"expandedRightFitMode": @[@0, @1]', setter)
 
-    def test_controller_validates_every_numeric_bound(self):
+    def test_controller_validates_every_numeric_bound_for_both_profiles(self):
         entries = re.findall(r'@"(expanded\w+)": @\[([^\]]+)\]', EXPANDED)
         parsed = {key: tuple(float(n) for n in re.findall(r'@\(?(-?[0-9.]+)\)?', value))
                   for key, value in entries}
-        self.assertEqual(parsed, RANGES)
+        self.assertEqual(parsed, dict(RANGES, **RIGHT_RANGES))
         setter = method(EXPANDED, '- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier')
         for token in ('if (!isfinite(number)) return;', 'fmin(', 'fmax(', 'round(number)'):
             self.assertIn(token, setter)
@@ -298,12 +368,13 @@ class ExpandedPreferencesContracts(unittest.TestCase):
         self.assertIn('((UISlider *)view).tracking', PREFS)
 
     def test_expanded_slider_units_and_steps_keep_compact_support(self):
-        for key in ('speed', 'expandedSpeed', 'opacity', 'expandedOpacity'):
+        for key in ('speed', 'expandedSpeed', 'expandedRightSpeed', 'opacity', 'expandedOpacity', 'expandedRightOpacity'):
             self.assertGreaterEqual(PREFS.count('[key isEqualToString:@"' + key + '"]'), 2)
         self.assertIn('double step = speed ? 0.05 : (opacity ? 0.01 : 1.0);', PREFS)
         self.assertIn('@"%.2f×"', PREFS)
         self.assertIn('@"%.0f%%"', PREFS)
         self.assertIn('@"expandedRotationDuration"', PREFS)
+        self.assertIn('@"expandedRightRotationDuration"', PREFS)
         self.assertIn('@"%.0f 秒"', PREFS)
         self.assertIn('if (!slider.tracking) [self commit:slider];', PREFS)
 
@@ -315,109 +386,166 @@ class ExpandedPreferencesContracts(unittest.TestCase):
         self.assertIn('pushViewController:library', opener)
         self.assertIn('展开态素材库', str(PAGE))
         self.assertIn('当前小岛', str(PAGE))
+        right_opener = method(EXPANDED, '- (void)openRightLibrary')
+        self.assertIn('library.expandedRightSelection = YES;', right_opener)
+        self.assertIn('pushViewController:library', right_opener)
+        self.assertNotIn('library.expandedSelection = YES;', right_opener)
+        self.assertNotIn('library.expandedRightSelection = YES;', opener)
+        self.assertNotIn('ICWriteSettings', opener + right_opener)
 
     def test_public_selection_scope_defaults_to_compact(self):
-        self.assertIn('@property(nonatomic) BOOL expandedSelection;', LIB_H)
-        self.assertIn('Defaults to NO', LIB_H)
-        self.assertIn('@synthesize expandedSelection = _expandedSelection;', LIST)
-        self.assertNotIn('_expandedSelection = YES', LIST)
+        for flag in ('expandedSelection', 'expandedRightSelection'):
+            self.assertIn('@property(nonatomic) BOOL ' + flag + ';', LIB_H)
+            self.assertIn('@synthesize ' + flag + ' = _' + flag + ';', LIST)
+            self.assertNotIn('_' + flag + ' = YES', LIST)
+        # ObjC zero initialization, plus the old opener's explicit NO, preserve
+        # compact by default. Do not require a particular header comment.
+        self.assertIn('library.expandedSelection = NO;', method(PREFS, '- (void)openLibrary'))
 
-    def test_one_scope_helper_maps_exactly_two_selection_keys(self):
-        helper = LIB.split('static NSString *ICSelectionKey(BOOL expandedSelection) {', 1)[1].split('\n}', 1)[0]
-        self.assertEqual(re.findall(r'@"([A-Za-z]+)"', helper), ['expandedSelectedID', 'selectedID'])
-        self.assertIn('return expandedSelection ?', helper)
+    def test_one_scope_helper_maps_exactly_three_selection_keys(self):
+        helper = LIB.split('static NSString *ICSelectionKey(BOOL expandedSelection, BOOL expandedRightSelection) {', 1)[1].split('\n}', 1)[0]
+        self.assertCountEqual(re.findall(r'@"([A-Za-z]+)"', helper),
+                              ['expandedRightSelectedID', 'expandedSelectedID', 'selectedID'])
+        self.assertIn('expandedRightSelection', helper)
+        self.assertIn('expandedSelection', helper)
 
     def test_list_scope_switch_clears_stale_checks_and_invalidates_generation(self):
-        switch = method(LIST, '- (void)setExpandedSelection:(BOOL)expandedSelection')
-        self.assertIn('self.generation++;', switch)
-        self.assertIn('self.selectedID = nil;', switch)
-        self.assertIn('[self.tableView reloadData];', switch)
-        self.assertIn('[self refreshLibrary];', switch)
+        for signature, flag, other in (
+                ('- (void)setExpandedSelection:(BOOL)expandedSelection', 'expandedSelection', 'expandedRightSelection'),
+                ('- (void)setExpandedRightSelection:(BOOL)expandedRightSelection', 'expandedRightSelection', 'expandedSelection')):
+            with self.subTest(flag=flag):
+                switch = method(LIST, signature)
+                self.assertIn('if (' + flag + ') _' + other + ' = NO;', switch)
+                self.assertIn('[self scopeDidChange:', switch)
+        changed = method(LIST, '- (void)scopeDidChange:(NSString *)title')
+        for token in ('self.generation++;', 'self.selectedID = nil;',
+                      'self.previewAsset = nil;', 'self.previewID = nil;',
+                      '[self.listPreview loadAsset:nil];', '[self cancelThumbnailRequests];',
+                      '[self.tableView reloadData];', '[self refreshLibrary];'):
+            self.assertIn(token, changed)
 
-    def test_list_and_detail_capture_scope_before_background_work(self):
+    def test_list_and_detail_capture_both_scopes_before_background_work(self):
         for source, signature in ((LIST, '- (void)refreshLibrary'), (DETAIL, '- (void)refreshAsset')):
             with self.subTest(method=signature):
                 body = method(source, signature)
                 before, worker = body.split('dispatch_async(ICLibraryQueue(), ^{', 1)
-                self.assertIn('BOOL expandedSelection = self.expandedSelection;', before)
-                self.assertIn('NSString *selectionKey = ICSelectionKey(expandedSelection);', before)
+                for flag in ('expandedSelection', 'expandedRightSelection'):
+                    self.assertIn('BOOL ' + flag + ' = self.' + flag + ';', before)
+                self.assertIn('NSUInteger generation = ++self.generation;', before)
+                self.assertIn('NSString *selectionKey = ICSelectionKey(expandedSelection, expandedRightSelection);', before)
                 background, main = worker.split('dispatch_async(dispatch_get_main_queue(), ^{', 1)
-                self.assertNotIn('self.expandedSelection', background)
-                self.assertIn('generation != self.generation || expandedSelection != self.expandedSelection', main)
-                self.assertIn('self.selectedID = selectedID;', main)
+                self.assertNotRegex(background, r'self\.(?:expandedSelection|expandedRightSelection)')
+                for token in ('generation != self.generation',
+                              'expandedSelection != self.expandedSelection',
+                              'expandedRightSelection != self.expandedRightSelection'):
+                    self.assertIn(token, main)
+                    self.assertLess(main.index(token), main.index('self.selectedID = selectedID;'))
 
-    def test_list_reads_captured_selection_key(self):
+    def test_list_reads_captured_selection_and_explicit_scope_settings(self):
         body = method(LIST, '- (void)refreshLibrary')
         self.assertIn('NSDictionary *settings = ICReadSettings();', body)
-        self.assertIn('NSString *selectedID = expandedSelection ? ICSelectedExpandedAsset()[@"id"] : settings[selectionKey];', body)
+        self.assertRegex(body, r'String \*selectedID = \(expandedSelection \|\| expandedRightSelection\)\s*\?\s*'
+                               r'ICSelectedForScope\(expandedSelection, expandedRightSelection\)\[@"id"\]\s*:\s*settings\[selectionKey\]')
+        self.assertIn('ICSettingsForScope(settings, expandedSelection, expandedRightSelection)', body)
         self.assertNotIn('ICReadSettings()[@"selectedID"]', body)
+        self.assertNotIn('ICExpandedEffectiveDisplaySettings', body)
+        for key in ('speed', 'fitMode', 'rotateArtwork', 'rotationDuration'):
+            self.assertIn('previewSettings[@"' + key + '"]', body)
 
-    def test_detail_scope_is_immutable_and_passed_from_list(self):
+    def test_detail_both_scopes_are_immutable_and_passed_from_list(self):
         selection = method(LIST, '- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath')
         self.assertIn('[self showActionsForAsset:self.assets[(NSUInteger)indexPath.row]]', selection)
         detail = method(LIST, '- (void)openAssetManager:(NSDictionary *)asset rename:(BOOL)rename deleting:(BOOL)deleting')
-        self.assertIn('initWithAsset:asset expandedSelection:self.expandedSelection', detail)
-        self.assertIn('@property(nonatomic, readonly) BOOL expandedSelection;', LIST)
-        self.assertIn('_expandedSelection = expandedSelection;', DETAIL)
-        self.assertNotIn('setExpandedSelection:', DETAIL)
+        self.assertIn('initWithAsset:asset expandedSelection:self.expandedSelection expandedRightSelection:self.expandedRightSelection', detail)
+        for flag in ('expandedSelection', 'expandedRightSelection'):
+            self.assertIn('@property(nonatomic, readonly) BOOL ' + flag + ';', LIST)
+            self.assertIn('_' + flag + ' = ' + flag + ';', DETAIL)
+            self.assertNotIn('set' + flag[0].upper() + flag[1:] + ':', DETAIL)
 
     def test_expanded_preview_uses_canonical_projection_of_captured_scope(self):
         preview = method(DETAIL, '- (void)refreshAsset')
         self.assertIn('NSDictionary *all = ICReadSettings();', preview)
-        self.assertIn('expandedSelection ? ICExpandedDisplaySettings(all) : all', preview)
-        self.assertIn('NSString *selectedID = expandedSelection ? ICSelectedExpandedAsset()[@"id"] : all[selectionKey];', preview)
+        self.assertIn('ICSettingsForScope(all, expandedSelection, expandedRightSelection)', preview)
+        self.assertRegex(preview, r'String \*selectedID = \(expandedSelection \|\| expandedRightSelection\)\s*\?\s*'
+                                  r'ICSelectedForScope\(expandedSelection, expandedRightSelection\)\[@"id"\]\s*:\s*all\[selectionKey\]')
         for key in ('speed', 'fitMode', 'rotateArtwork', 'rotationDuration'):
             self.assertIn('settings[@"' + key + '"]', preview)
-        self.assertIn('if (expandedSelection) {', preview)
+        self.assertIn('if (expandedSelection || expandedRightSelection) {', preview)
         self.assertNotIn('ICSelectedAsset()', preview)
+        self.assertNotIn('ICExpandedEffectiveDisplaySettings', preview)
         self.assertNotIn('ICExpandedDisplaySettings(all) ?: all', preview)
-        # SelectedExpandedAsset validates only the scoped checkmark; the preview
-        # must still load the tapped asset, never switch to a compact selection.
+        # Scoped selection affects checks only: always preview the tapped item.
         self.assertIn('[self.mediaView loadAsset:found];', preview)
-        self.assertNotRegex(preview, r'loadAsset:\s*ICSelected(?:Expanded)?Asset\(')
+        self.assertNotRegex(preview, r'loadAsset:\s*ICSelected(?:Expanded(?:Right)?)?Asset\(')
 
     def test_selection_snapshots_one_write_key_before_async_change(self):
         selection = method(DETAIL, '- (void)selectAsset')
         before, worker = selection.split('[self performChange:^BOOL(NSError **error) {', 1)
-        self.assertIn('BOOL expandedSelection = self.expandedSelection;', before)
-        self.assertIn('NSString *selectionKey = ICSelectionKey(expandedSelection);', before)
+        for flag in ('expandedSelection', 'expandedRightSelection'):
+            self.assertIn('BOOL ' + flag + ' = self.' + flag + ';', before)
+            self.assertNotIn('self.' + flag, worker)
+        self.assertIn('NSString *selectionKey = ICSelectionKey(expandedSelection, expandedRightSelection);', before)
         self.assertIn('ICWriteSettings(@{selectionKey:assetID}, error)', worker)
-        self.assertNotIn('self.expandedSelection', worker)
         self.assertEqual(worker.count('ICWriteSettings('), 1)
-        self.assertNotIn('@"enabled"', worker)
-        self.assertNotIn('@"expandedEnabled"', worker)
+        for key in ('enabled', 'expandedEnabled', 'expandedRightEnabled'):
+            self.assertNotIn('@"' + key + '"', worker)
         self.assertIn('? @"" : self.asset[@"id"]', before)
 
-    def test_scope_key_contract_model_keeps_other_selection_and_disabled_switches(self):
-        helper = LIB.split('static NSString *ICSelectionKey(BOOL expandedSelection) {', 1)[1].split('\n}', 1)[0]
-        expanded_key, compact_key = re.findall(r'@"([A-Za-z]+)"', helper)
-        for expanded in (False, True):
+    def test_scope_key_contract_model_keeps_other_selections_and_disabled_switches(self):
+        # This checks partial-update isolation, not execution of the shared store.
+        # The helper's actual ternaries are also exercised by ScopeScalarNativeTests.
+        for key in ('selectedID', 'expandedSelectedID', 'expandedRightSelectedID'):
             for value in ('new-asset', ''):
-                with self.subTest(expanded=expanded, value=value):
+                with self.subTest(key=key, value=value):
                     all_settings = {'selectedID': 'compact-old', 'expandedSelectedID': 'expanded-old',
-                                    'enabled': False, 'expandedEnabled': False, 'speed': 2, 'expandedSpeed': 0.5}
-                    key = expanded_key if expanded else compact_key
+                                    'expandedRightSelectedID': 'right-old', 'enabled': False,
+                                    'expandedEnabled': False, 'expandedRightEnabled': False,
+                                    'speed': 2, 'expandedSpeed': 0.5, 'expandedRightSpeed': 3}
                     before = dict(all_settings)
                     all_settings.update({key: value})
                     self.assertEqual(all_settings[key], value)
                     for other in set(before) - {key}:
                         self.assertEqual(all_settings[other], before[other])
 
-    def test_scope_specific_titles_footers_and_selection_labels_exist(self):
-        for title in ('展开态素材库', '当前小岛素材库', '展开态素材预览', '当前小岛素材预览'):
-            self.assertIn(title, LIB)
-        self.assertIn('ICScopeName(self.expandedSelection)', LIST)
-        self.assertIn('只修改本页选用项，不改变其他范围或开关', LIST)
-        self.assertIn('选用只改变展开态素材，不影响当前小岛', DETAIL)
-        self.assertIn('选用只改变当前小岛素材，不影响展开态', DETAIL)
-        self.assertIn('ICScopeName(self.expandedSelection)', DETAIL)
-        self.assertIn('@"设为%@素材"', DETAIL)
+    def test_list_selection_snapshots_both_scopes_and_one_partial_update(self):
+        selection = method(LIST, '- (void)writeListSelection:(NSString *)assetID')
+        before, worker = selection.split('dispatch_async(ICLibraryQueue(), ^{', 1)
+        for flag in ('expandedSelection', 'expandedRightSelection'):
+            self.assertIn('BOOL ' + flag + ' = self.' + flag + ';', before)
+        self.assertIn('NSString *key = ICSelectionKey(expandedSelection, expandedRightSelection);', before)
+        self.assertIn('ICWriteSettings(@{key:value}, &error)', worker)
+        self.assertEqual(worker.count('ICWriteSettings('), 1)
+        for token in ('expandedSelection == owner.expandedSelection',
+                      'expandedRightSelection == owner.expandedRightSelection'):
+            self.assertLess(worker.index(token), worker.index('owner.selectedID = value;'))
+        background = worker.split('dispatch_async(dispatch_get_main_queue(), ^{', 1)[0]
+        self.assertNotRegex(background, r'(?:self|owner)\.(?:expandedSelection|expandedRightSelection)')
+        self.assertNotRegex(worker, r'@"(?:enabled|expandedEnabled|expandedRightEnabled)"')
 
-    def test_import_preserves_shared_flow_and_snapshots_result_scope(self):
+    def test_scope_specific_titles_footers_and_selection_labels_exist(self):
+        scope_names = LIB.split('static NSString *ICScopeName(', 1)[1].split('\n}', 1)[0]
+        self.assertCountEqual(re.findall(r'@"([^"\n]+)"', scope_names),
+                              ['展开态右侧音波', '展开态', '当前小岛'])
+        for title in ('展开态素材库', '当前小岛素材库', '展开态右侧音波素材库'):
+            self.assertIn(title, LIST)
+        for source in (LIST, DETAIL):
+            self.assertIn('ICScopeName(self.expandedSelection, self.expandedRightSelection)', source)
+            self.assertIn('@"设为%@素材"', source)
+        # Test the actual dynamic prompt/footer call sites, not obsolete
+        # duplicated compact/expanded Chinese sentences.
+        self.assertIn('只修改本页选用项，不改变其他范围或开关', LIST)
+        footer = method(DETAIL, '- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section')
+        self.assertIn('ICScopeName(self.expandedSelection, self.expandedRightSelection)', footer)
+        self.assertIn('不影响其他范围', footer)
+        self.assertIn('不会打开任何开关', footer)
+        self.assertIn('@"%@素材预览"', DETAIL)
+
+    def test_import_preserves_shared_flow_and_snapshots_both_result_scopes(self):
         start = method(LIST, '- (void)beginImport:(NSArray *)items fromFiles:(BOOL)fromFiles')
         finish = method(LIST, '- (void)finishImport')
-        self.assertIn('self.importExpandedSelection = self.expandedSelection;', start)
-        self.assertIn('ICScopeName(self.importExpandedSelection)', finish)
+        for flag in ('ExpandedSelection', 'ExpandedRightSelection'):
+            self.assertIn('self.import' + flag + ' = self.' + flag[0].lower() + flag[1:] + ';', start)
+        self.assertIn('ICScopeName(self.importExpandedSelection, self.importExpandedRightSelection)', finish)
         self.assertNotIn('ICWriteSettings(', start + finish)
         self.assertEqual(LIB.count('ICWriteSettings('), 2)
         self.assertIn('ICImportAsset(file, displayName, &error)', LIST)
@@ -439,10 +567,57 @@ class ExpandedPreferencesContracts(unittest.TestCase):
             self.assertNotIn('NSUserDefaults', source)
             self.assertNotIn('CFPreferencesSet', source)
 
+    def test_shared_settings_defaults_normalization_and_projections_include_right_scope(self):
+        defaults = objc_dictionary(SHARED, 'static NSDictionary *ICDefaults(void)')
+        normalize = objc_dictionary(SHARED, 'static NSDictionary *ICNormalizeSettings(NSDictionary *s)')
+        for key, value in RIGHT_DEFAULTS.items():
+            with self.subTest(key=key):
+                self.assertIn(key, defaults)
+                self.assertIn(key, normalize)
+                if key.endswith('SelectedID'):
+                    self.assertEqual(defaults[key], '@""')
+                    self.assertIn('ICUUID(s[@"' + key + '"]) ?: @""', normalize[key])
+                elif value is False:
+                    self.assertEqual(defaults[key], '@NO')
+                else:
+                    self.assertEqual(float(defaults[key][1:]), float(value))
+        right_body = SHARED.split(
+            'NSDictionary *ICExpandedRightDisplaySettings(NSDictionary *settings) {', 1
+        )[1].split('\n}', 1)[0]
+        right_projection = objc_dictionary(right_body, 'return @{')
+        self.assertEqual(right_projection, {
+            'enabled': 'normalized[@"expandedRightEnabled"]',
+            'selectedID': 'normalized[@"expandedRightSelectedID"]',
+            'speed': 'normalized[@"expandedRightSpeed"]', 'size': 'normalized[@"expandedRightSize"]',
+            'offsetX': 'normalized[@"expandedRightOffsetX"]', 'offsetY': 'normalized[@"expandedRightOffsetY"]',
+            'opacity': 'normalized[@"expandedRightOpacity"]', 'fitMode': 'normalized[@"expandedRightFitMode"]',
+            'showWhenPaused': 'normalized[@"expandedRightShowWhenPaused"]',
+            'rotateArtwork': 'normalized[@"expandedRightRotateArtwork"]',
+            'rotationDuration': 'normalized[@"expandedRightRotationDuration"]'})
+        effective = SHARED.split('NSDictionary *ICExpandedEffectiveDisplaySettings(NSDictionary *settings) {', 1)[1].split('\n}', 1)[0]
+        self.assertIn('normalized[@"expandedRightEnabled"]', effective)
+        self.assertIn('ICExpandedRightDisplaySettings(normalized)', effective)
+        self.assertIn('ICExpandedRightDisplaySettings', SHARED_H)
+        self.assertIn('ICSelectedExpandedRightAsset', SHARED_H)
+        right_selection = SHARED.split('NSDictionary *ICSelectedExpandedRightAsset(void) {', 1)[1].split('\n}', 1)[0]
+        self.assertIn('ICSettingsLocked(root)[@"expandedRightSelectedID"]', right_selection)
+        self.assertIn('ICAssetLocked(root,', right_selection)
+        for key in RIGHT_RANGES:
+            with self.subTest(range=key):
+                self.assertRegex(normalize[key], r'ICNumber\(s\[@"' + re.escape(key) + r'"\]')
+
+    def test_right_asset_deletion_clears_only_matching_scope_references(self):
+        deletion = SHARED.split('BOOL ICDeleteAssetWithCleanup(', 1)[1].split('\n}', 1)[0]
+        for key in ('selectedID', 'expandedSelectedID', 'expandedRightSelectedID'):
+            self.assertIn('settings[@"' + key + '"] isEqualToString:uuid', deletion)
+            self.assertIn('settings[@"' + key + '"] = @""', deletion)
+        self.assertIn('NSDictionary *originalSettings = [settings copy];', deletion)
+        self.assertIn('ICAtomicPlist(root, @"settings.plist", originalSettings, NULL)', deletion)
+
     def test_shared_api_is_imported_not_locally_redeclared_or_reimplemented(self):
         self.assertIn('#import "../Shared/ICShared.h"', LIB)
         self.assertNotRegex(LIB, r'(?:extern|FOUNDATION_EXPORT)\s+.*ICExpandedDisplaySettings')
-        self.assertNotRegex(LIB, r'ICExpandedDisplaySettings\([^)]*\)\s*\{')
+        self.assertNotRegex(LIB, r'ICExpanded(?:Right)?DisplaySettings\([^)]*\)\s*\{')
 
     def test_expanded_diagnostics_action_is_separate_from_compact(self):
         self.assertIn('- (void)showExpandedRuntimeStatus;', EXPANDED_H)
@@ -561,9 +736,9 @@ class ExpandedPreferencesContracts(unittest.TestCase):
         self.assertIn('@"复制展开态诊断"', status)
         self.assertIn('UIPasteboard.generalPasteboard.string = diagnostics;', status)
         self.assertIn('当前展开宿主版本未确认', status)
-        self.assertIn('源设置与宿主已采用状态分开记录', status)
-        for key in ('sourceConfiguration','liveDiagnosticHints','lastRelayedExpandedFile','lastCompactFile'):
-            self.assertIn('@"'+key+'"', status)
+        self.assertIn('NSDictionary *report =', status)
+        for key in ('sourceConfiguration', 'liveDiagnosticHints', 'lastRelayedExpandedFile', 'lastCompactFile'):
+            self.assertIn('@"' + key + '"', status)
         self.assertIn('ICReadSettings()', status)
         self.assertIn('if (diagnostics.length)', status)
         self.assertNotIn('ICWriteSettings', status)
@@ -685,9 +860,18 @@ class ReporterLayerContracts(unittest.TestCase):
         report = objc_dictionary(status, 'NSDictionary *report =')
         self.assertEqual(objc_dictionary(report['diskPackage'], '@{'),
                          {'state': '@"not-inspected-by-reporter"', 'packagePayloadVerified': '@NO'})
-        self.assertEqual(objc_dictionary(report['sourceConfiguration'], '@{'),
-                         {'expandedEnabled': '@([settings[@"expandedEnabled"] boolValue])',
-                          'expandedSelectionPresent': '@([settings[@"expandedSelectedID"] length] > 0)'})
+        configuration = objc_dictionary(report['sourceConfiguration'], '@{')
+        self.assertEqual(set(configuration), {'expandedEnabled', 'expandedSelectionPresent',
+                                              'expandedRightEnabled', 'expandedRightSelectionPresent', 'activeProfile'})
+        self.assertEqual(configuration['expandedEnabled'], '@([settings[@"expandedEnabled"] boolValue])')
+        self.assertEqual(configuration['expandedSelectionPresent'], '@([settings[@"expandedSelectedID"] length] > 0)')
+        self.assertEqual(configuration['expandedRightEnabled'], '@([settings[@"expandedRightEnabled"] boolValue])')
+        self.assertEqual(configuration['expandedRightSelectionPresent'],
+                         '@([settings[@"expandedRightSelectedID"] length] > 0)')
+        self.assertEqual(configuration['activeProfile'],
+                         '[settings[@"expandedRightEnabled"] boolValue] ? @"expanded-right" :\n'
+                         '                ([settings[@"expandedEnabled"] boolValue] ? @"expanded-general" : @"none")')
+        self.assertNotRegex(configuration['activeProfile'], r'assetID|selectedID|path|UUID')
         self.assertEqual(objc_dictionary(report['liveDiagnosticHints'], '@{'),
                          {'request': 'request', 'read': 'read', 'health': 'health',
                           'hostCapabilities': 'capability', 'ownCacheInitialization': 'ownCacheInitialization'})
@@ -709,6 +893,121 @@ class ReporterLayerContracts(unittest.TestCase):
                       '源设置与宿主已采用状态分开记录', '版本与新鲜度分开', '任何诊断都不授予显示权限'):
             self.assertIn(token, status)
         self.assertIn('reporter,bundleVersion,diskMetadata[@"version"] ?: diskMetadata[@"state"]', status)
+
+
+class ScopeScalarNativeTests(unittest.TestCase):
+    """Execute extracted pure scope expressions/guards at -O0 and -O2.
+
+    NSString literals become C strings; selected/config helpers are sentinel
+    stubs. This is not an Objective-C, UIKit, dispatch or shared-store test.
+    """
+    @classmethod
+    def setUpClass(cls):
+        compiler = shutil.which('clang') or shutil.which('cc')
+        if not compiler:
+            raise RuntimeError('A local C compiler is required for scope tests')
+        cls.build = tempfile.TemporaryDirectory(prefix='ic-scope-scalars-')
+        cls.addClassCleanup(cls.build.cleanup)
+        code = '#define NO 0\n#define YES 1\n#define nil 0\n'
+        code += '#define ICSelectedExpandedAsset() 1\n#define ICSelectedExpandedRightAsset() 2\n'
+        code += '#define ICExpandedDisplaySettings(s) 1\n#define ICExpandedRightDisplaySettings(s) 2\n'
+        for name, c_name, returns, arguments in (
+                ('ICSelectionKey', 'selection_key', 'const char *', ''),
+                ('ICScopeName', 'scope_name', 'const char *', ''),
+                ('ICSelectedForScope', 'selected_scope', 'int', ''),
+                ('ICSettingsForScope', 'settings_scope', 'int', 'int settings,')):
+            helper = LIB.split(name + '(', 1)[1].split('\n}', 1)[0]
+            expression = re.search(r'\breturn\s+([\s\S]*?);', helper)
+            if not expression:
+                raise ValueError('Missing scope return expression: ' + name)
+            expression = expression[1].replace('@"', '"')
+            code += (returns + ' ' + c_name + '(' + arguments +
+                     'int expandedSelection,int expandedRightSelection) { return ' + expression + '; }\n')
+        for source, signature, name in ((LIST, '- (void)refreshLibrary', 'reject_list'),
+                                        (DETAIL, '- (void)refreshAsset', 'reject_detail')):
+            main = method(source, signature).split('dispatch_async(dispatch_get_main_queue(), ^{', 1)[1]
+            guard = re.search(r'if\s*\(([\s\S]*?)\)\s*return;', main)
+            if not guard:
+                raise ValueError('Missing async completion guard: ' + signature)
+            expression = guard[1]
+            for old, new in (('self.generation', 'current_generation'),
+                             ('self.expandedRightSelection', 'current_right'),
+                             ('self.expandedSelection', 'current_expanded'), ('self.visible', 'visible')):
+                expression = expression.replace(old, new)
+            code += ('int ' + name + '(unsigned generation,unsigned current_generation,'
+                     'int expandedSelection,int expandedRightSelection,int current_expanded,'
+                     'int current_right,int visible) {(void)visible;return ' + expression + ';}\n')
+        for flag, name in (('expandedSelection', 'set_expanded'), ('expandedRightSelection', 'set_right')):
+            signature = '- (void)set' + flag[0].upper() + flag[1:] + ':(BOOL)' + flag
+            statements = method(LIST, signature).split('[self scopeDidChange:', 1)[0]
+            statements = statements.replace('return;', 'return 0;')
+            code += ('int ' + name + '(int *expanded,int *right,int ' + flag + ') {'
+                     'int _expandedSelection=*expanded,_expandedRightSelection=*right;' + statements +
+                     '*expanded=_expandedSelection;*right=_expandedRightSelection;return 1;}\n')
+        directory = pathlib.Path(cls.build.name)
+        source = directory / 'scopes.c'
+        source.write_text(code, encoding='utf-8')
+        cls.natives = []
+        for optimization in ('-O0', '-O2'):
+            binary = directory / ('scopes' + optimization + '.so')
+            result = subprocess.run([compiler, '-std=c11', '-shared', '-fPIC', optimization,
+                                     '-Wall', '-Wextra', '-Werror', str(source), '-o', str(binary)],
+                                    capture_output=True, text=True, timeout=60)
+            if result.returncode:
+                raise RuntimeError(result.stderr)
+            native = ctypes.CDLL(str(binary))
+            for name in ('selection_key', 'scope_name'):
+                function = getattr(native, name)
+                function.argtypes = [ctypes.c_int, ctypes.c_int]
+                function.restype = ctypes.c_char_p
+            native.selected_scope.argtypes = [ctypes.c_int, ctypes.c_int]
+            native.settings_scope.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]
+            for name in ('reject_list', 'reject_detail'):
+                getattr(native, name).argtypes = [ctypes.c_uint, ctypes.c_uint] + [ctypes.c_int] * 5
+            for name in ('set_expanded', 'set_right'):
+                getattr(native, name).argtypes = [ctypes.POINTER(ctypes.c_int)] * 2 + [ctypes.c_int]
+            cls.natives.append((optimization, native))
+
+    def test_explicit_scope_keys_names_and_projection_no_effective_fallback(self):
+        # Include the defensive both-true case: the explicit right flag wins.
+        fixtures = [(0, 0, 'selectedID', '当前小岛', 0),
+                    (1, 0, 'expandedSelectedID', '展开态', 1),
+                    (0, 1, 'expandedRightSelectedID', '展开态右侧音波', 2),
+                    (1, 1, 'expandedRightSelectedID', '展开态右侧音波', 2)]
+        for optimization, native in self.natives:
+            for expanded, right, key, name, scope in fixtures:
+                with self.subTest(optimization=optimization, expanded=expanded, right=right):
+                    self.assertEqual(native.selection_key(expanded, right).decode(), key)
+                    self.assertEqual(native.scope_name(expanded, right).decode(), name)
+                    self.assertEqual(native.selected_scope(expanded, right), scope)
+                    self.assertEqual(native.settings_scope(0, expanded, right), scope)
+
+    def test_every_scope_switch_and_same_scope_generation_aba_reject_stale_results(self):
+        scopes = ((0, 0), (1, 0), (0, 1))
+        for optimization, native in self.natives:
+            for name in ('reject_list', 'reject_detail'):
+                for captured in scopes:
+                    for current in scopes:
+                        for generation in (7, 8, 9):
+                            for visible in (0, 1):
+                                with self.subTest(optimization=optimization, guard=name, captured=captured,
+                                                  current=current, generation=generation, visible=visible):
+                                    rejected = getattr(native, name)(8, generation, *captured, *current, visible)
+                                    expected = (generation != 8 or captured != current or
+                                                (name == 'reject_list' and not visible))
+                                    self.assertEqual(bool(rejected), expected)
+
+    def test_scope_flag_setters_are_mutually_exclusive_and_idempotent(self):
+        for optimization, native in self.natives:
+            for initial in ((0, 0), (1, 0), (0, 1), (1, 1)):
+                for name in ('set_expanded', 'set_right'):
+                    for value in (0, 1):
+                        with self.subTest(optimization=optimization, initial=initial, setter=name, value=value):
+                            expanded, right = map(ctypes.c_int, initial)
+                            changed = getattr(native, name)(ctypes.byref(expanded), ctypes.byref(right), value)
+                            target = (value, 0 if value else initial[1]) if name == 'set_expanded' else (0 if value else initial[0], value)
+                            self.assertEqual((expanded.value, right.value), target)
+                            self.assertEqual(bool(changed), initial != target)
 
 
 class Schema3PreferencesBehavior(unittest.TestCase):

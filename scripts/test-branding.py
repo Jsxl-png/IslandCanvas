@@ -23,7 +23,7 @@ def plist(path):
 class BrandingContracts(unittest.TestCase):
     def test_upgrade_identity_and_dependencies_stay_stable(self):
         self.assertEqual(CONTROL['Package'], 'com.jsxl.islandcanvas')
-        self.assertEqual(CONTROL['Version'], '0.1.10')
+        self.assertEqual(CONTROL['Version'], '0.1.11')
         for dependency in ('firmware (>= 16.0)', 'firmware (<= 17.3.1)', 'mobilesubstrate', 'preferenceloader'):
             self.assertIn(dependency, CONTROL['Depends'])
         self.assertEqual(CONTROL['Description'], '灵动岛音乐样式美化插件，支持图片与 GIF 素材、专辑样式、录屏点样式、视频背景及通知弹幕，可在系统设置中独立配置。')
@@ -77,11 +77,11 @@ class BrandingContracts(unittest.TestCase):
         self.assertEqual(info['CFBundleIconFile'], entry['icon'])
         self.assertEqual(info['CFBundleIdentifier'], 'com.jsxl.islandcanvas.preferences')
         self.assertEqual(info['CFBundleExecutable'], 'IslandCanvasPrefs')
-        self.assertEqual(info['CFBundleShortVersionString'], '0.1.10')
+        self.assertEqual(info['CFBundleShortVersionString'], '0.1.11')
         info = plist('prefs/Resources/Info.plist')
         self.assertEqual(info['MinimumOSVersion'], '16.0')
-        self.assertEqual(info['CFBundleShortVersionString'], '0.1.10')
-        self.assertEqual(info['CFBundleVersion'], '33')
+        self.assertEqual(info['CFBundleShortVersionString'], '0.1.11')
+        self.assertEqual(info['CFBundleVersion'], '34')
 
     def test_store_icon_is_same_tagged_source_not_other_asset(self):
         self.assertEqual(CONTROL['Icon'],
@@ -92,20 +92,20 @@ class BrandingContracts(unittest.TestCase):
         labels = {item.get('label') for item in root['items']}
         self.assertNotIn('查看运行状态', labels)
         self.assertNotIn('showRuntimeStatus', str(root))
-        self.assertTrue(any('0.1.10' in item.get('footerText', '') for item in root['items']))
+        self.assertTrue(any('0.1.11' in item.get('footerText', '') for item in root['items']))
         controller = (ROOT / 'prefs/ICRootListController.m').read_text()
         self.assertIn('此页面来自 %@', controller)
         self.assertIn('鹏的灵动岛跳舞 %@ 运行状态', controller)
         readme = (ROOT / 'README.md').read_text()
-        self.assertIn('0.1.10', readme)
+        self.assertIn('0.1.11', readme)
         self.assertIn('当前分支门禁为 `fix/media-continuity`', readme)
         self.assertIn('docs/BETA17-CHANGES.md', readme)
         self.assertIn('docs/BETA11-LIVE-DIAGNOSTICS.md', readme)
         self.assertTrue((ROOT / 'docs/BETA11-LIVE-DIAGNOSTICS.md').is_file())
         checker = (ROOT / 'scripts/check-package.py').read_text()
-        self.assertIn("version == '0.1.10'", checker)
-        self.assertIn("info['CFBundleShortVersionString'] == '0.1.10'", checker)
-        self.assertIn("info['CFBundleVersion'] == '33'", checker)
+        self.assertIn("version == '0.1.11'", checker)
+        self.assertIn("info['CFBundleShortVersionString'] == '0.1.11'", checker)
+        self.assertIn("info['CFBundleVersion'] == '34'", checker)
 
     def test_publish_keeps_exact_build_assets_and_refuses_every_existing_tag(self):
         publish = (ROOT / '.github/workflows/publish.yml').read_text()

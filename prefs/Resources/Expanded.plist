@@ -4,6 +4,7 @@
 <dict>
     <key>title</key><string>展开态独立设置</string>
     <key>items</key><array>
+        <dict><key>cell</key><string>PSLinkCell</string><key>label</key><string>展开态右侧音波独立模式</string><key>detail</key><string>ICExpandedRightListController</string></dict>
         <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>展开态音乐岛</string><key>footerText</key><string>指定机型/iOS 16.0–17.3.1；无岛与 iPad 不支持，效果未实机验证。</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用展开态替换</string><key>key</key><string>expandedEnabled</string><key>default</key><false/><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
         <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>展开态素材库</string><key>footerText</key><string>仅展开态选用；不影响当前小岛。删除会清空素材引用，开关与参数不变。</string></dict>

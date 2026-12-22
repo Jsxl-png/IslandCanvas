@@ -38,11 +38,19 @@ static dispatch_queue_t ICLibraryQueue(void) {
     dispatch_once(&once, ^{ queue = dispatch_queue_create("com.jsxl.islandcanvas.prefs.library", DISPATCH_QUEUE_SERIAL); });
     return queue;
 }
-static NSString *ICSelectionKey(BOOL expandedSelection) {
-    return expandedSelection ? @"expandedSelectedID" : @"selectedID";
+static NSString *ICSelectionKey(BOOL expandedSelection, BOOL expandedRightSelection) {
+    return expandedRightSelection ? @"expandedRightSelectedID" : (expandedSelection ? @"expandedSelectedID" : @"selectedID");
 }
-static NSString *ICScopeName(BOOL expandedSelection) {
-    return expandedSelection ? @"展开态" : @"当前小岛";
+static NSString *ICScopeName(BOOL expandedSelection, BOOL expandedRightSelection) {
+    return expandedRightSelection ? @"展开态右侧音波" : (expandedSelection ? @"展开态" : @"当前小岛");
+}
+static NSDictionary *ICSelectedForScope(BOOL expandedSelection, BOOL expandedRightSelection) {
+    return expandedRightSelection ? ICSelectedExpandedRightAsset() :
+        (expandedSelection ? ICSelectedExpandedAsset() : nil);
+}
+static NSDictionary *ICSettingsForScope(NSDictionary *settings, BOOL expandedSelection, BOOL expandedRightSelection) {
+    return expandedRightSelection ? ICExpandedRightDisplaySettings(settings) :
+        (expandedSelection ? ICExpandedDisplaySettings(settings) : settings);
 }
 static NSString *ICAssetName(NSDictionary *asset) {
     return [asset[@"name"] isKindOfClass:NSString.class] && [asset[@"name"] length] ? asset[@"name"] : @"未命名素材";
@@ -230,8 +238,9 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 @end
 
 @interface ICAssetController : UITableViewController
-- (instancetype)initWithAsset:(NSDictionary *)asset expandedSelection:(BOOL)expandedSelection;
+- (instancetype)initWithAsset:(NSDictionary *)asset expandedSelection:(BOOL)expandedSelection expandedRightSelection:(BOOL)expandedRightSelection;
 @property(nonatomic, readonly) BOOL expandedSelection;
+@property(nonatomic, readonly) BOOL expandedRightSelection;
 @property(nonatomic, copy) NSDictionary *asset;
 @property(nonatomic, copy) NSString *selectedID;
 @property(nonatomic, strong) ICMediaView *mediaView;
@@ -277,11 +286,13 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 @property(nonatomic, copy) NSArray *importItems;
 @property(nonatomic) BOOL importFromFiles;
 @property(nonatomic) BOOL importExpandedSelection;
+@property(nonatomic) BOOL importExpandedRightSelection;
 @property(nonatomic, copy) NSString *pendingResult;
 @property(nonatomic, copy) NSString *pendingResultTitle;
 @property(nonatomic, strong) NSProgress *providerProgress;
 @property(nonatomic, strong) NSMutableSet<NSURL *> *scopedURLs;
 @property(nonatomic) NSUInteger itemToken;
+- (void)scopeDidChange:(NSString *)title;
 - (void)refreshLibrary;
 - (void)requestVisibleThumbnails;
 - (void)cancelThumbnailRequests;
@@ -300,9 +311,21 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 
 @implementation ICLibraryController
 @synthesize expandedSelection = _expandedSelection;
+@synthesize expandedRightSelection = _expandedRightSelection;
 - (void)setExpandedSelection:(BOOL)expandedSelection {
-    if (_expandedSelection == expandedSelection) return;
+    if (_expandedSelection == expandedSelection && (!expandedSelection || !_expandedRightSelection)) return;
     _expandedSelection = expandedSelection;
+    if (expandedSelection) _expandedRightSelection = NO;
+    [self scopeDidChange:expandedSelection ? @"展开态素材库" : @"当前小岛素材库"];
+}
+- (void)setExpandedRightSelection:(BOOL)expandedRightSelection {
+    if (_expandedRightSelection == expandedRightSelection && (!expandedRightSelection || !_expandedSelection)) return;
+    _expandedRightSelection = expandedRightSelection;
+    if (expandedRightSelection) _expandedSelection = NO;
+    [self scopeDidChange:expandedRightSelection ? @"展开态右侧音波素材库" :
+        (_expandedSelection ? @"展开态素材库" : @"当前小岛素材库")];
+}
+- (void)scopeDidChange:(NSString *)title {
     self.generation++; self.refreshing = NO; self.refreshAgain = NO;
     [self cancelThumbnailRequests];
     self.selectedID = nil;
@@ -310,14 +333,15 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     if (self.isViewLoaded) {
         [self.listPreview loadAsset:nil];
         self.previewStatusLabel.text = @"点击素材行操作 · 预览不会改变本页选择";
-        self.title = expandedSelection ? @"展开态素材库" : @"当前小岛素材库";
+        self.title = title;
         [self.tableView reloadData];
         [self refreshLibrary];
     }
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = self.expandedSelection ? @"展开态素材库" : @"当前小岛素材库";
+    self.title = self.expandedRightSelection ? @"展开态右侧音波素材库" :
+        (self.expandedSelection ? @"展开态素材库" : @"当前小岛素材库");
     self.assets = @[];
     self.thumbnails = [NSCache new];
     self.thumbnails.countLimit = 100;
@@ -436,19 +460,22 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     NSUInteger generation = ++self.generation;
     // Capture UI scope on main; background reads must not follow a later switch.
     BOOL expandedSelection = self.expandedSelection;
-    NSString *selectionKey = ICSelectionKey(expandedSelection);
+    BOOL expandedRightSelection = self.expandedRightSelection;
+    NSString *selectionKey = ICSelectionKey(expandedSelection, expandedRightSelection);
     dispatch_async(ICLibraryQueue(), ^{
         NSArray *assets = ICReadLibrary();
         NSDictionary *settings = ICReadSettings();
-        NSString *selectedID = expandedSelection ? ICSelectedExpandedAsset()[@"id"] : settings[selectionKey];
-        NSDictionary *previewSettings = expandedSelection ? ICExpandedDisplaySettings(settings) : settings;
+        NSString *selectedID = (expandedSelection || expandedRightSelection) ?
+            ICSelectedForScope(expandedSelection, expandedRightSelection)[@"id"] : settings[selectionKey];
+        NSDictionary *previewSettings = ICSettingsForScope(settings, expandedSelection, expandedRightSelection);
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (generation != self.generation || expandedSelection != self.expandedSelection || !self.visible) return;
+            if (generation != self.generation || expandedSelection != self.expandedSelection ||
+                expandedRightSelection != self.expandedRightSelection || !self.visible) return;
             self.refreshing = NO;
             self.listPreview.speed = [previewSettings[@"speed"] doubleValue];
             self.listPreview.fitMode = [previewSettings[@"fitMode"] integerValue];
-            self.listPreview.rotatesImages = expandedSelection && [previewSettings[@"rotateArtwork"] boolValue];
-            if (expandedSelection) self.listPreview.rotationDuration = [previewSettings[@"rotationDuration"] doubleValue];
+            self.listPreview.rotatesImages = (expandedSelection || expandedRightSelection) && [previewSettings[@"rotateArtwork"] boolValue];
+            if (expandedSelection || expandedRightSelection) self.listPreview.rotationDuration = [previewSettings[@"rotationDuration"] doubleValue];
             NSArray<NSDictionary *> *nextAssets = assets ?: @[];
             BOOL assetsChanged = ICLLAssetsNeedReload(self.assets.count, nextAssets.count,
                 [self.assets isEqualToArray:nextAssets]);
@@ -605,7 +632,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     NSString *kind = ICKindLabel(asset);
     if ([asset[@"kind"] isEqualToString:@"gif"] && [asset[@"duration"] doubleValue] > 0)
         kind = [kind stringByAppendingFormat:@" · %.1f 秒", [asset[@"duration"] doubleValue]];
-    cell.kindLabel.text = selected ? [kind stringByAppendingFormat:@" · %@已选用", ICScopeName(self.expandedSelection)] : kind;
+    cell.kindLabel.text = selected ? [kind stringByAppendingFormat:@" · %@已选用", ICScopeName(self.expandedSelection, self.expandedRightSelection)] : kind;
     cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryDisclosureIndicator;
     cell.cover.image = [self.thumbnails objectForKey:assetID] ?: [UIImage systemImageNamed:ICSymbol(asset)];
     cell.isAccessibilityElement = YES;
@@ -632,7 +659,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
-    if (section == 0) return self.expandedSelection ? @"仅清除展开态选用项；不影响当前小岛或任何开关。" : @"仅清除当前小岛选用项；不影响展开态或任何开关。";
+    if (section == 0) return [NSString stringWithFormat:@"仅清除%@选用项；不影响其他范围或任何开关。", ICScopeName(self.expandedSelection, self.expandedRightSelection)];
     if (self.busy) return [NSString stringWithFormat:@"正在导入 %lu / %lu，请保持设置在前台…", (unsigned long)MIN(self.importIndex + 1, self.importTotal), (unsigned long)self.importTotal];
     return @"图片/GIF≤30 MiB；动态PNG/WebP依赖系统解码，不支持视频。";
 }
@@ -640,7 +667,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     ICCoverCell *cell = [tableView dequeueReusableCellWithIdentifier:@"asset" forIndexPath:indexPath];
     if (!indexPath.section) {
         cell.representedID = nil; cell.nameLabel.text = @"清除本页独立选择";
-        cell.kindLabel.text = self.expandedSelection ? @"仅清除展开态选用项" : @"仅清除当前小岛选用项";
+        cell.kindLabel.text = [NSString stringWithFormat:@"仅清除%@选用项", ICScopeName(self.expandedSelection, self.expandedRightSelection)];
         cell.kindLabel.numberOfLines = 1; cell.accessoryType = UITableViewCellAccessoryNone;
         cell.cover.image = [UIImage systemImageNamed:@"xmark.circle"];
         return cell;
@@ -662,7 +689,8 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     ++self.generation; self.refreshing = NO; self.refreshAgain = NO;
     self.navigationItem.rightBarButtonItem.enabled = NO;
     BOOL expandedSelection = self.expandedSelection;
-    NSString *key = ICSelectionKey(expandedSelection);
+    BOOL expandedRightSelection = self.expandedRightSelection;
+    NSString *key = ICSelectionKey(expandedSelection, expandedRightSelection);
     NSString *value = [assetID copy] ?: @"";
     __weak typeof(self) weakSelf = self;
     dispatch_async(ICLibraryQueue(), ^{
@@ -674,7 +702,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
             owner.selectionWriting = NO; owner.tableView.userInteractionEnabled = !owner.busy;
             owner.navigationItem.rightBarButtonItem.enabled = !owner.busy;
             owner.listPreview.active = owner.visible && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
-            if (saved && expandedSelection == owner.expandedSelection) {
+            if (saved && expandedSelection == owner.expandedSelection && expandedRightSelection == owner.expandedRightSelection) {
                 owner.selectedID = value;
                 [owner updateVisibleSelection];
             }
@@ -685,25 +713,25 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
                     [owner showPendingResult];
                 });
             }
-            if (saved || expandedSelection != owner.expandedSelection) [owner refreshLibrary];
+            if (saved || expandedSelection != owner.expandedSelection || expandedRightSelection != owner.expandedRightSelection) [owner refreshLibrary];
         });
     });
 }
 - (void)showPreviewForAsset:(NSDictionary *)asset {
     self.previewAsset = [asset copy]; self.previewID = asset[@"id"];
-    self.previewStatusLabel.text = [NSString stringWithFormat:@"预览：%@ · 不改变%@选用项", ICAssetName(asset), ICScopeName(self.expandedSelection)];
+    self.previewStatusLabel.text = [NSString stringWithFormat:@"预览：%@ · 不改变%@选用项", ICAssetName(asset), ICScopeName(self.expandedSelection, self.expandedRightSelection)];
     self.listPreview.active = self.visible && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     [self.listPreview loadAsset:asset];
 }
 - (void)openAssetManager:(NSDictionary *)asset rename:(BOOL)rename deleting:(BOOL)deleting {
-    ICAssetController *detail = [[ICAssetController alloc] initWithAsset:asset expandedSelection:self.expandedSelection];
+    ICAssetController *detail = [[ICAssetController alloc] initWithAsset:asset expandedSelection:self.expandedSelection expandedRightSelection:self.expandedRightSelection];
     detail.launchAction = rename ? 1 : (deleting ? 2 : 0);
     [self.navigationController pushViewController:detail animated:YES];
 }
 - (void)showActionsForAsset:(NSDictionary *)asset {
     NSString *assetID = asset[@"id"];
     BOOL selected = [self.selectedID isEqualToString:assetID];
-    NSString *scope = ICScopeName(self.expandedSelection);
+    NSString *scope = ICScopeName(self.expandedSelection, self.expandedRightSelection);
     UIAlertController *choice = [UIAlertController alertControllerWithTitle:ICAssetName(asset)
         message:[NSString stringWithFormat:@"预览不会更改选择；设为%@素材只修改本页选用项，不改变其他范围或开关。", scope]
         preferredStyle:UIAlertControllerStyleActionSheet];
@@ -783,6 +811,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     self.importItems = [items subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)20, items.count))];
     self.importFromFiles = fromFiles;
     self.importExpandedSelection = self.expandedSelection;
+    self.importExpandedRightSelection = self.expandedRightSelection;
     self.importIndex = 0;
     self.importTotal = self.importItems.count;
     self.importSuccess = 0;
@@ -877,7 +906,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     for (NSURL *url in self.scopedURLs) [url stopAccessingSecurityScopedResource];
     self.scopedURLs = nil;
     NSMutableString *message = [NSMutableString stringWithFormat:@"已成功导入 %lu 项。", (unsigned long)self.importSuccess];
-    if (self.importSuccess) [message appendFormat:@"\n点开素材可预览并设为%@素材；选用项及所有开关保持不变。", ICScopeName(self.importExpandedSelection)];
+    if (self.importSuccess) [message appendFormat:@"\n点开素材可预览并设为%@素材；选用项及所有开关保持不变。", ICScopeName(self.importExpandedSelection, self.importExpandedRightSelection)];
     if (self.importErrors.count) {
         [message appendString:@"\n\n未完成的项目：\n"];
         [message appendString:[[self.importErrors subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)5, self.importErrors.count))] componentsJoinedByString:@"\n"]];
@@ -892,15 +921,15 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
 @end
 
 @implementation ICAssetController
-- (instancetype)initWithAsset:(NSDictionary *)asset expandedSelection:(BOOL)expandedSelection {
+- (instancetype)initWithAsset:(NSDictionary *)asset expandedSelection:(BOOL)expandedSelection expandedRightSelection:(BOOL)expandedRightSelection {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
-    if (self) { _asset = [asset copy]; _expandedSelection = expandedSelection; _requestedPlayback = YES; }
+    if (self) { _asset = [asset copy]; _expandedSelection = expandedSelection; _expandedRightSelection = expandedRightSelection; _requestedPlayback = YES; }
     return self;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = ICAssetName(self.asset);
-    self.navigationItem.prompt = [NSString stringWithFormat:@"%@素材预览", ICScopeName(self.expandedSelection)];
+    self.navigationItem.prompt = [NSString stringWithFormat:@"%@素材预览", ICScopeName(self.expandedSelection, self.expandedRightSelection)];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 50;
     self.mediaView = [[ICMediaView alloc] initWithFrame:CGRectZero];
@@ -957,20 +986,23 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     NSString *assetID = self.asset[@"id"];
     if (!assetID) return;
     BOOL expandedSelection = self.expandedSelection;
-    NSString *selectionKey = ICSelectionKey(expandedSelection);
+    BOOL expandedRightSelection = self.expandedRightSelection;
+    NSString *selectionKey = ICSelectionKey(expandedSelection, expandedRightSelection);
     dispatch_async(ICLibraryQueue(), ^{
         NSDictionary *found = nil;
         for (NSDictionary *candidate in ICReadLibrary()) if ([candidate[@"id"] isEqualToString:assetID]) { found = candidate; break; }
         NSDictionary *all = ICReadSettings();
-        NSDictionary *settings = expandedSelection ? ICExpandedDisplaySettings(all) : all;
-        NSString *selectedID = expandedSelection ? ICSelectedExpandedAsset()[@"id"] : all[selectionKey];
+        NSDictionary *settings = ICSettingsForScope(all, expandedSelection, expandedRightSelection);
+        NSString *selectedID = (expandedSelection || expandedRightSelection) ?
+            ICSelectedForScope(expandedSelection, expandedRightSelection)[@"id"] : all[selectionKey];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (generation != self.generation || expandedSelection != self.expandedSelection) return;
+            if (generation != self.generation || expandedSelection != self.expandedSelection ||
+                expandedRightSelection != self.expandedRightSelection) return;
             self.asset = found;
             self.selectedID = selectedID;
             self.mediaView.speed = [settings[@"speed"] doubleValue];
             self.mediaView.fitMode = [settings[@"fitMode"] integerValue];
-            if (expandedSelection) {
+            if (expandedSelection || expandedRightSelection) {
                 self.mediaView.rotatesImages = [settings[@"rotateArtwork"] boolValue];
                 self.mediaView.rotationDuration = [settings[@"rotationDuration"] doubleValue];
             }
@@ -990,16 +1022,14 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     return section == 1 ? 2 : 3;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[self.expandedSelection ? @"展开态素材预览" : @"当前小岛素材预览", @"素材信息", @"管理共用素材"][section];
+    return @[[NSString stringWithFormat:@"%@素材预览", ICScopeName(self.expandedSelection, self.expandedRightSelection)], @"素材信息", @"管理共用素材"][section];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (!self.asset && section == 0) return @"此素材已被移除，请返回素材库。";
-    if (section == 0) return self.expandedSelection ?
-        @"此处放大预览仅使用展开态的速度、裁切与旋转设置；实际大小、位置和透明度请返回展开态独立设置调整。仅支持静态图片/GIF，不支持视频。" :
+    if (section == 0) return (self.expandedSelection || self.expandedRightSelection) ?
+        [NSString stringWithFormat:@"此处放大预览仅使用%@的速度、裁切与旋转设置；实际大小、位置和透明度请返回相应独立设置调整。仅支持静态图片/GIF，不支持视频。", ICScopeName(self.expandedSelection, self.expandedRightSelection)] :
         @"此处为当前小岛放大预览，使用当前小岛的速度和适配方式；实际大小、位置和透明度请返回主设置调整。仅支持静态图片/GIF，不支持视频。";
-    if (section == 2) return self.expandedSelection ?
-        @"选用只改变展开态素材，不影响当前小岛，也不会打开任何开关。重命名和删除针对共用素材；删除会清空引用此素材的选用项，不改变开关或其他参数，且不可撤销。" :
-        @"选用只改变当前小岛素材，不影响展开态，也不会打开任何开关。重命名和删除针对共用素材；删除会清空引用此素材的选用项，不改变开关或其他参数，且不可撤销。";
+    if (section == 2) return [NSString stringWithFormat:@"选用只改变%@素材，不影响其他范围，也不会打开任何开关。重命名和删除针对共用素材；删除会清空引用此素材的选用项，不改变开关或其他参数，且不可撤销。", ICScopeName(self.expandedSelection, self.expandedRightSelection)];
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -1051,7 +1081,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
             content.image = [UIImage systemImageNamed:self.requestedPlayback ? @"pause.circle" : @"play.circle"];
         } else if (indexPath.row == 0) {
             BOOL selected = [self.selectedID isEqualToString:self.asset[@"id"]];
-            NSString *scope = ICScopeName(self.expandedSelection);
+            NSString *scope = ICScopeName(self.expandedSelection, self.expandedRightSelection);
             content.text = selected ? [NSString stringWithFormat:@"取消%@选用", scope] : [NSString stringWithFormat:@"设为%@素材", scope];
             content.secondaryText = selected ? [NSString stringWithFormat:@"已选为%@", scope] : @"只更改本页选择；其他选项不变。";
             content.image = [UIImage systemImageNamed:selected ? @"checkmark.circle.fill" : @"circle"];
@@ -1118,7 +1148,7 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
         BOOL success = change(&error);
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = NO;
-            self.navigationItem.prompt = [NSString stringWithFormat:@"%@素材预览", ICScopeName(self.expandedSelection)];
+            self.navigationItem.prompt = [NSString stringWithFormat:@"%@素材预览", ICScopeName(self.expandedSelection, self.expandedRightSelection)];
             if (success && completion) completion();
             else {
                 [self refreshAsset];
@@ -1132,7 +1162,8 @@ static NSProgress *ICStageProvider(NSItemProvider *provider, ICStageCompletion c
     if (!assetID) return;
     // Capture the write key on main before dispatching a shared-store change.
     BOOL expandedSelection = self.expandedSelection;
-    NSString *selectionKey = ICSelectionKey(expandedSelection);
+    BOOL expandedRightSelection = self.expandedRightSelection;
+    NSString *selectionKey = ICSelectionKey(expandedSelection, expandedRightSelection);
     [self performChange:^BOOL(NSError **error) {
         // Partial update changes exactly one scope and never enables either island.
         return ICWriteSettings(@{selectionKey:assetID}, error);

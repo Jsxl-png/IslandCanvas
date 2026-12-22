@@ -231,6 +231,8 @@ static void ICRRightReload(void);
 static void ICRRightVisit(BOOL restore);
 static void ICRRightRefreshElement(id element);
 static void ICRRightReconcileHost(UIView *host);
+static void ICRRightTransition(ICRRightState *state);
+static void ICRRightCancelTransition(ICRRightState *state);
 static void ICRRightRetire(UIView *host, id element);
 static BOOL ICRRightClaimsHost(UIView *host);
 @interface ICRBinding : NSObject
@@ -259,6 +261,12 @@ static BOOL ICRRightClaimsHost(UIView *host);
 @property(nonatomic) BOOL ownsImage, hasTransparentSource, writingImage, busy, pendingRestore;
 @property(nonatomic) BOOL savedClips, ownsClips, writingClips;
 @property(nonatomic) NSUInteger materialGeneration;
+@property(nonatomic) NSUInteger transition;
+@property(nonatomic) BOOL transitionRetryPending;
+@property(nonatomic, weak) id transitionRetryElement;
+@property(nonatomic, weak) UIWindow *transitionRetryWindow;
+@property(nonatomic, weak) ICRRightSnapshot *transitionRetrySnapshot;
+@property(nonatomic) NSUInteger transitionRetryGeneration;
 - (void)restore;
 - (void)restoreNow;
 - (void)reconcile;
@@ -521,7 +529,8 @@ static void ICRObservedLayout(id object, SEL selector) {
         ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&s, selector);
         ICRState *state=objc_getAssociatedObject(object, &ICRStateKey);
         [state reconcile];
-        ICRRightReconcileHost((UIView *)object);
+        ICRRightState *right=objc_getAssociatedObject(object, &ICRRightStateKey);
+        ICRRightTransition(right);
         if (state.role==ICRShortcut) ICRRefreshShortcutScenes();
     });
 }
@@ -583,7 +592,8 @@ static void ICRObservedMove(id object, SEL selector) {
         ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&s, selector);
         ICRState *state = objc_getAssociatedObject(object, &ICRStateKey);
         ICRTransition(state);
-        ICRRightReconcileHost((UIView *)object);
+        ICRRightState *right = objc_getAssociatedObject(object, &ICRRightStateKey);
+        ICRRightTransition(right);
         ICRPortal *portal = objc_getAssociatedObject(object, &ICRPortalKey);
         ICRTransition(portal.owner);
         if (state.role == ICRShortcut) ICRRefreshShortcutScenes();
@@ -1249,9 +1259,68 @@ static void ICRRightRetire(UIView *host, id element) {
     if (!host) return;
     ICRRightState *state = objc_getAssociatedObject(host, &ICRRightStateKey);
     if (!state || (element && state.element != element)) return;
+    ICRRightCancelTransition(state);
     [state restore]; state.element = nil;
     if (objc_getAssociatedObject(host, &ICRRightStateKey) == state)
         objc_setAssociatedObject(host, &ICRRightStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void ICRRightCancelTransition(ICRRightState *state) {
+    if (!state) return;
+    ++state.transition;
+    state.transitionRetryPending = NO;
+    state.transitionRetryElement = nil; state.transitionRetryWindow = nil;
+    state.transitionRetrySnapshot = nil; state.transitionRetryGeneration = 0;
+}
+static void ICRRightTransition(ICRRightState *state) {
+    if (!state || state.busy || !NSThread.isMainThread) return;
+    UIView *host = state.host, *bound = nil;
+    id element = state.element;
+    ICRRightSnapshot *snapshot = ICRRightCurrent;
+    NSUInteger generation = ICRRightGeneration;
+    if (state.transitionRetryPending && (state.transitionRetryGeneration != generation ||
+        state.transitionRetrySnapshot != snapshot || state.transitionRetryElement != element ||
+        state.transitionRetryWindow != host.window)) ICRRightCancelTransition(state);
+    if (!host || !element || !ICRRightSnapshotAllowed(snapshot) ||
+        !ICRRightCompactBinding(element, &bound) || bound != host) {
+        ICRRightCancelTransition(state); [state reconcile]; return;
+    }
+    if (state.transitionRetryPending) { [state reconcile]; return; }
+    [state reconcile];
+    if (state.ownsImage && state.overlay.active && state.overlay.superview == host &&
+        state.overlay.window == host.window && ICRVisible(state.overlay)) return;
+    UIWindow *window = host.window;
+    if (!window) return;
+    NSUInteger ticket = ++state.transition;
+    state.transitionRetryPending = YES;
+    state.transitionRetryElement = element;
+    state.transitionRetryWindow = window;
+    state.transitionRetrySnapshot = snapshot;
+    state.transitionRetryGeneration = generation;
+    __weak ICRRightState *weakState = state;
+    __weak id weakElement = element;
+    __weak UIWindow *weakWindow = window;
+    static const int waits[] = {0, 32, 150, 400, 1000, 2000};
+    for (NSUInteger i = 0; i < sizeof(waits) / sizeof(waits[0]); ++i) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, waits[i] * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            ICRRightState *current = weakState;
+            if (!current || ticket != current.transition || !current.transitionRetryPending) return;
+            UIView *currentHost = current.host, *currentBound = nil;
+            id currentElement = weakElement;
+            BOOL valid = currentElement && currentElement == current.element &&
+                currentHost && currentHost.window == weakWindow && current.transitionRetryWindow == weakWindow &&
+                current.transitionRetrySnapshot == snapshot && ICRRightCurrent == snapshot &&
+                current.transitionRetryGeneration == generation && ICRRightGeneration == generation &&
+                ICRRightSnapshotAllowed(snapshot) && ICRRightCompactBinding(currentElement, &currentBound) &&
+                currentBound == currentHost;
+            if (!valid) { ICRRightCancelTransition(current); return; }
+            [current reconcile];
+            if (current.ownsImage && current.overlay.active && current.overlay.superview == currentHost &&
+                current.overlay.window == weakWindow && ICRVisible(current.overlay)) {
+                ICRRightCancelTransition(current); return;
+            }
+            if (i + 1 == sizeof(waits) / sizeof(waits[0])) ICRRightCancelTransition(current);
+        });
+    }
 }
 static void ICRRightReconcileHost(UIView *host) {
     if (!host) return;
@@ -1276,8 +1345,9 @@ static void ICRRightRefreshElement(id element) {
         state = [ICRRightState new]; state.host = host;
         objc_setAssociatedObject(host, &ICRRightStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (state.element != element) { [state restore]; state.element = element; }
-    [state reconcile];
+    BOOL changed = state.element != element;
+    if (changed) { ICRRightCancelTransition(state); [state restore]; state.element = element; }
+    if (changed) ICRRightTransition(state); else [state reconcile];
 }
 static void ICRRightVisit(BOOL restore) {
     if (!NSThread.isMainThread) {
@@ -1285,7 +1355,8 @@ static void ICRRightVisit(BOOL restore) {
     }
     for (UIView *host in ICRHosts.allObjects) {
         ICRRightState *state = objc_getAssociatedObject(host, &ICRRightStateKey);
-        if (restore) [state restore]; else [state reconcile];
+        if (restore) { ICRRightCancelTransition(state); [state restore]; }
+        else [state reconcile];
     }
 }
 static IMP ICRPillLeadingOriginal, ICRPillMinimalOriginal;

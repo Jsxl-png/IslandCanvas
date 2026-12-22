@@ -46,15 +46,19 @@ FOUNDATION_EXPORT int ICOpenExpandedOwnCache(void);
 FOUNDATION_EXPORT NSString *ICRootDirectoryPath(void);
 FOUNDATION_EXPORT NSString *ICRootDirectory(void);
 FOUNDATION_EXPORT NSDictionary *ICReadSettings(void);
-/* Pure normalized expanded-only projection for runtime and preview. Does not
- * inherit compact settings or enable either presentation. */
+/* Pure, immutable display projection for the current expanded mode. */
 FOUNDATION_EXPORT NSDictionary *ICExpandedDisplaySettings(NSDictionary *settings);
+/* Dedicated right-waveform profile, independent from the generic expanded
+ * material profile. When right is enabled it takes precedence at runtime. */
+FOUNDATION_EXPORT NSDictionary *ICExpandedRightDisplaySettings(NSDictionary *settings);
+FOUNDATION_EXPORT NSDictionary *ICExpandedEffectiveDisplaySettings(NSDictionary *settings);
 /* Partial updates are merged with current settings and normalized. */
 FOUNDATION_EXPORT BOOL ICWriteSettings(NSDictionary *settings, NSError * _Nullable * _Nullable error);
 FOUNDATION_EXPORT NSArray<NSDictionary *> *ICReadLibrary(void);
 FOUNDATION_EXPORT NSDictionary * _Nullable ICSelectedAsset(void);
-/* Shares the media store/validation, never the compact selection. */
+/* Separate selections reuse the media store/validation; neither inherits compact. */
 FOUNDATION_EXPORT NSDictionary * _Nullable ICSelectedExpandedAsset(void);
+FOUNDATION_EXPORT NSDictionary * _Nullable ICSelectedExpandedRightAsset(void);
 /* Only a canonical UUID and the library's own manifest determine these paths. */
 FOUNDATION_EXPORT NSString * _Nullable ICAssetPath(NSDictionary *asset);
 FOUNDATION_EXPORT UIImage * _Nullable ICAssetThumbnail(NSDictionary *asset);
