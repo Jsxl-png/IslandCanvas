@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('package_checker', ROOT / 'scripts/check-package.py')
 CHECKER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECKER)
-NAMES = ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'RecordingDance.plist', 'RecordingDanceAnimation.plist', 'RecordingDancePosition.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist')
+NAMES = ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'RecordingRight.plist', 'RecordingRightAnimation.plist', 'RecordingRightPosition.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist')
 
 
 class PlistResourceContracts(unittest.TestCase):
@@ -131,10 +131,10 @@ class PlistResourceContracts(unittest.TestCase):
 
     def test_package_loop_checks_all_ten_resources(self):
         source = (ROOT / 'scripts/check-package.py').read_text()
-        self.assertIn("for name in ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'RecordingDance.plist', 'RecordingDanceAnimation.plist', 'RecordingDancePosition.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist'):", source)
-        self.assertIn("b'ICRecordingDanceListController'", source)
-        self.assertIn("b'ICRecordingDanceAnimationListController'", source)
-        self.assertIn("b'ICRecordingDancePositionListController'", source)
+        self.assertIn("for name in ('Root.plist', 'Expanded.plist', 'RecordingStyle.plist', 'RecordingRight.plist', 'RecordingRightAnimation.plist', 'RecordingRightPosition.plist', 'AlbumStyle.plist', 'ExpandedAlbumStyle.plist', 'Compact.plist', 'VideoBackground.plist'):", source)
+        self.assertIn("b'ICRecordingRightListController'", source)
+        self.assertIn("b'ICRecordingRightAnimationListController'", source)
+        self.assertIn("b'ICRecordingRightPositionListController'", source)
         self.assertIn("bundle / 'VideoBackground.plist'", source)
         self.assertIn("b'ICVideoBackgroundController'", source)
         self.assertIn("'NotificationFlight'", source)

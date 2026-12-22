@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+ <key>title</key><string>录屏右侧独立设置</string>
+ <key>items</key><array>
+  <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>灵动岛缩小录屏右侧</string><key>footerText</key><string>只替换灵动岛缩小录屏时右侧指示点素材；左侧录屏点、控制中心和其他模块均不改变。</string></dict>
+  <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用右侧独立素材</string><key>key</key><string>recordingRightEnabled</string><key>default</key><true/><key>defaults</key><string>com.jsxl.islandcanvas.recordingright</string><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+  <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>右侧录屏素材</string><key>footerText</key><string>独立选择 PNG / GIF。与左侧共用素材库文件，但右侧选择单独保存；选择素材不启动或停止系统录屏。</string></dict>
+  <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>选择右侧图片 / GIF</string><key>action</key><string>openRecordingRightLibrary</string></dict>
+  <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>右侧旋转方向</string><key>footerText</key><string>仅影响缩小录屏时右侧素材；同时开启时按逆时针处理，都关闭则停止旋转。</string></dict>
+  <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用顺时针</string><key>key</key><string>recordingRightClockwiseEnabled</string><key>default</key><true/><key>defaults</key><string>com.jsxl.islandcanvas.recordingright</string><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+  <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用逆时针</string><key>key</key><string>recordingRightCounterclockwiseEnabled</string><key>default</key><false/><key>defaults</key><string>com.jsxl.islandcanvas.recordingright</string><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+  <dict><key>cell</key><string>PSLinkCell</string><key>label</key><string>右侧动画</string><key>detail</key><string>ICRecordingRightAnimationListController</string></dict>
+  <dict><key>cell</key><string>PSLinkCell</string><key>label</key><string>右侧位置大小调节</string><key>detail</key><string>ICRecordingRightPositionListController</string></dict>
+ </array>
+</dict></plist>

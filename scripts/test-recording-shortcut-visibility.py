@@ -19,7 +19,8 @@ def body(text, name):
             if not depth: return text[m.start():start+token.end()]
     raise SystemExit('unclosed ' + name)
 def contracts(text):
-    reconcile = text.split('- (void)reconcileNow {', 1)[1].split('- (void)dealloc', 1)[0]
+    legacy = text.split('@implementation ICRState', 1)[1]
+    reconcile = legacy.split('- (void)reconcileNow {', 1)[1].split('- (void)dealloc', 1)[0]
     active = body(text, 'ICRStateActive'); transition = body(text, 'ICRTransition')
     visible = body(text, 'ICRHasVisibleShortcut'); validate = body(text, 'ICRValidateMaterial')
     authorization = body(text, 'ICRCheckAuthorization')
@@ -40,8 +41,8 @@ def contracts(text):
         'state.role != ICRShortcut' in bound_shortcut and '!ICRMatches(state.element, NO)' in bound_shortcut,
         'leading.host == host || minimal.host == host' in bound_shortcut,
         'if (!ICRForeground && !ICRHasVisibleShortcut())' in validate,
-        'if (ICRCurrent && ICRHasBoundShortcut() &&' in validate and
-        'ICRShortcutSyncEnabled(ICRCurrent.settings)' in validate,
+        'ICRCurrent && ICRHasBoundShortcut() &&' in validate and
+        '[ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue]' in validate,
         'ICRVisitShortcut(NO);' in validate.split('if (!ICRForeground && !ICRHasVisibleShortcut())', 1)[1].split('ICRValidationLoading = YES;', 1)[0],
         'ICRVisitShortcutRelated(NO);' not in validate.split('if (!ICRForeground && !ICRHasVisibleShortcut())', 1)[1].split('ICRValidationLoading = YES;', 1)[0],
         'ICRAttemptPillHooks();' in validate,
@@ -80,6 +81,8 @@ def contracts(text):
         'state.shortcutRelated=NO;' in body(text, 'ICRCleanupInvisibleShortcutHosts'),
         'if (state.role==ICRShortcut) ICRRefreshShortcutScenes();' in body(text, 'ICRObservedLayout'),
         'ICRNativeClass(host) == NSClassFromString(@"SBSystemApertureSceneElementAccessoryView")' in reconcile,
+        ('else if ((!valid || !settingsMatch) && ICRRetryMissing(ICRRightLoading, ICRRightReloadQueued))' in body(text, 'ICRRightValidateMaterial') and
+         'else if (valid && settingsMatch) ICRRightVisit(NO);' in body(text, 'ICRRightValidateMaterial')),
     ))
 require(contracts(source), 'shortcut production call sites or isolation missing')
 mutations = (
@@ -94,10 +97,9 @@ mutations = (
  ('post-insert guard', 'ICRCurrent == expectedSnapshot, ICRStateActive(self)', 'ICRCurrent == expectedSnapshot, ICRForeground'),
  ('transition retry', '!ICRStateActive(state)', '!ICRForeground'),
  ('handover', 'ICRRoleActive(scene, ICRForeground, ICRVisible(old.host), ICRHasShortcutForHost(old.host))', 'ICRForeground'),
- ('timer availability', 'if (ICRCurrent && ICRHasBoundShortcut() && ICRShortcutSyncEnabled(ICRCurrent.settings))', 'if (ICRCurrent && ICRHasBoundShortcut())'),
+ ('timer availability', '[ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue]', 'NO'),
  ('identity fence', 'state.host != host || !ICRVisible(host) ||\n            !ICRMatches(state.element, NO)', 'state.host != host || !ICRVisible(host) ||\n            !state.element'),
  ('slot fence', 'leading.host == host || minimal.host == host', 'host != nil'),
- ('no blind retry', 'else if (valid && settingsMatch)', 'else if (valid)'),
  ('background event', 'ICRForeground = NO; ICRVisit(NO);', 'ICRForeground = NO; ICRVisit(YES);'),
  ('shortcut-scene gate', 'else if (valid && settingsMatch) {\n                    ICRVisitShortcutRelated(NO);', 'else if (valid && settingsMatch) {\n                    ICRVisitShortcut(NO);'),
  ('shortcut retry hook', 'objc_addLoadImageFunc(ICRPillImageLoaded);', 'ICRAttemptPillHooks();'),

@@ -10,7 +10,7 @@ class CompactPane(unittest.TestCase):
   home=page('Root'); self.assertFalse(any('key' in x for x in home['items']))
   routes=[('Compact','右侧波形独立设置'),('Expanded','展开波形独立设置'),
           ('ExpandedAlbumStyle','展开专辑独立设置'),('AlbumStyle','专辑样式独立设置'),
-          ('RecordingStyle','录屏样式独立设置'),('RecordingDance','录屏跳舞独立设置'),('VideoBackground','视频背景独立设置'),
+          ('RecordingStyle','录屏样式独立设置'),('RecordingRight','录屏右侧独立设置'),('VideoBackground','视频背景独立设置'),
           ('NotificationFlight','通知弹幕独立设置')]
   links=[x for x in home['items'] if x.get('cell')=='PSLinkCell']
   self.assertEqual([(x['detail'],x['label'],x['ICHomeIcon']) for x in links],

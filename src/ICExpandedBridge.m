@@ -4,6 +4,7 @@
 #import "../Shared/ICShared.h"
 #import "../Shared/ICDeviceSupport.h"
 #import "../Shared/ICWaveformDiagnostics.h"
+#import <CommonCrypto/CommonDigest.h>
 #import <dispatch/dispatch.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -302,25 +303,63 @@ static BOOL ICBStableMedia(struct stat a, struct stat b) {
         a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec && a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec &&
         a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec;
 }
+static NSString *ICBHexDigest(const unsigned char *bytes) {
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (NSUInteger i = 0; i < CC_SHA256_DIGEST_LENGTH; ++i) [hex appendFormat:@"%02x", bytes[i]];
+    return hex;
+}
+/* Digest a stable descriptor in bounded chunks. Device/inode are deliberately
+ * not part of the version: the source and its private mirror are different files. */
+static NSString *ICBMediaDigest(int fd, struct stat initial) {
+    if (fd < 0 || initial.st_size <= 0 || initial.st_size > (off_t)ICBMaxMediaBytes ||
+        lseek(fd, 0, SEEK_SET) != 0) return nil;
+    CC_SHA256_CTX context;
+    if (!CC_SHA256_Init(&context)) return nil;
+    uint8_t buffer[64u * 1024u];
+    off_t remaining = initial.st_size;
+    BOOL ok = YES;
+    while (ok && remaining > 0) {
+        size_t amount = (size_t)MIN((off_t)sizeof(buffer), remaining);
+        ssize_t n = read(fd, buffer, amount);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { ok = NO; break; }
+        ok = CC_SHA256_Update(&context, buffer, (CC_LONG)n) != 0;
+        remaining -= n;
+    }
+    struct stat after;
+    ok = ok && fstat(fd, &after) == 0 && ICBStableMedia(initial, after);
+    if (!ok) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    if (!CC_SHA256_Final(digest, &context)) return nil;
+    return ICBHexDigest(digest);
+}
 /* Stage only. The caller validates the image/GIF source again, under its
  * .lock, before installing this file. Copy in bounded chunks, never NSData
- * or an mmap of the entire media file. */
-static NSString *ICBCopyMedia(int source, int destination, struct stat initial) {
+ * or an mmap of the entire media file. Require staged bytes to match the
+ * source digest used for identity/reuse before they can be installed. */
+static NSString *ICBCopyMedia(int source, int destination, struct stat initial, NSString *expectedDigest) {
     NSString *temp = [@".bridge-" stringByAppendingString:NSUUID.UUID.UUIDString];
     int fd = openat(destination, temp.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return nil;
     uint8_t buffer[64u * 1024u];
+    CC_SHA256_CTX context;
     off_t remaining = initial.st_size;
-    BOOL ok = fchmod(fd, 0600) == 0 && lseek(source, 0, SEEK_SET) == 0;
+    BOOL ok = expectedDigest.length == CC_SHA256_DIGEST_LENGTH * 2 && CC_SHA256_Init(&context) &&
+        fchmod(fd, 0600) == 0 && lseek(source, 0, SEEK_SET) == 0;
     while (ok && remaining > 0) {
         size_t amount = (size_t)MIN((off_t)sizeof(buffer), remaining);
         ssize_t n = read(source, buffer, amount);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0 || !ICBWriteAll(fd, buffer, (size_t)n)) { ok = NO; break; }
+        if (n <= 0 || !CC_SHA256_Update(&context, buffer, (CC_LONG)n) ||
+            !ICBWriteAll(fd, buffer, (size_t)n)) { ok = NO; break; }
         remaining -= n;
     }
     struct stat after;
     if (ok) ok = fstat(source, &after) == 0 && ICBStableMedia(initial, after) && fsync(fd) == 0;
+    if (ok) {
+        unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+        ok = CC_SHA256_Final(digest, &context) && [ICBHexDigest(digest) isEqualToString:expectedDigest];
+    }
     close(fd);
     if (!ok) { (void)unlinkat(destination, temp.fileSystemRepresentation, 0); return nil; }
     return temp;
@@ -486,8 +525,10 @@ static NSDictionary *ICBOpenAsset(int root, NSString *uuid, int *assetDir, int *
         O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     return ICBBoundedRegular(*media, ICBMaxMediaBytes, st) ? metadata : nil;
 }
-static NSDictionary *ICBIdentity(NSDictionary *asset, struct stat st) {
-    return asset ? @{ @"id":asset[@"id"], @"filename":asset[@"filename"], @"size":@(st.st_size) } : @{};
+static NSDictionary *ICBIdentity(NSDictionary *asset, struct stat st, NSString *digest) {
+    return asset && digest.length == CC_SHA256_DIGEST_LENGTH * 2 ?
+        @{ @"id":asset[@"id"], @"filename":asset[@"filename"], @"size":@(st.st_size),
+           @"contentSHA256":digest } : @{};
 }
 /* Remove only this bridge's fixed-format files, never descend into unknown
  * subdirectories or touch unknown filenames. Symlinks are not traversed. */
@@ -632,7 +673,9 @@ static ICBResult ICBPublish(uint64_t generation, BOOL forcePublication, BOOL act
         if (!ICBSame(asset, selected) || (selected && ![ICBAbsolute(sourcePath) isEqualToString:expected])) {
             result = ICBStale; break;
         }
-        NSDictionary *identity = ICBIdentity(asset, sourceStat);
+        NSString *sourceDigest = asset ? ICBMediaDigest(source, sourceStat) : nil;
+        if (asset && !sourceDigest) break;
+        NSDictionary *identity = ICBIdentity(asset, sourceStat, sourceDigest);
         target = ICBOpenDestination(activeRetry);
         if (target < 0 || (targetLock = ICBLock(target, YES)) < 0) break;
         library = ICBDirectoryAt(target, "Library", YES, YES);
@@ -649,10 +692,12 @@ static ICBResult ICBPublish(uint64_t generation, BOOL forcePublication, BOOL act
             int existing = openat(destination, [asset[@"filename"] fileSystemRepresentation],
                 O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
             struct stat existingStat;
-            BOOL reuse = ICBBoundedRegular(existing, ICBMaxMediaBytes, &existingStat) &&
-                existingStat.st_size == sourceStat.st_size && fchmod(existing, 0600) == 0;
+            BOOL existingValid = ICBBoundedRegular(existing, ICBMaxMediaBytes, &existingStat) &&
+                existingStat.st_size == sourceStat.st_size;
+            NSString *existingDigest = existingValid ? ICBMediaDigest(existing, existingStat) : nil;
+            BOOL reuse = [existingDigest isEqualToString:sourceDigest] && existing >= 0 && fchmod(existing, 0600) == 0;
             if (existing >= 0) close(existing);
-            if (!reuse && !(temp = ICBCopyMedia(source, destination, sourceStat))) break;
+            if (!reuse && !(temp = ICBCopyMedia(source, destination, sourceStat, sourceDigest))) break;
         }
         /* Serialize final source verification and target commit against every
          * ICWriteSettings/import/delete/rename. Copying was outside this lock.
@@ -938,7 +983,8 @@ BOOL ICExpandedReadMirrorWithStatus(NSDictionary **allSettings, NSDictionary **a
             int dir = -1, media = -1;
             struct stat st = {0};
             NSDictionary *stored = ICBOpenAsset(root, expandedID, &dir, &media, &st);
-            matches = ICBSame(stored, chosen) && [ICBIdentity(stored, st) isEqual:identity];
+            NSString *storedDigest = media >= 0 ? ICBMediaDigest(media, st) : nil;
+            matches = ICBSame(stored, chosen) && [ICBIdentity(stored, st, storedDigest) isEqual:identity];
             if (media >= 0) close(media);
             if (dir >= 0) close(dir);
         }

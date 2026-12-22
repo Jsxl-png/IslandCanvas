@@ -9,7 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (id)readPreferenceValue:(PSSpecifier *)specifier;
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier;
 - (void)openRecordingLibrary;
-- (void)openRecordingDanceLibrary;
+- (void)openRecordingRightLibrary;
 - (void)openAlbumLibrary;
 - (void)openExpandedAlbumLibrary;
 - (void)editNumericValue;
@@ -20,10 +20,10 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 @interface ICExpandedAlbumStyleListController : ICDecorationsListController
 @end
-@interface ICRecordingDanceListController : ICDecorationsListController
+@interface ICRecordingRightListController : ICDecorationsListController
 @end
-@interface ICRecordingDanceAnimationListController : ICDecorationsListController
+@interface ICRecordingRightAnimationListController : ICDecorationsListController
 @end
-@interface ICRecordingDancePositionListController : ICDecorationsListController
+@interface ICRecordingRightPositionListController : ICDecorationsListController
 @end
 NS_ASSUME_NONNULL_END

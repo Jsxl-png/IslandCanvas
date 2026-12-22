@@ -68,11 +68,12 @@ class Features(unittest.TestCase):
   transition=body(s,'static void ICRTransition(')
   for k in ['ticket == now.transition','element == now.element','now.host.window == window','i < 3']:
    self.assertIn(k,transition)
-  self.assertIn('++self.transition',body(s,'- (void)restore {\n    if (!NSThread'))
-  reconcile=body(s,'- (void)reconcileNow {')
+  old_state=s.split('@implementation ICRState',1)[1]
+  self.assertIn('++self.transition',body(old_state,'- (void)restore {\n    if (!NSThread'))
+  reconcile=body(old_state,'- (void)reconcileNow {')
   self.assertLess(reconcile.index('overlay.superview != host'),reconcile.index('self.portal.ownsHidden = YES'))
   self.assertLess(reconcile.index('overlay.active = YES'),reconcile.index('self.portal.ownsHidden = YES'))
-  self.assertIn('overlay.alpha = danceProfile ? 1.0 : MAX(.25, [settings[@"recordingOpacity"] doubleValue]);',reconcile)
+  self.assertIn('overlay.alpha = MAX(.25, [settings[@"recordingOpacity"] doubleValue]);',reconcile)
   media=(R/'Shared/ICDecorationMedia.m').read_text()
   self.assertIn('self.heartbeatUsesRecordEyeXTiming ?',media)
   self.assertIn('self.heartbeatUsesVisibilityFloor ?',media)

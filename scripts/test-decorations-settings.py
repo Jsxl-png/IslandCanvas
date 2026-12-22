@@ -21,7 +21,7 @@ HEADER = (ROOT / 'Shared/ICDecorations.h').read_text()
 SOURCE = (ROOT / 'Shared/ICDecorations.m').read_text()
 PREFS = (ROOT / 'prefs/ICDecorationsListController.m').read_text()
 PAGES = {name: plistlib.loads((ROOT / ('prefs/Resources/' + name + '.plist')).read_bytes())
-         for name in ('RecordingStyle', 'RecordingDance', 'RecordingDanceAnimation', 'RecordingDancePosition', 'AlbumStyle', 'ExpandedAlbumStyle')}
+         for name in ('RecordingStyle', 'RecordingRight', 'RecordingRightAnimation', 'RecordingRightPosition', 'AlbumStyle', 'ExpandedAlbumStyle')}
 BOOLS = dict(enabled=False, recordingEnabled=False,
              recordingSyncCompactPlayback=False, recordingShortcutSyncMaterial=True, heartbeatEnabled=False,
              albumModuleEnabled=False, albumEnabled=False, albumReplacementEnabled=False, albumExpandedEnabled=False, independentSwitches=False,
@@ -155,15 +155,15 @@ class DecorationsContracts(unittest.TestCase):
         self.assertIn('if (!changes.count) return YES', write)
 
     def test_all_settings_exposed_and_ranges_match(self):
-        items = {item['key']: item for name, page in PAGES.items() if not name.startswith('RecordingDance')
+        items = {item['key']: item for name, page in PAGES.items() if not name.startswith('RecordingRight')
                  for item in page['items'] if 'key' in item}
         public_numbers = set(NUMBERS) - {'albumSyncPlaybackSpeed'}
         self.assertEqual(set(items), (set(BOOLS) - {'enabled', 'independentSwitches'}) | public_numbers | set(DIRECTIONS))
-        dance_items = [item for name, page in PAGES.items() if name.startswith('RecordingDance')
+        right_items = [item for name, page in PAGES.items() if name.startswith('RecordingRight')
                        for item in page['items'] if 'key' in item]
-        self.assertTrue(dance_items)
-        self.assertTrue(all(item['defaults'] == 'com.jsxl.islandcanvas.recordingdance' for item in dance_items))
-        self.assertTrue(set(item['key'] for item in dance_items).isdisjoint(items))
+        self.assertTrue(right_items)
+        self.assertTrue(all(item['defaults'] == 'com.jsxl.islandcanvas.recordingright' for item in right_items))
+        self.assertTrue(set(item['key'] for item in right_items).isdisjoint(items))
         defaults = dict({k:v for k,v in BOOLS.items() if k not in ('enabled','independentSwitches')}, **{key: val[0] for key, val in NUMBERS.items() if key in public_numbers}, **DIRECTIONS)
         for key, default in defaults.items():
             with self.subTest(key=key):
@@ -176,7 +176,7 @@ class DecorationsContracts(unittest.TestCase):
         for key, (_, low, high) in NUMBERS.items():
             if key in public_numbers:
                 self.assertEqual((items[key]['min'], items[key]['max']), (low, high))
-                self.assertEqual(items[key]['cellClass'], 'ICRecordingDanceSliderCell' if key.startswith('recordingDance') else 'ICDecorationSliderCell')
+                self.assertEqual(items[key]['cellClass'], 'ICRecordingRightSliderCell' if key.startswith('recordingRight') else 'ICDecorationSliderCell')
         for key in DIRECTIONS:
             self.assertEqual(items[key]['validValues'], [0, 1, -1])
             self.assertEqual(items[key]['validTitles'], ['关闭', '顺时针', '逆时针'])
@@ -194,8 +194,8 @@ class DecorationsContracts(unittest.TestCase):
         getter = PREFS.split('- (id)readPreferenceValue:', 1)[1].split('\n- (', 1)[0]
         self.assertNotIn('ICReadDecorations', getter)
         self.assertIn('dispatch_async(ICDecorationPreferencesQueue()', PREFS)
-        self.assertIn('recordingDance ? ICDanceWrite(patch, error) : ICWriteDecorations(patch, error)', PREFS)
-        self.assertIn('ICDecorationPageUsesDanceStore(self.pageName)', PREFS)
+        self.assertIn('recordingRight ? ICRightWrite(patch, error) : ICWriteDecorations(patch, error)', PREFS)
+        self.assertIn('ICDecorationPageUsesRightStore(self.pageName)', PREFS)
         self.assertIn('dispatch_async(dispatch_get_main_queue()', PREFS)
         self.assertIn('notify_cancel', PREFS)
         self.assertIn('generation != strongSelf.refreshGeneration', PREFS)
@@ -205,9 +205,9 @@ class DecorationsContracts(unittest.TestCase):
         self.assertNotIn('@synthesize pageName', PREFS)
         self.assertNotIn('self.pageName =', PREFS)
         for controller, page in (('ICRecordingStyleListController', 'RecordingStyle'),
-                                 ('ICRecordingDanceListController', 'RecordingDance'),
-                                 ('ICRecordingDanceAnimationListController', 'RecordingDanceAnimation'),
-                                 ('ICRecordingDancePositionListController', 'RecordingDancePosition'),
+                                 ('ICRecordingRightListController', 'RecordingRight'),
+                                 ('ICRecordingRightAnimationListController', 'RecordingRightAnimation'),
+                                 ('ICRecordingRightPositionListController', 'RecordingRightPosition'),
                                  ('ICAlbumStyleListController', 'AlbumStyle'),
                                  ('ICExpandedAlbumStyleListController', 'ExpandedAlbumStyle')):
             implementation = PREFS.split('@implementation ' + controller, 1)[1].split('@end', 1)[0]
@@ -218,15 +218,15 @@ class DecorationsContracts(unittest.TestCase):
 
     def test_navigation_actions_and_privacy_copy(self):
         links = {item['detail'] for item in plistlib.loads((ROOT/'prefs/Resources/Root.plist').read_bytes())['items'] if item.get('cell') == 'PSLinkCell'}
-        self.assertEqual(links, {'ICRecordingStyleListController', 'ICRecordingDanceListController', 'ICAlbumStyleListController', 'ICExpandedAlbumStyleListController', 'ICCompactListController', 'ICExpandedListController', 'ICVideoBackgroundListController', 'ICNotificationFlightListController'})
+        self.assertEqual(links, {'ICRecordingStyleListController', 'ICRecordingRightListController', 'ICAlbumStyleListController', 'ICExpandedAlbumStyleListController', 'ICCompactListController', 'ICExpandedListController', 'ICVideoBackgroundListController', 'ICNotificationFlightListController'})
         for name, page in PAGES.items():
             for item in page['items']:
                 if item.get('cell') == 'PSButtonCell':
                     self.assertIn('- (void)' + item['action'], PREFS)
             if any('min' in i and 'max' in i for i in page['items']):
-                expected_cell = 'ICRecordingDanceSliderCell' if name.startswith('RecordingDance') else 'ICDecorationSliderCell'
+                expected_cell = 'ICRecordingRightSliderCell' if name.startswith('RecordingRight') else 'ICDecorationSliderCell'
                 self.assertTrue(all(i.get('cellClass') == expected_cell for i in page['items'] if 'min' in i and 'max' in i))
-                if name.startswith('RecordingDance'):
+                if name.startswith('RecordingRight'):
                     self.assertIn('beginPreciseInput:', PREFS)
         copy = ''.join(i.get('footerText', '') for p in PAGES.values() for i in p['items'])
         self.assertIn('不改录屏或麦克风/摄像头指示', copy)

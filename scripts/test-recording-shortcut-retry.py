@@ -104,7 +104,7 @@ def adapt(text):
                      ("^{", "[=]{"), ("@try", ""), ("@finally", "")):
         text = text.replace(old, new)
     # The extracted retry harness models the legacy master switch; the
-    # independent dance profile is checked in its runtime/source contracts.
+    # independent compact-right profile is checked in its runtime/source contracts.
     text = text.replace('ICRMasterEnabled(settings)', '(settings && settings->enabled)')
     return re.sub(r"\bNULL\b", "nullptr", text)
 
@@ -180,6 +180,7 @@ struct ICRState {
     bool displayed=false; NSUInteger transition=0;
     int reconciles=0, restores=0, applies=0;
 };
+static bool ICRRightClaimsHost(UIView *) { return false; }
 static bool mainThread=true, ICRForeground=false, ICRShortcutMaterialRevoked=false;
 static ICRSnapshot *ICRCurrent=nullptr;
 static int ICRLeadingKey, ICRMinimalKey;

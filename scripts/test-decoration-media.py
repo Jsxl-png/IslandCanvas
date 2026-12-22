@@ -87,8 +87,8 @@ class StaticContracts(unittest.TestCase):
         self.assertIn('base * .35', album)
         self.assertNotIn('fmax(.25, base *', album)
         self.assertIn('heartbeatUsesVisibilityFloor', MEDIA_H)
-        self.assertIn('self.preview.heartbeatUsesVisibilityFloor = !album && !dance;', PREFS)
-        self.assertIn('self.preview.heartbeatUsesRecordEyeXTiming = dance;', PREFS)
+        self.assertIn('self.preview.heartbeatUsesVisibilityFloor = !album && !rightProfile;', PREFS)
+        self.assertIn('self.preview.heartbeatUsesRecordEyeXTiming = rightProfile;', PREFS)
         self.assertIn('self.heartbeatUsesRecordEyeXTiming ?', MEDIA)
         self.assertIn('double low = self.heartbeatUsesRecordEyeXTiming ?', MEDIA)
         self.assertIn('double lower = self.heartbeatUsesRecordEyeXTiming ?', MEDIA)
@@ -178,7 +178,7 @@ class StaticContracts(unittest.TestCase):
 
     def test_selection_is_whitelisted_partial_and_async(self):
         self.assertIn('initWithSelectionKey:(NSString *)selectionKey', PREFS_H)
-        self.assertIn('danceKey || [@[@"recordingSelectedID", @"albumSelectedID"] containsObject:selectionKey', PREFS)
+        self.assertIn('rightKey || [@[@"recordingSelectedID", @"albumSelectedID"] containsObject:selectionKey', PREFS)
         for bad in ('ICWriteSettings', '@"selectedID"',
                     '@"enabled":', '@"recordingEnabled":', '@"albumEnabled":',
                     '@"albumExpandedEnabled":', '@"independentSwitches":'):
@@ -370,14 +370,16 @@ class StaticContracts(unittest.TestCase):
                       'expandedAlbum = [self.selectionKey isEqualToString:@"albumExpandedSelectedID"]',
                       'NSString *albumPrefix = expandedAlbum ? @"albumExpanded" : @"album";',
                       'stringByAppendingString:@"Speed"',
-                      'NSString *playbackKey = expandedAlbum ? @"albumExpandedPlaybackSpeed" :',
-                      '(compactAlbum ? @"albumPlaybackSpeed" : @"recordingPlaybackSpeed")',
-                      'self.preview.playbackSpeed = dance ? 1.0 : [(self.syncedPreviewSpeed ?: self.snapshot[playbackKey]) doubleValue];',
+                      'NSString *playbackKey = rightProfile ? @"recordingRightPlaybackSpeed" : (expandedAlbum ? @"albumExpandedPlaybackSpeed" :',
+                      '(compactAlbum ? @"albumPlaybackSpeed" : @"recordingPlaybackSpeed"))',
+                      'self.preview.playbackSpeed = [(self.syncedPreviewSpeed ?: self.snapshot[playbackKey]) doubleValue];',
                       'stringByAppendingString:@"RotationDirection"', 'rotationSpeed',
                       'heartbeatSpeed', 'heartbeatEnabled', 'albumHeartbeatSpeed', 'albumHeartbeatEnabled',
                       'expandedAlbum ? @"albumExpandedHeartbeatEnabled"',
                       'expandedAlbum ? @"albumExpandedHeartbeatSpeed"'):
             self.assertIn(token, method)
+        self.assertIn('ICRRightDirection', (ROOT / 'src/ICRecordingDecorations.m').read_text())
+        self.assertIn('direction = !clockwise && !counterclockwise ? 0 : (counterclockwise ? -1 : 1);', method)
         self.assertNotIn('ICReadSettings', method)
         self.assertNotIn('ICWriteSettings', method)
         self.assertNotIn('ICWriteDecorations', method)

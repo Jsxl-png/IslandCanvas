@@ -10,6 +10,7 @@ assertions (not Python assert statements) remain active with optimization.
 from pathlib import Path
 import copy
 import ctypes
+import hashlib
 import math
 import os
 import re
@@ -152,8 +153,13 @@ def regular(size, links=1, kind='regular'):
     return kind == 'regular' and links == 1 and 0 < size <= MAX_MEDIA
 
 
-def identity(asset):
-    return {k: asset[k] for k in ('id', 'filename', 'size')} if asset else {}
+def identity(asset, content=None):
+    if not asset:
+        return {}
+    result = {k: asset[k] for k in ('id', 'filename', 'size')}
+    if content is not None:
+        result['contentSHA256'] = hashlib.sha256(bytes(content)).hexdigest()
+    return result
 
 
 def request_ack(request, previous=None, now=100):
@@ -177,6 +183,8 @@ class PublicationModel:
         self.request_file = None
         self.serial = 0
         self.notifications = 0
+        self.mirrors = {}
+        self.copy_count = 0
 
     def write_request(self, token, now=100, lock_ok=True):
         if not canonical(token) or not math.isfinite(now) or now <= 0 or not lock_ok:
@@ -185,7 +193,7 @@ class PublicationModel:
         return True
 
     def publish(self, captured, current=None, asset=None, request=False, fail_at=None,
-                now=100, source_available=True):
+                now=100, source_available=True, content=None):
         current = captured if current is None else current
         if not source_available:
             return 'failed'
@@ -193,18 +201,25 @@ class PublicationModel:
             return 'stale'
         config = project(captured)
         asset = asset if config['expandedEnabled'] and config['expandedSelectedID'] else None
+        content = bytes(content) if asset and content is not None else None
+        versioned_identity = identity(asset, content)
+        mirror_key = (asset['id'], asset['filename']) if asset and content is not None else None
+        needs_copy = mirror_key is not None and self.mirrors.get(mirror_key) != content
         old = self.manifest
-        same = old is not None and old['configuration'] == config and old['assetIdentity'] == identity(asset)
+        same = old is not None and old['configuration'] == config and old['assetIdentity'] == versioned_identity
         revision = old['revision'] if same else f'{self.serial + 1:08X}-0000-4000-8000-000000000000'
         # Binding occurs only AFTER final source verification, under target lock.
         acknowledged = request_ack(self.request_file, old, now)
         self.manifest = None  # First mutation invalidates old snapshot.
         if fail_at in ('media', 'metadata', 'settings', 'manifest'):
             return 'failed'
+        if needs_copy:
+            self.mirrors[mirror_key] = content
+            self.copy_count += 1
         if not same:
             self.serial += 1
         self.manifest = {'schema': 1, 'revision': revision, 'publishedAt': now,
-                         'configuration': config, 'assetIdentity': identity(asset)}
+                         'configuration': config, 'assetIdentity': versioned_identity}
         if acknowledged:
             self.manifest['requestID'] = acknowledged
         old_ack = old.get('requestID') if old else None
@@ -506,6 +521,25 @@ class SourceContracts(unittest.TestCase):
         self.assertIn('ICBMaxMediaBytes = 30u * 1024u * 1024u', SOURCE)
         self.assertIn('existingStat.st_size == sourceStat.st_size', SOURCE)
         self.assertIn('renameat(', SOURCE)
+
+    def test_content_digest_flows_source_cache_manifest_and_reader(self):
+        self.assertIn('#import <CommonCrypto/CommonDigest.h>', SOURCE)
+        digest = body('static NSString *ICBMediaDigest(')
+        self.assertIn('CC_SHA256_Update', digest)
+        self.assertIn('ICBStableMedia(initial, after)', digest)
+        identity_source = body('static NSDictionary *ICBIdentity(')
+        self.assertIn('@"contentSHA256":digest', identity_source)
+        publisher = body('static ICBResult ICBPublish(')
+        for token in ('ICBMediaDigest(source, sourceStat)',
+                      'ICBMediaDigest(existing, existingStat)',
+                      '[existingDigest isEqualToString:sourceDigest]',
+                      'ICBCopyMedia(source, destination, sourceStat, sourceDigest)',
+                      'ICBStableMedia(sourceStat, checkStat)'):
+            self.assertIn(token, publisher)
+        reader = body('BOOL ICExpandedReadMirrorWithStatus(')
+        self.assertIn('ICBMediaDigest(media, st)', reader)
+        self.assertIn('ICBIdentity(stored, st, storedDigest)', reader)
+        self.assertNotRegex(identity_source, r'st\.(?:st_dev|st_ino)')
 
     def test_image_gif_manifest_exactly_matches_shared_closed_set(self):
         expected = {'media.jpg': 'image', 'media.png': 'image', 'media.heic': 'image',
@@ -989,7 +1023,50 @@ class AbstractBehavior(unittest.TestCase):
         self.assertNotIn('name', model.manifest['assetIdentity'])
         self.assertNotIn('Private display name', repr(model.manifest))
 
-    def test_request_ack_posts_even_when_expanded_configuration_unchanged(self):
+    def test_same_size_content_replacement_copies_and_revises_but_heartbeat_reuses(self):
+        first, replacement = b'waveform-A', b'waveform-B'
+        self.assertEqual(len(first), len(replacement))
+        asset = dict(self.asset, size=len(first))
+        model = PublicationModel()
+        model.publish(self.enabled, asset=asset, content=first)
+        revision = model.manifest['revision']
+        self.assertEqual(model.copy_count, 1)
+        self.assertEqual(model.notifications, 1)
+        model.publish(self.enabled, asset=asset, content=first)
+        self.assertEqual(model.manifest['revision'], revision)
+        self.assertEqual(model.copy_count, 1)
+        self.assertEqual(model.notifications, 1)  # No runtime reload on identical-content heartbeat.
+        model.publish(self.enabled, asset=asset, content=replacement)
+        self.assertNotEqual(model.manifest['revision'], revision)
+        self.assertEqual(model.copy_count, 2)
+        self.assertEqual(model.notifications, 2)
+        self.assertEqual(model.manifest['assetIdentity']['contentSHA256'],
+                         hashlib.sha256(replacement).hexdigest())
+
+    def test_expanded_uuid_change_replaces_material_without_compact_fallback(self):
+        content = b'waveform-A'
+        initial = dict(self.asset, size=len(content))
+        model = PublicationModel()
+        model.publish(self.enabled, asset=initial, content=content)
+        revision = model.manifest['revision']
+        other = dict(initial, id=B)
+        settings = dict(self.enabled, expandedSelectedID=B)
+        model.publish(settings, asset=other, content=content)
+        self.assertNotEqual(model.manifest['revision'], revision)
+        self.assertEqual(model.manifest['assetIdentity']['id'], B)
+        self.assertEqual(model.copy_count, 2)
+
+    def test_compact_selection_change_does_not_touch_expanded_material_cache(self):
+        content = b'waveform-A'
+        asset = dict(self.asset, size=len(content))
+        model = PublicationModel()
+        model.publish(self.enabled, asset=asset, content=content)
+        previous = copy.deepcopy(model.manifest)
+        model.publish(dict(self.enabled, selectedID=B), asset=asset, content=content)
+        self.assertEqual(model.manifest, previous)
+        self.assertEqual(model.copy_count, 1)
+        self.assertEqual(model.notifications, 1)
+
         model = PublicationModel()
         model.publish(self.enabled, asset=self.asset)
         previous = copy.deepcopy(model.manifest)

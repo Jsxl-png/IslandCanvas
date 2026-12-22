@@ -83,23 +83,23 @@ class Contracts(unittest.TestCase):
         self.assertIn('[_providerProgress cancel]', P)
 
     def test_independent_selection_and_management(self):
-        for required in ('danceKey || [@[@"recordingSelectedID", @"albumSelectedID"] containsObject:selectionKey',
-                         'ICWriteDecorations(@{key:uuid}, &error)', 'ICDanceWrite(@{key:uuid}, &error)', '[self writeSelection:@""]',
+        for required in ('rightKey || [@[@"recordingSelectedID", @"albumSelectedID"] containsObject:selectionKey',
+                         'ICWriteDecorations(@{key:uuid}, &error)', 'ICRightWrite(@{key:uuid}, &error)', '[self writeSelection:@""]',
                          '取消本页选择', '重命名', '删除共享素材？', 'addTextFieldWithConfigurationHandler',
                          'ICRenameAsset(uuid, name, &error)', 'ICDeleteAssetWithCleanup(uuid,'):
             self.assertIn(required, P)
         for required in ('ICClearDecorationSelectionsMatchingAsset(uuid, cleanupError)',
-                         'ICDanceClearSelectionMatchingAsset(uuid, &danceCleared, cleanupError)'):
+                         'ICRightClearSelectionMatchingAsset(uuid, &rightCleared, cleanupError)'):
             self.assertIn(required, P)
         for forbidden in ('ICWriteSettings(', '@"enabled":', '@"albumEnabled":',
                           '@"recordingEnabled":', 'ICWriteDecorations(patch,'):
             self.assertNotIn(forbidden, P)
         mutation = part(P, '- (void)changeAsset:', '- (void)finishImport:')
         self.assertIn('if (!saved) owner.pendingError', mutation)
-        self.assertIn('BOOL danceCleared = NO;', mutation)
-        self.assertIn('if (!ICDanceClearSelectionMatchingAsset(uuid, &danceCleared, cleanupError)) return NO;', mutation)
-        self.assertIn('if (!legacyCleared && danceCleared)', mutation)
-        self.assertIn('ICDanceRestoreSelectionIfEmpty(uuid, NULL)', mutation)
+        self.assertIn('BOOL rightCleared = NO;', mutation)
+        self.assertIn('if (!ICRightClearSelectionMatchingAsset(uuid, &rightCleared, cleanupError)) return NO;', mutation)
+        self.assertIn('if (!legacyCleared && rightCleared)', mutation)
+        self.assertIn('ICRightRestoreSelectionIfEmpty(uuid, NULL)', mutation)
         self.assertIn('if (!ICClearDecorationSelectionsMatchingAsset)', mutation)
 
     def test_legacy_delete_keeps_wrapper_and_rollback(self):

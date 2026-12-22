@@ -163,7 +163,7 @@ static UIImage *ICHomeIcon(NSString *name) {
             CGContextFillPath(c);
         });
     }
-    if ([name isEqualToString:@"RecordingDance"]) {
+    if ([name isEqualToString:@"RecordingRight"]) {
         return ICHomeTile(0xFFAD57, 0xE62E78, ^(CGContextRef c) {
             CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
             CGContextSetLineWidth(c, 1.8);

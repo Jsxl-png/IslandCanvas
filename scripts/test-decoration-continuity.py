@@ -178,7 +178,7 @@ class ObjectiveCSourceContracts(unittest.TestCase):
         self.assertNotIn('ICRCurrent = nil', reload)
         self.assertNotIn('ICRVisit(YES)', reload)
         start = block(RECORDING, 'ICRStartReload')
-        self.assertLess(start.index('dispatch_async(ICRQueue'), start.index('ICRReadEffectiveSettings()'))
+        self.assertLess(start.index('dispatch_async(ICRQueue'), start.index('ICReadDecorations()'))
         prepare = block(MEDIA, 'ICDecorationPrepareAsset')
         self.assertLess(start.index('if (enabled && uuid.length)'), start.index('ICDecorationPrepareAsset('))
         self.assertLess(start.index('ICDecorationPrepareAsset('), start.index('ICRCurrent = snapshot;'))

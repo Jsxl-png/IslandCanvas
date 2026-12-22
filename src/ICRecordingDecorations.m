@@ -18,7 +18,7 @@ extern void MSHookMessageEx(Class target, SEL selector, IMP replacement, IMP *or
 #import <string.h>
 #import <stdlib.h>
 #import "../Shared/ICDecorations.h"
-#import "../Shared/ICRecordingDanceStore.h"
+#import "../Shared/ICRecordingRightStore.h"
 #import "../Shared/ICShared.h"
 #import "../Shared/ICDeviceSupport.h"
 #import "../Shared/ICDecorationMedia.h"
@@ -78,6 +78,14 @@ static double ICROffset(double value) {
     return isfinite(value) ? fmin(5.0, fmax(-5.0, value)) : 0.0;
 }
 static double ICRSideLength(double scale) { return 20.0 * ICRScale(scale); }
+// Compact right is the pill's verified minimal binding, but never the same
+// UIImageView as leading. Counterclockwise wins if both UI switches are set.
+static int ICRCompactRightSlot(int minimalBound, int sameAsLeading) {
+    return minimalBound && !sameAsLeading;
+}
+static int ICRRightDirection(int clockwise, int counterclockwise) {
+    return counterclockwise ? -1 : (clockwise ? 1 : 0);
+}
 // Never recapture our currently-owned transparent image as native content.
 static int ICRCaptureImage(int owns, int sameTransparent, int sameSource) {
     return !(owns && sameTransparent) && !sameSource;
@@ -130,16 +138,19 @@ static BOOL ICRMatches(id element, BOOL scene) {
 }
 
 typedef NS_ENUM(NSInteger, ICRRole) { ICRShortcut = 1, ICRLeft = 2, ICRRight = 3 };
-@class ICRState;
-static char ICRStateKey, ICRPortalKey, ICRGeneratedKey, ICRLeadingKey, ICRMinimalKey;
+@class ICRState, ICRRightState, ICRRightSnapshot;
+static char ICRStateKey, ICRPortalKey, ICRGeneratedKey, ICRLeadingKey, ICRMinimalKey, ICRRightStateKey;
 static NSHashTable<UIView *> *ICRHosts;
 static dispatch_queue_t ICRQueue, ICRControlQueue, ICRValidationQueue;
+static dispatch_queue_t ICRRightQueue, ICRRightControlQueue, ICRRightValidationQueue;
 static BOOL ICRForeground, ICRLoading, ICRReloadQueued;
 static BOOL ICRAuthorizationCheckLoading, ICRAuthorizationCheckQueued;
 static BOOL ICRShortcutMaterialRevoked;
-static NSUInteger ICRGeneration;
-static int ICRNotifyToken = -1, ICRDanceNotifyToken = -1, ICRLibraryNotifyToken = -1;
+static NSUInteger ICRGeneration, ICRRightGeneration;
+static int ICRNotifyToken = -1, ICRLibraryNotifyToken = -1, ICRRightNotifyToken = -1;
 static BOOL ICRValidationLoading;
+static BOOL ICRRightAuthorizationLoading, ICRRightAuthorizationQueued, ICRRightLoading, ICRRightReloadQueued;
+static BOOL ICRRightValidationLoading;
 static BOOL ICRShortcutSceneRefreshQueued;
 static BOOL ICRPillLeadingHookInstalled, ICRPillMinimalHookInstalled;
 static BOOL ICRPillLoadObserverInstalled, ICRPillRetryQueued;
@@ -147,49 +158,11 @@ static BOOL ICRPillUnsupportedSignatureLogged;
 static NSUInteger ICRPillHookRetryCount;
 static NSMutableArray *ICRObservers;
 
-static BOOL ICRDanceProfileEnabled(NSDictionary *settings) {
-    id uuid = settings[@"recordingDanceSelectedID"];
-    return [settings[@"recordingDanceEnabled"] boolValue] &&
-        [uuid isKindOfClass:NSString.class] && [uuid length] != 0;
-}
-static NSString *ICRMaterialID(NSDictionary *settings) {
-    id danceID = ICRDanceProfileEnabled(settings) ? settings[@"recordingDanceSelectedID"] : nil;
-    id value = danceID ?: settings[@"recordingSelectedID"];
-    return [value isKindOfClass:NSString.class] ? value : @"";
-}
-static BOOL ICRRecordingProfileEnabled(NSDictionary *settings) {
-    return ICRDanceProfileEnabled(settings) || [settings[@"recordingEnabled"] boolValue];
-}
-static BOOL ICRMasterEnabled(NSDictionary *settings) {
-    return ICRDanceProfileEnabled(settings) || [settings[@"enabled"] boolValue];
-}
-static BOOL ICRDanceProfileActive(NSDictionary *settings) {
-    return ICRDanceProfileEnabled(settings);
-}
-static NSInteger ICRDanceDirection(NSDictionary *settings) {
-    BOOL clockwise = [settings[@"recordingDanceClockwiseEnabled"] boolValue];
-    BOOL counterclockwise = [settings[@"recordingDanceCounterclockwiseEnabled"] boolValue];
-    return clockwise ? 1 : (counterclockwise ? -1 : 0);
-}
-static double ICRProfileNumber(NSDictionary *settings, NSString *danceKey, NSString *legacyKey) {
-    return [settings[ICRDanceProfileActive(settings) ? danceKey : legacyKey] doubleValue];
-}
-static BOOL ICRProfileHeartbeat(NSDictionary *settings) {
-    return ICRDanceProfileActive(settings) ? [settings[@"recordingDanceHeartbeatEnabled"] boolValue] :
-        [settings[@"heartbeatEnabled"] boolValue];
-}
-static double ICRProfileHeartbeatSpeed(NSDictionary *settings) {
-    return ICRProfileNumber(settings, @"recordingDanceHeartbeatSpeed", @"heartbeatSpeed");
-}
-static BOOL ICRShortcutSyncEnabled(NSDictionary *settings) {
-    return ICRDanceProfileEnabled(settings) ? YES : [settings[@"recordingShortcutSyncMaterial"] boolValue];
-}
 static BOOL ICRNeedsCompactSpeed(NSDictionary *settings) {
-    return !ICRDanceProfileActive(settings) && [settings[@"recordingSyncCompactPlayback"] boolValue] &&
+    return [settings[@"recordingSyncCompactPlayback"] boolValue] &&
         [settings[@"albumSyncPlayback"] boolValue];
 }
 static double ICRPlaybackSpeed(NSDictionary *settings, double compactPlaybackSpeed) {
-    if (ICRDanceProfileActive(settings)) return 1.0;
     return ICRResolvePlaybackSpeed([settings[@"recordingSyncCompactPlayback"] boolValue],
         [settings[@"albumSyncPlayback"] boolValue], [settings[@"recordingPlaybackSpeed"] doubleValue],
         [settings[@"albumPlaybackSpeed"] doubleValue], compactPlaybackSpeed);
@@ -228,20 +201,38 @@ static void ICRAttemptPillHooks(void);
 static Class ICRNativeClass(id object);
 static void ICRSchedulePointStatus(void);
 static ICRSnapshot *ICRCurrent;
-// Both stores are read only from the existing serialized background lanes.
-// Merge dance values last so the dedicated domain is authoritative without
-// changing any legacy recording/album key or write path.
-static NSDictionary *ICRReadEffectiveSettings(void) {
-    NSDictionary *legacy = ICReadDecorations();
-    NSDictionary *dance = ICDanceRead();
-    // Dance preferences are independent; an unreadable optional dance domain
-    // disables only that profile while preserving the legacy module snapshot.
-    if (!legacy) return nil;
-    if (!dance) return legacy;
-    NSMutableDictionary *effective = [legacy mutableCopy];
-    [effective addEntriesFromDictionary:dance];
-    return [effective copy];
+@interface ICRRightSnapshot : NSObject
+@property(nonatomic, readonly, copy) NSDictionary *rightSettings;
+@property(nonatomic, readonly, copy) NSDictionary *recordingSettings;
+@property(nonatomic, readonly, copy) NSString *identifier;
+@property(nonatomic, readonly, copy) NSData *material;
+@property(nonatomic, readonly, strong) ICDecorationAsset *asset;
+@property(nonatomic, readonly, strong) ICDecorationFrames *frames;
+- (instancetype)initWithRightSettings:(NSDictionary *)rightSettings
+                    recordingSettings:(NSDictionary *)recordingSettings
+                                 asset:(ICDecorationAsset *)asset;
+@end
+@implementation ICRRightSnapshot
+- (instancetype)initWithRightSettings:(NSDictionary *)rightSettings
+                    recordingSettings:(NSDictionary *)recordingSettings
+                                 asset:(ICDecorationAsset *)asset {
+    if ((self = [super init])) {
+        _rightSettings = [rightSettings copy]; _recordingSettings = [recordingSettings copy];
+        _asset = asset; _identifier = [asset.identifier copy]; _material = [asset.material copy];
+        _frames = asset.frames;
+    }
+    return self;
 }
+@end
+static ICRRightSnapshot *ICRRightCurrent;
+static ICDecorationAsset *ICRRightCachedAsset;
+static BOOL ICRVisible(UIView *view);
+static void ICRRightReload(void);
+static void ICRRightVisit(BOOL restore);
+static void ICRRightRefreshElement(id element);
+static void ICRRightReconcileHost(UIView *host);
+static void ICRRightRetire(UIView *host, id element);
+static BOOL ICRRightClaimsHost(UIView *host);
 @interface ICRBinding : NSObject
 @property(nonatomic, weak) UIView *host;
 @property(nonatomic) BOOL handingOver;
@@ -255,6 +246,23 @@ static NSDictionary *ICRReadEffectiveSettings(void) {
 @end
 @interface ICRLocalView : ICDecorationImageView
 @property(nonatomic, weak) ICRState *owner;
+@end
+@interface ICRRightLocalView : ICDecorationImageView
+@property(nonatomic, weak) ICRRightState *rightOwner;
+@end
+@interface ICRRightState : NSObject
+@property(nonatomic, weak) UIView *host;
+@property(nonatomic, weak) id element;
+@property(nonatomic, strong) ICRRightLocalView *overlay;
+@property(nonatomic, strong) UIImage *savedImage, *transparent;
+@property(nonatomic, weak) UIImage *transparentSource;
+@property(nonatomic) BOOL ownsImage, hasTransparentSource, writingImage, busy, pendingRestore;
+@property(nonatomic) BOOL savedClips, ownsClips, writingClips;
+@property(nonatomic) NSUInteger materialGeneration;
+- (void)restore;
+- (void)restoreNow;
+- (void)reconcile;
+- (void)reconcileNow;
 @end
 @interface ICRState : NSObject
 @property(nonatomic, weak) UIView *host;
@@ -380,7 +388,7 @@ static NSDictionary *ICRPointStatusSnapshot(void) {
         if (!state) continue;
         BOOL scene = state.role != ICRShortcut;
         NSDictionary *settings = ICRCurrent.settings ?: @{};
-        BOOL toggle = ICRShortcutSyncEnabled(settings);
+        BOOL toggle = [settings[@"recordingShortcutSyncMaterial"] boolValue];
         BOOL allowed = ICRShortcutMaterialAllowed(scene, ICRHasShortcutForHost(host), toggle, ICRShortcutMaterialRevoked);
         BOOL frameMatch = state.overlay.frames && ICRCurrent.frames && state.overlay.frames == ICRCurrent.frames;
         NSString *visibilityReason = nil; UIView *visibilityFailure = nil; NSUInteger visibilityFailureDepth = NSNotFound;
@@ -412,7 +420,7 @@ static NSDictionary *ICRPointStatusSnapshot(void) {
             @"lastRetryCancelReason":state.lastRetryCancelReason ?: @"",
             @"lastRetryCancelAt":@(state.lastRetryCancelAt),
             @"shortcutSyncMaterial":@(toggle),
-            @"scale":@(scene ? ICRProfileNumber(settings, state.role == ICRLeft ? @"recordingDanceCCLeftScale" : @"recordingDanceCCRightScale", state.role == ICRLeft ? @"ccLeftScale" : @"ccRightScale") : ICRProfileNumber(settings, @"recordingDanceShortcutScale", @"shortcutScale"))
+            @"scale":@(scene ? [settings[state.role == ICRLeft ? @"ccLeftScale" : @"ccRightScale"] doubleValue] : [settings[@"shortcutScale"] doubleValue])
         }];
     }
     return @{ @"schema":@1, @"timestamp":@([NSDate date].timeIntervalSince1970),
@@ -421,7 +429,8 @@ static NSDictionary *ICRPointStatusSnapshot(void) {
         @"build":@IC_BUILD_VERSION, @"hookLeading":@(ICRPillLeadingHookInstalled),
         @"hookMinimal":@(ICRPillMinimalHookInstalled), @"generation":@(ICRGeneration),
         @"shortcutMaterialRevoked":@(ICRShortcutMaterialRevoked),
-        @"selected":@(ICRMaterialID(ICRCurrent.settings).length != 0),
+        @"selected":@(ICRCurrent.settings[@"recordingSelectedID"] != nil &&
+                      [ICRCurrent.settings[@"recordingSelectedID"] length] != 0),
         @"points":points };
 }
 static void ICRSchedulePointStatus(void) {
@@ -512,6 +521,7 @@ static void ICRObservedLayout(id object, SEL selector) {
         ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&s, selector);
         ICRState *state=objc_getAssociatedObject(object, &ICRStateKey);
         [state reconcile];
+        ICRRightReconcileHost((UIView *)object);
         if (state.role==ICRShortcut) ICRRefreshShortcutScenes();
     });
 }
@@ -573,6 +583,7 @@ static void ICRObservedMove(id object, SEL selector) {
         ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&s, selector);
         ICRState *state = objc_getAssociatedObject(object, &ICRStateKey);
         ICRTransition(state);
+        ICRRightReconcileHost((UIView *)object);
         ICRPortal *portal = objc_getAssociatedObject(object, &ICRPortalKey);
         ICRTransition(portal.owner);
         if (state.role == ICRShortcut) ICRRefreshShortcutScenes();
@@ -590,6 +601,11 @@ static void ICRObservedImage(id object, SEL selector, UIImage *image) {
             // Capture native writes and replace them before this transaction commits.
             if (!state.busy) [state reconcile];
         }
+        ICRRightState *right = objc_getAssociatedObject(object, &ICRRightStateKey);
+        if (right && !right.writingImage) {
+            right.savedImage = ((UIImageView *)object).image; right.ownsImage = NO;
+            if (!right.busy) [right reconcile];
+        }
     });
 }
 static void ICRObservedClips(id object, SEL selector, BOOL clips) {
@@ -602,6 +618,11 @@ static void ICRObservedClips(id object, SEL selector, BOOL clips) {
             state.savedClips = ((UIView *)object).clipsToBounds; state.ownsClips = NO;
             if (!state.busy) [state reconcile];
         }
+        ICRRightState *right = objc_getAssociatedObject(object, &ICRRightStateKey);
+        if (right && !right.writingClips) {
+            right.savedClips = ((UIView *)object).clipsToBounds; right.ownsClips = NO;
+            if (!right.busy) [right reconcile];
+        }
     });
 }
 static void ICRObservedHidden(id object, SEL selector, BOOL hidden) {
@@ -611,6 +632,7 @@ static void ICRObservedHidden(id object, SEL selector, BOOL hidden) {
         if (!NSThread.isMainThread) return;
         ICRState *state = objc_getAssociatedObject(object, &ICRStateKey);
         if (!state.busy && !state.mutating) [state reconcile];
+        ICRRightReconcileHost((UIView *)object);
         ICRPortal *portal = objc_getAssociatedObject(object, &ICRPortalKey);
         if (portal && !portal.writingHidden) {
             portal.savedHidden = ((UIView *)object).hidden; portal.ownsHidden = NO;
@@ -691,6 +713,163 @@ static BOOL ICRVisible(UIView *view) {
         if (v.hidden || !isfinite(v.alpha) || v.alpha <= .001) return NO;
     return YES;
 }
+static BOOL ICRRightCompactBinding(id element, UIView **hostOut) {
+    if (hostOut) *hostOut = nil;
+    if (!element || !ICRMatches(element, NO)) return NO;
+    ICRBinding *leading = objc_getAssociatedObject(element, &ICRLeadingKey);
+    ICRBinding *minimal = objc_getAssociatedObject(element, &ICRMinimalKey);
+    UIView *host = minimal.host;
+    // Slot map: pill leadingView is the legacy left/leading point; minimalView
+    // is the compact right point only when it is a distinct bound UIImageView.
+    // Scene element minimalView remains Control Center right and is never routed here.
+    if (!host || !ICRCompactRightSlot(host != nil, leading.host == host) ||
+        ![host isKindOfClass:UIImageView.class]) return NO;
+    if (hostOut) *hostOut = host;
+    return YES;
+}
+static BOOL ICRRightSnapshotAllowed(ICRRightSnapshot *snapshot) {
+    return snapshot && [snapshot.rightSettings[@"recordingRightEnabled"] boolValue] &&
+        [snapshot.recordingSettings[@"enabled"] boolValue] &&
+        [snapshot.recordingSettings[@"recordingEnabled"] boolValue] &&
+        ICRFramesValid(snapshot.frames);
+}
+static BOOL ICRRightClaimsHost(UIView *host) {
+    if (!host || !ICRRightSnapshotAllowed(ICRRightCurrent) || !ICRVisible(host)) return NO;
+    id element = objc_getAssociatedObject(host, &ICRRightStateKey);
+    ICRRightState *state = element;
+    UIView *bound = nil;
+    return state && state.host == host && ICRRightCompactBinding(state.element, &bound) && bound == host;
+}
+@implementation ICRRightLocalView
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window) [self.rightOwner restore]; else [self.rightOwner reconcile];
+}
+- (void)didMoveToSuperview {
+    [super didMoveToSuperview];
+    if (self.superview != self.rightOwner.host) [self.rightOwner restore];
+}
+@end
+@implementation ICRRightState
+- (void)restore {
+    if (!NSThread.isMainThread) {
+        __weak ICRRightState *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf restore]; });
+        return;
+    }
+    if (self.busy) { self.pendingRestore = YES; return; }
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    @try { [self restoreNow]; }
+    @finally { [CATransaction commit]; }
+}
+- (void)restoreNow {
+    self.busy = YES;
+    ICRRightLocalView *overlay = self.overlay;
+    overlay.active = NO; overlay.hidden = YES; overlay.frames = nil;
+    [overlay removeFromSuperview];
+    UIView *host = self.host;
+    // Restore clipping before image: a legacy minimal-point reconcile may
+    // legitimately reclaim the host in the image setter callback below.
+    if (self.ownsClips && host && !host.clipsToBounds) {
+        self.writingClips = YES; host.clipsToBounds = self.savedClips; self.writingClips = NO;
+    }
+    if (self.ownsImage && [host isKindOfClass:UIImageView.class] &&
+        ((UIImageView *)host).image == self.transparent) {
+        self.writingImage = YES; ((UIImageView *)host).image = self.savedImage; self.writingImage = NO;
+    }
+    self.ownsImage = self.ownsClips = NO;
+    self.savedImage = self.transparent = nil; self.transparentSource = nil;
+    self.hasTransparentSource = NO; self.pendingRestore = NO; self.busy = NO;
+}
+- (void)reconcile {
+    if (!NSThread.isMainThread) {
+        __weak ICRRightState *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf reconcile]; });
+        return;
+    }
+    if (self.busy) return;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    @try { [self reconcileNow]; }
+    @finally { [CATransaction commit]; }
+}
+- (void)reconcileNow {
+    UIView *host = self.host, *bound = nil;
+    ICRRightSnapshot *expected = ICRRightCurrent;
+    id expectedElement = self.element;
+    BOOL authorized = ICRRightSnapshotAllowed(expected) && ICRRightCompactBinding(expectedElement, &bound) &&
+        bound == host && ICRVisible(host) &&
+        ICRRoleActive(NO, ICRForeground, ICRVisible(host), ICRHasShortcutForHost(host));
+    if (!authorized || !ICRObserve(host, 1)) { [self restoreNow]; return; }
+    if (!self.overlay) {
+        self.overlay = [[ICRRightLocalView alloc] initWithFrame:CGRectZero];
+        self.overlay.rightOwner = self; self.overlay.userInteractionEnabled = NO;
+        self.overlay.isAccessibilityElement = NO; self.overlay.accessibilityElementsHidden = YES;
+        self.overlay.backgroundColor = UIColor.clearColor; self.overlay.opaque = NO;
+        self.overlay.contentMode = UIViewContentModeScaleAspectFit;
+        self.overlay.heartbeatUsesVisibilityFloor = YES;
+        self.overlay.heartbeatUsesRecordEyeXTiming = YES;
+    }
+    self.busy = YES;
+    // The legacy minimal-point lease is removed before sampling native pixels;
+    // callbacks during this restore see busy and cannot recursively retarget.
+    ICRState *legacy = objc_getAssociatedObject(host, &ICRStateKey);
+    if (legacy && legacy.role == ICRShortcut) [legacy restore];
+    if (!self.ownsImage || ((UIImageView *)host).image != self.transparent) {
+        UIImage *source = ((UIImageView *)host).image;
+        UIImage *clear = self.hasTransparentSource && self.transparentSource == source ?
+            self.transparent : ICRTransparent(source);
+        if (!clear) { self.busy = NO; [self restoreNow]; return; }
+        self.savedImage = source; self.transparent = clear;
+        self.transparentSource = source; self.hasTransparentSource = YES;
+    }
+    if (!self.ownsClips) self.savedClips = host.clipsToBounds;
+    if (host.clipsToBounds) {
+        self.ownsClips = YES; self.writingClips = YES; host.clipsToBounds = NO; self.writingClips = NO;
+    }
+    NSDictionary *settings = expected.rightSettings;
+    double scale = ICRScale([settings[@"recordingRightScale"] doubleValue]);
+    double offset = ICROffset([settings[@"recordingRightOffset"] doubleValue]);
+    self.overlay.bounds = CGRectMake(0, 0, ICRSideLength(scale), ICRSideLength(scale));
+    self.overlay.center = CGPointMake(CGRectGetMidX(host.bounds) + offset, CGRectGetMidY(host.bounds));
+    self.overlay.alpha = [settings[@"recordingRightOpacity"] doubleValue];
+    self.overlay.playbackSpeed = [settings[@"recordingRightPlaybackSpeed"] doubleValue];
+    self.overlay.direction = ICRRightDirection([settings[@"recordingRightClockwiseEnabled"] boolValue],
+        [settings[@"recordingRightCounterclockwiseEnabled"] boolValue]);
+    self.overlay.rotationsPerSecond = [settings[@"recordingRightRotationSpeed"] doubleValue];
+    self.overlay.heartbeat = [settings[@"recordingRightHeartbeatEnabled"] boolValue];
+    self.overlay.heartbeatSpeed = [settings[@"recordingRightHeartbeatSpeed"] doubleValue];
+    if (self.overlay.frames != expected.frames || self.materialGeneration != ICRRightGeneration) {
+        self.overlay.frames = nil; self.overlay.frames = expected.frames;
+    }
+    self.materialGeneration = ICRRightGeneration;
+    if (self.overlay.superview != host) [host addSubview:self.overlay];
+    if (host.subviews.lastObject != self.overlay) [host bringSubviewToFront:self.overlay];
+    if (self.overlay.hidden) self.overlay.hidden = NO;
+    if (!self.overlay.active) self.overlay.active = YES;
+    // View insertion, animation activation and host image setters can all
+    // re-enter; confirm the exact compact binding/snapshot before suppression.
+    BOOL stillCurrent = ICRRightCurrent == expected && self.element == expectedElement &&
+        ICRRightCompactBinding(expectedElement, &bound) && bound == host && ICRVisible(host);
+    if (!stillCurrent || self.overlay.superview != host || !self.overlay.window || !ICRVisible(self.overlay)) {
+        self.busy = NO; [self restoreNow]; return;
+    }
+    UIImage *latest = ((UIImageView *)host).image;
+    if (!(self.ownsImage && latest == self.transparent) && latest != self.transparentSource) {
+        self.savedImage = latest; self.transparent = ICRTransparent(latest);
+        self.transparentSource = latest; self.hasTransparentSource = self.transparent != nil;
+    }
+    if (!self.transparent) { self.busy = NO; [self restoreNow]; return; }
+    self.ownsImage = YES;
+    if (((UIImageView *)host).image != self.transparent) {
+        // The narrow setImage observer may re-enter during this lease; its
+        // writing flag prevents recapturing our own placeholder as source.
+        self.writingImage = YES; ((UIImageView *)host).image = self.transparent; self.writingImage = NO;
+    }
+    self.busy = NO;
+    if (self.pendingRestore || ICRRightCurrent != expected || self.element != expectedElement)
+        [self restore];
+}
+@end
 static BOOL ICRStateActive(ICRState *state) {
     if (!state) return NO;
     BOOL scene = state.role != ICRShortcut;
@@ -724,9 +903,10 @@ static BOOL ICRCanPreserveTransitionRetry(ICRState *state) {
     BOOL identity = ICRMatches(state.element, NO) &&
         (leading.host == state.host || minimal.host == state.host);
     NSDictionary *settings = ICRCurrent.settings;
-    if (!identity || !settings || !ICRCurrent.frames || !ICRRecordingProfileEnabled(settings)) return NO;
+    if (!identity || !settings || !ICRCurrent.frames ||
+        ![settings[@"enabled"] boolValue] || ![settings[@"recordingEnabled"] boolValue]) return NO;
     return ICRShortcutMaterialAllowed(NO, ICRHasShortcutForHost(state.host),
-        ICRShortcutSyncEnabled(settings), ICRShortcutMaterialRevoked);
+        [settings[@"recordingShortcutSyncMaterial"] boolValue], ICRShortcutMaterialRevoked);
 }
 static void ICRCancelTransitionRetry(ICRState *state, NSString *reason) {
     if (!state) return;
@@ -846,11 +1026,14 @@ static UIView *ICRUniquePortal(UIView *host) {
     }
     BOOL shortcutSession = ICRHasShortcutForHost(self.host);
     if (scene && shortcutSession) self.shortcutRelated = YES;
+    // The dedicated compact-right profile owns only the distinct pill minimal
+    // slot; Control Center scene roles and the leading/left pill remain legacy.
+    if (!scene && ICRRightClaimsHost(host)) { [self restore]; return; }
     if (!ICRShortcutMaterialAllowed(scene, shortcutSession,
-        ICRShortcutSyncEnabled(settings), ICRShortcutMaterialRevoked)) {
+        [settings[@"recordingShortcutSyncMaterial"] boolValue], ICRShortcutMaterialRevoked)) {
         [self restore]; return;
     }
-    if (!ICRGate(ICRMasterEnabled(settings), ICRRecordingProfileEnabled(settings),
+    if (!ICRGate([settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue],
         ICRCurrent.frames != nil, identity, ICRStateActive(self), ICRVisible(host))) {
         if (!scene && !ICRVisible(host) && ICRCanPreserveTransitionRetry(self))
             [self restoreForVisibility];
@@ -889,18 +1072,14 @@ static UIView *ICRUniquePortal(UIView *host) {
         self.ownsClips = YES; self.writingClips = YES; host.clipsToBounds = NO; self.writingClips = NO;
     }
     ICRLocalView *overlay = self.overlay;
-    BOOL danceProfile = ICRDanceProfileActive(settings);
-    double scale = scene ? ICRProfileNumber(settings,
-        self.role == ICRLeft ? @"recordingDanceCCLeftScale" : @"recordingDanceCCRightScale",
-        self.role == ICRLeft ? @"ccLeftScale" : @"ccRightScale") :
-        ICRProfileNumber(settings, @"recordingDanceShortcutScale", @"shortcutScale");
-    double side = ICRSideLength(scale);
-    double offset = !scene ? ICROffset(ICRProfileNumber(settings, @"recordingDanceShortcutOffset", @"shortcutOffset")) :
-        (self.role == ICRLeft ? ICROffset(ICRProfileNumber(settings, @"recordingDanceCCOffset", @"ccOffset")) : 0);
+    NSString *scaleKey = scene ? (self.role == ICRLeft ? @"ccLeftScale" : @"ccRightScale") : @"shortcutScale";
+    double side = ICRSideLength([settings[scaleKey] doubleValue]);
+    double offset = !scene ? ICROffset([settings[@"shortcutOffset"] doubleValue]) :
+        (self.role == ICRLeft ? ICROffset([settings[@"ccOffset"] doubleValue]) : 0);
     overlay.bounds = CGRectMake(0, 0, side, side);
     overlay.center = CGPointMake(CGRectGetMidX(host.bounds) + offset, CGRectGetMidY(host.bounds));
     if (overlay.playbackSpeed != expectedSnapshot.playbackSpeed) overlay.playbackSpeed = expectedSnapshot.playbackSpeed;
-    overlay.alpha = danceProfile ? 1.0 : MAX(.25, [settings[@"recordingOpacity"] doubleValue]);
+    overlay.alpha = MAX(.25, [settings[@"recordingOpacity"] doubleValue]);
     ICDecorationFrames *materialFrames = scene ? ICRCurrent.frames : ICRShortcutMaterialFrames();
     if (!materialFrames) { [self restore]; return; }
     if (overlay.frames != materialFrames || (!scene && self.materialGeneration != ICRGeneration)) {
@@ -908,16 +1087,13 @@ static UIView *ICRUniquePortal(UIView *host) {
         overlay.frames = materialFrames;
     }
     self.materialGeneration = ICRGeneration;
-    NSInteger direction = danceProfile ? ICRDanceDirection(settings) : [settings[@"rotationDirection"] integerValue];
-    double spin = ICRProfileNumber(settings, @"recordingDanceRotationSpeed", @"rotationSpeed");
-    double beat = ICRProfileHeartbeatSpeed(settings);
-    BOOL heartbeat = ICRProfileHeartbeat(settings);
+    NSInteger direction = [settings[@"rotationDirection"] integerValue];
+    double spin = [settings[@"rotationSpeed"] doubleValue], beat = [settings[@"heartbeatSpeed"] doubleValue];
+    BOOL heartbeat = [settings[@"heartbeatEnabled"] boolValue];
     if (overlay.direction != direction) overlay.direction = direction;
     if (overlay.rotationsPerSecond != spin) overlay.rotationsPerSecond = spin;
     if (overlay.heartbeat != heartbeat) overlay.heartbeat = heartbeat;
     if (overlay.heartbeatSpeed != beat) overlay.heartbeatSpeed = beat;
-    if (overlay.heartbeatUsesRecordEyeXTiming != danceProfile)
-        overlay.heartbeatUsesRecordEyeXTiming = danceProfile;
     if (overlay.superview != host) [host addSubview:overlay];
     if (host.subviews.lastObject != overlay) [host bringSubviewToFront:overlay];
     if (overlay.hidden) overlay.hidden = NO;
@@ -980,6 +1156,7 @@ static UIView *ICRUniquePortal(UIView *host) {
 
 static void ICRRetire(UIView *host, id element) {
     if (!host) return;
+    ICRRightRetire(host, element);
     ICRState *state = objc_getAssociatedObject(host, &ICRStateKey);
     if (state && state.element == element) {
         ICRCancelTransitionRetry(state, @"retire");
@@ -1068,16 +1245,61 @@ static void ICRBind(id element, id result, ICRRole role, const void *slot) {
         if (changed) ICRTransition(state); else [state reconcile];
     });
 }
+static void ICRRightRetire(UIView *host, id element) {
+    if (!host) return;
+    ICRRightState *state = objc_getAssociatedObject(host, &ICRRightStateKey);
+    if (!state || (element && state.element != element)) return;
+    [state restore]; state.element = nil;
+    if (objc_getAssociatedObject(host, &ICRRightStateKey) == state)
+        objc_setAssociatedObject(host, &ICRRightStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void ICRRightReconcileHost(UIView *host) {
+    if (!host) return;
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ ICRRightReconcileHost(host); }); return;
+    }
+    [(ICRRightState *)objc_getAssociatedObject(host, &ICRRightStateKey) reconcile];
+}
+static void ICRRightRefreshElement(id element) {
+    if (!NSThread.isMainThread) {
+        __weak id weakElement = element;
+        dispatch_async(dispatch_get_main_queue(), ^{ ICRRightRefreshElement(weakElement); }); return;
+    }
+    ICRBinding *minimal = objc_getAssociatedObject(element, &ICRMinimalKey);
+    UIView *host = minimal.host, *verified = nil;
+    if (!ICRRightCompactBinding(element, &verified) || host != verified) {
+        if (host) ICRRightRetire(host, element);
+        return;
+    }
+    ICRRightState *state = objc_getAssociatedObject(host, &ICRRightStateKey);
+    if (!state) {
+        state = [ICRRightState new]; state.host = host;
+        objc_setAssociatedObject(host, &ICRRightStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (state.element != element) { [state restore]; state.element = element; }
+    [state reconcile];
+}
+static void ICRRightVisit(BOOL restore) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ ICRRightVisit(restore); }); return;
+    }
+    for (UIView *host in ICRHosts.allObjects) {
+        ICRRightState *state = objc_getAssociatedObject(host, &ICRRightStateKey);
+        if (restore) [state restore]; else [state reconcile];
+    }
+}
 static IMP ICRPillLeadingOriginal, ICRPillMinimalOriginal;
 static IMP ICRSceneLeadingOriginal, ICRSceneMinimalOriginal, ICRSceneLayoutOriginal;
 static id ICRPillLeading(id self, SEL cmd) {
     id result = ((id (*)(id, SEL))ICRPillLeadingOriginal)(self, cmd);
     ICRBind(self, result, ICRShortcut, &ICRLeadingKey);
+    ICRRightRefreshElement(self);
     ICRRefreshShortcutScenes(); return result;
 }
 static id ICRPillMinimal(id self, SEL cmd) {
     id result = ((id (*)(id, SEL))ICRPillMinimalOriginal)(self, cmd);
     ICRBind(self, result, ICRShortcut, &ICRMinimalKey);
+    ICRRightRefreshElement(self);
     ICRRefreshShortcutScenes(); return result;
 }
 static id ICRSceneLeading(id self, SEL cmd) {
@@ -1192,6 +1414,119 @@ static void ICRRefreshShortcutScenes(void) {
         if (ICRCurrent) ICRVisitShortcutRelated(NO);
     });
 }
+static NSString *ICRRightMaterialID(NSDictionary *settings) {
+    id value = settings[@"recordingRightSelectedID"];
+    return [value isKindOfClass:NSString.class] ? value : @"";
+}
+static BOOL ICRRightAuthorizationAllows(NSDictionary *right, NSDictionary *recording, NSString *uuid) {
+    return right && recording && [right[@"recordingRightEnabled"] boolValue] &&
+        [recording[@"enabled"] boolValue] && [recording[@"recordingEnabled"] boolValue] && uuid.length != 0;
+}
+static void ICRRightRevokeCurrent(void) {
+    // Separate generation and state: a slow right GIF can never authorize stale
+    // frames or delay native restore for the compact slot or legacy left side.
+    ++ICRRightGeneration; ICRRightCurrent = nil; ICRRightVisit(YES);
+}
+static void ICRRightStartReload(void);
+static void ICRRightCheckAuthorization(void) {
+    if (!ICRRightControlQueue || ICRRightAuthorizationLoading || !ICRRightAuthorizationQueued) return;
+    ICRRightAuthorizationQueued = NO; ICRRightAuthorizationLoading = YES;
+    NSUInteger generation = ICRRightGeneration; ICRRightSnapshot *snapshot = ICRRightCurrent;
+    dispatch_async(ICRRightControlQueue, ^{
+        BOOL actor = ICRIsActor();
+        NSDictionary *right = actor ? ICRightRead() : nil;
+        NSDictionary *recording = actor ? ICReadDecorations() : nil;
+        NSString *uuid = ICRRightMaterialID(right);
+        BOOL authorized = ICRRightAuthorizationAllows(right, recording, uuid);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ICRRightAuthorizationLoading = NO;
+            if (ICRAcceptGeneration(generation, ICRRightGeneration) && ICRRightCurrent == snapshot) {
+                if (!authorized) ICRRightRevokeCurrent();
+                else if (!snapshot || ![uuid isEqualToString:snapshot.identifier] ||
+                    ![right isEqualToDictionary:snapshot.rightSettings] ||
+                    ![recording isEqualToDictionary:snapshot.recordingSettings]) {
+                    if (ICRRetryMissing(ICRRightLoading, ICRRightReloadQueued)) ICRRightReload();
+                }
+            }
+            if (ICRRightAuthorizationQueued) ICRRightCheckAuthorization();
+        });
+    });
+}
+static void ICRRightReload(void) {
+    ++ICRRightGeneration;
+    ICRRightAuthorizationQueued = YES; ICRRightCheckAuthorization();
+    if (ICRRightReloadQueued) return;
+    ICRRightReloadQueued = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC),
+        dispatch_get_main_queue(), ^{ ICRRightStartReload(); });
+}
+static void ICRRightStartReload(void) {
+    if (ICRRightLoading || !ICRRightReloadQueued) return;
+    ICRRightReloadQueued = NO; ICRRightLoading = YES;
+    NSUInteger generation = ICRRightGeneration;
+    dispatch_async(ICRRightQueue, ^{
+        @autoreleasepool {
+            BOOL actor = ICRIsActor();
+            NSDictionary *right = actor ? ICRightRead() : nil;
+            NSDictionary *recording = actor ? ICReadDecorations() : nil;
+            NSString *uuid = ICRRightMaterialID(right);
+            BOOL authorized = ICRRightAuthorizationAllows(right, recording, uuid);
+            NSData *data = authorized ? ICDecorationReadMaterial(uuid) : nil;
+            ICDecorationAsset *asset = data ? ICDecorationPrepareAsset(uuid, data, ICRRightCachedAsset) : nil;
+            if (asset) ICRRightCachedAsset = asset;
+            BOOL finalActor = ICRIsActor();
+            NSDictionary *finalRight = finalActor ? ICRightRead() : nil;
+            NSDictionary *finalRecording = finalActor ? ICReadDecorations() : nil;
+            NSString *finalUUID = ICRRightMaterialID(finalRight);
+            BOOL finalAuthorized = ICRRightAuthorizationAllows(finalRight, finalRecording, finalUUID);
+            NSData *finalData = finalAuthorized ? ICDecorationReadMaterial(finalUUID) : nil;
+            BOOL settingsStable = [right isEqualToDictionary:finalRight] &&
+                [recording isEqualToDictionary:finalRecording] && [uuid isEqualToString:finalUUID];
+            BOOL bytesStable = data && finalData && [data isEqualToData:finalData];
+            ICRRightSnapshot *snapshot = authorized && finalAuthorized && settingsStable && bytesStable &&
+                ICRFramesValid(asset.frames) ? [[ICRRightSnapshot alloc] initWithRightSettings:right
+                    recordingSettings:recording asset:asset] : nil;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                ICRRightLoading = NO;
+                if (ICRAcceptGeneration(generation, ICRRightGeneration)) {
+                    ICRRightCurrent = snapshot; ICRRightVisit(NO);
+                    if (!settingsStable || (authorized && !bytesStable)) ICRRightReload();
+                }
+                if (ICRRightReloadQueued) ICRRightStartReload();
+            });
+        }
+    });
+}
+static void ICRRightValidateMaterial(void) {
+    if (ICRRightValidationLoading) return;
+    ICRRightSnapshot *snapshot = ICRRightCurrent;
+    NSUInteger generation = ICRRightGeneration;
+    if (!snapshot) {
+        if (ICRRetryMissing(ICRRightLoading, ICRRightReloadQueued)) ICRRightReload();
+        return;
+    }
+    ICRRightValidationLoading = YES;
+    dispatch_async(ICRRightValidationQueue, ^{
+        BOOL actor = ICRIsActor();
+        NSDictionary *right = actor ? ICRightRead() : nil;
+        NSDictionary *recording = actor ? ICReadDecorations() : nil;
+        NSString *uuid = ICRRightMaterialID(right);
+        BOOL authorized = ICRRightAuthorizationAllows(right, recording, uuid);
+        NSData *bytes = authorized && [uuid isEqualToString:snapshot.identifier] ?
+            ICDecorationReadMaterial(uuid) : nil;
+        BOOL valid = bytes && [bytes isEqualToData:snapshot.material];
+        BOOL settingsMatch = [right isEqualToDictionary:snapshot.rightSettings] &&
+            [recording isEqualToDictionary:snapshot.recordingSettings];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ICRRightValidationLoading = NO;
+            if (!ICRAcceptGeneration(generation, ICRRightGeneration) || ICRRightCurrent != snapshot) return;
+            if (!authorized) ICRRightRevokeCurrent();
+            else if ((!valid || !settingsMatch) && ICRRetryMissing(ICRRightLoading, ICRRightReloadQueued))
+                ICRRightReload();
+            else if (valid && settingsMatch) ICRRightVisit(NO);
+        });
+    });
+}
 static void ICRRevokeCurrent(void) {
     // Main queue only: fence every pending decode, including a completion that
     // read enabled settings just before a notification-free stop was observed.
@@ -1206,11 +1541,12 @@ static void ICRCheckAuthorization(void) {
     NSUInteger generation = ICRGeneration;
     ICRSnapshot *snapshot = ICRCurrent;
     dispatch_async(ICRControlQueue, ^{
-        NSDictionary *settings = ICRReadEffectiveSettings();
-        NSString *uuid = ICRMaterialID(settings);
+        NSDictionary *settings = ICRIsActor() ? ICReadDecorations() : nil;
+        NSString *uuid = [settings[@"recordingSelectedID"] isKindOfClass:NSString.class] ?
+            settings[@"recordingSelectedID"] : nil;
         BOOL authorized = ICRAuthorizationAllows(settings != nil,
-            ICRMasterEnabled(settings), ICRRecordingProfileEnabled(settings), uuid.length != 0);
-        BOOL shortcutSyncMaterial = ICRShortcutSyncEnabled(settings);
+            [settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue], uuid.length != 0);
+        BOOL shortcutSyncMaterial = [settings[@"recordingShortcutSyncMaterial"] boolValue];
         dispatch_async(dispatch_get_main_queue(), ^{
             ICRAuthorizationCheckLoading = NO;
             if (ICRAcceptGeneration(generation, ICRGeneration) && ICRCurrent == snapshot) {
@@ -1241,13 +1577,13 @@ static void ICRStartReload(void) {
     NSUInteger generation = ICRGeneration;
     dispatch_async(ICRQueue, ^{
         @autoreleasepool {
-            NSDictionary *settings = ICRReadEffectiveSettings();
+            NSDictionary *settings = ICRIsActor() ? ICReadDecorations() : nil;
             NSDictionary *compactSettings = ICRNeedsCompactSpeed(settings) ? ICReadSettings() : nil;
             double compactPlaybackSpeed = ICRNeedsCompactSpeed(settings) ?
                 [compactSettings[@"speed"] doubleValue] : NAN;
             NSData *data = nil;
-            NSString *uuid = ICRMaterialID(settings);
-            BOOL enabled = ICRRecordingProfileEnabled(settings);
+            NSString *uuid = settings[@"recordingSelectedID"];
+            BOOL enabled = [settings[@"enabled"] boolValue] && [settings[@"recordingEnabled"] boolValue];
             if (!enabled || !uuid.length) {
                 // A confirmed stop must not wait behind another GIF's
                 // potentially expensive decode. Generation fences this fast
@@ -1267,7 +1603,7 @@ static void ICRStartReload(void) {
             if (asset) ICRCachedAsset = asset; // disable/missing input does not flush the one-entry decode cache
             // Source may change while decoding. Do not install a now-disabled
             // or superseded snapshot even before its notification is delivered.
-            NSDictionary *finalSettings = ICRReadEffectiveSettings();
+            NSDictionary *finalSettings = ICRIsActor() ? ICReadDecorations() : nil;
             NSDictionary *finalCompactSettings = ICRNeedsCompactSpeed(settings) ? ICReadSettings() : nil;
             BOOL compactSpeedStable = !ICRNeedsCompactSpeed(settings) ||
                 [compactSettings[@"speed"] isEqual:finalCompactSettings[@"speed"]];
@@ -1278,7 +1614,8 @@ static void ICRStartReload(void) {
                 ICRLoading = NO;
                 if (ICRAcceptGeneration(generation, ICRGeneration)) {
                     ICRCurrent = snapshot;
-                    ICRShortcutMaterialRevoked = snapshot != nil && !ICRShortcutSyncEnabled(snapshot.settings);
+                    ICRShortcutMaterialRevoked = snapshot != nil &&
+                        ![snapshot.settings[@"recordingShortcutSyncMaterial"] boolValue];
                     ICRVisit(NO);
                     if (![settings isEqual:finalSettings] || !compactSpeedStable) ICRReload();
                 }
@@ -1317,7 +1654,8 @@ static void ICRValidateMaterial(void) {
     // retains the full identity, authorization and hierarchy-visibility gates.
     if (ICRValidationLoading) return;
     if (!ICRForeground && !ICRHasVisibleShortcut()) {
-        if (ICRCurrent && ICRHasBoundShortcut() && ICRShortcutSyncEnabled(ICRCurrent.settings))
+        if (ICRCurrent && ICRHasBoundShortcut() &&
+            [ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue])
             ICRVisitShortcut(NO);
         return;
     }
@@ -1328,10 +1666,11 @@ static void ICRValidateMaterial(void) {
         // current snapshot empty. Poll only the small authorization tuple, and
         // retry a full load only when settings again authorize an attachment.
         dispatch_async(ICRControlQueue, ^{
-            NSDictionary *settings = ICRReadEffectiveSettings();
-            NSString *uuid = ICRMaterialID(settings);
+            NSDictionary *settings = ICRIsActor() ? ICReadDecorations() : nil;
+            NSString *uuid = [settings[@"recordingSelectedID"] isKindOfClass:NSString.class] ?
+                settings[@"recordingSelectedID"] : nil;
             BOOL authorized = ICRAuthorizationAllows(settings != nil,
-                ICRMasterEnabled(settings), ICRRecordingProfileEnabled(settings), uuid.length != 0);
+                [settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue], uuid.length != 0);
             dispatch_async(dispatch_get_main_queue(), ^{
                 ICRValidationLoading = NO;
                 if (!ICRAcceptGeneration(generation, ICRGeneration) || ICRCurrent) return;
@@ -1343,11 +1682,12 @@ static void ICRValidateMaterial(void) {
     }
     dispatch_async(ICRValidationQueue, ^{
         @autoreleasepool {
-            NSDictionary *settings = ICRReadEffectiveSettings();
-            NSString *uuid = ICRMaterialID(settings);
+            NSDictionary *settings = ICRIsActor() ? ICReadDecorations() : nil;
+            NSString *uuid = [settings[@"recordingSelectedID"] isKindOfClass:NSString.class] ?
+                settings[@"recordingSelectedID"] : nil;
             BOOL authorized = ICRAuthorizationAllows(settings != nil,
-                ICRMasterEnabled(settings), ICRRecordingProfileEnabled(settings), uuid.length != 0);
-            BOOL sameSelection = [uuid isEqualToString:ICRMaterialID(snapshot.settings)];
+                [settings[@"enabled"] boolValue], [settings[@"recordingEnabled"] boolValue], uuid.length != 0);
+            BOOL sameSelection = [uuid isEqualToString:snapshot.settings[@"recordingSelectedID"]];
             NSData *current = authorized && sameSelection ? ICDecorationReadMaterial(uuid) : nil;
             BOOL valid = current && [current isEqualToData:snapshot.material];
             NSDictionary *compactSettings = ICRNeedsCompactSpeed(settings) ? ICReadSettings() : nil;
@@ -1380,6 +1720,9 @@ static void ICRInstall(void) {
     ICRQueue = dispatch_queue_create("com.jsxl.islandcanvas.recording.decorations", DISPATCH_QUEUE_SERIAL);
     ICRControlQueue = dispatch_queue_create("com.jsxl.islandcanvas.recording.authorization", DISPATCH_QUEUE_SERIAL);
     ICRValidationQueue = dispatch_queue_create("com.jsxl.islandcanvas.recording.material-validation", DISPATCH_QUEUE_SERIAL);
+    ICRRightQueue = dispatch_queue_create("com.jsxl.islandcanvas.recordingright.material", DISPATCH_QUEUE_SERIAL);
+    ICRRightControlQueue = dispatch_queue_create("com.jsxl.islandcanvas.recordingright.authorization", DISPATCH_QUEUE_SERIAL);
+    ICRRightValidationQueue = dispatch_queue_create("com.jsxl.islandcanvas.recordingright.validation", DISPATCH_QUEUE_SERIAL);
     ICRObservers = [NSMutableArray array];
     ICRForeground = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     // The private pill class may arrive in a later SpringBoard image. Observe
@@ -1399,24 +1742,24 @@ static void ICRInstall(void) {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSString *name in @[UIApplicationDidEnterBackgroundNotification]) {
         [ICRObservers addObject:[center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
-            usingBlock:^(__unused NSNotification *note) { ICRForeground = NO; ICRVisit(NO); }]];
+            usingBlock:^(__unused NSNotification *note) { ICRForeground = NO; ICRVisit(NO); ICRRightVisit(NO); }]];
     }
     [ICRObservers addObject:[center addObserverForName:UIApplicationDidBecomeActiveNotification
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
-            ICRForeground = YES; ICRReload();
+            ICRForeground = YES; ICRReload(); ICRRightReload();
         }]];
     notify_register_dispatch(ICDecorationsChangedNotification.UTF8String, &ICRNotifyToken,
-        dispatch_get_main_queue(), ^(__unused int token) { ICRReload(); });
-    notify_register_dispatch(ICRecordingDanceChangedNotification.UTF8String, &ICRDanceNotifyToken,
-        dispatch_get_main_queue(), ^(__unused int token) { ICRReload(); });
-    // Shared library events invalidate material, never supply decoration config.
+        dispatch_get_main_queue(), ^(__unused int token) { ICRReload(); ICRRightReload(); });
+    notify_register_dispatch(ICRecordingRightChangedNotification.UTF8String, &ICRRightNotifyToken,
+        dispatch_get_main_queue(), ^(__unused int token) { ICRRightReload(); });
+    // Shared library events invalidate each independent material snapshot.
     notify_register_dispatch(ICSettingsNotification.UTF8String, &ICRLibraryNotifyToken,
-        dispatch_get_main_queue(), ^(__unused int token) { ICRReload(); });
+        dispatch_get_main_queue(), ^(__unused int token) { ICRReload(); ICRRightReload(); });
     NSTimer *validation = [NSTimer timerWithTimeInterval:2 repeats:YES block:^(__unused NSTimer *tick) {
-        ICRValidateMaterial();
+        ICRValidateMaterial(); ICRRightValidateMaterial();
     }];
     [NSRunLoop.mainRunLoop addTimer:validation forMode:NSRunLoopCommonModes];
-    ICRReload();
+    ICRReload(); ICRRightReload();
 }
 __attribute__((constructor)) static void ICRConstructor(void) {
     @autoreleasepool {

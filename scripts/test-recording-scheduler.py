@@ -5,6 +5,7 @@ Only object access, block syntax, the clock and I/O are adapted for a C++ host.
 This is not UIKit, Darwin dispatch, a decoder benchmark or a real thread test.
 """
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -21,8 +22,15 @@ helpers = (region('static int ICRShortcutMaterialAllowed(', 'static double ICRSc
            region('static int ICRAcceptGeneration(', 'static int ICRNeedsRestore('))
 state = (region('static dispatch_queue_t ICRQueue,', 'static int ICRNotifyToken') +
          region('static BOOL ICRValidationLoading;', 'static NSMutableArray *ICRObservers;') +
-         region('static ICRSnapshot *ICRCurrent;', '// Both stores') +
-         'static NSDictionary *ICRReadEffectiveSettings(void) { return ICReadDecorations(); }\n')
+         region('static ICRSnapshot *ICRCurrent;', '@interface ICRRightSnapshot'))
+for declaration in (
+    'static dispatch_queue_t ICRRightQueue, ICRRightControlQueue, ICRRightValidationQueue;\n',
+    'static BOOL ICRRightAuthorizationLoading, ICRRightAuthorizationQueued, ICRRightLoading, ICRRightReloadQueued;\n',
+    'static BOOL ICRRightValidationLoading;\n',
+    'static NSUInteger ICRGeneration, ICRRightGeneration;\n',
+    'static int ICRNotifyToken = -1, ICRLibraryNotifyToken = -1, ICRRightNotifyToken = -1;\n',
+):
+    state = state.replace(declaration, declaration.replace('ICRGeneration, ICRRightGeneration', 'ICRGeneration').replace('ICRNotifyToken = -1, ICRLibraryNotifyToken = -1, ICRRightNotifyToken = -1', 'ICRNotifyToken = -1, ICRLibraryNotifyToken = -1') if 'ICRGeneration' in declaration or 'ICRNotifyToken' in declaration else '')
 # The scheduler shim uses only the control-state subset; the runtime-only pill
 # hook counters are covered by the shortcut visibility source contracts.
 for declaration in (
@@ -50,17 +58,10 @@ logic = logic[:cleanup_start] + 'static void __attribute__((unused)) ICRCleanupI
 # order, flag changes and publication in the source, not a hand-copied model.
 for old, new in (
     ('^{', '[=]{'), ('@autoreleasepool', ''),
-    ('ICRShortcutSyncEnabled(ICRCurrent.settings)',
-     '(ICRCurrent && ICRCurrent->settings && ICRCurrent->settings->shortcutSyncMaterial)'),
-    ('BOOL shortcutSyncMaterial = ICRShortcutSyncEnabled(settings);',
-     'bool shortcutSyncMaterial = settings && settings->shortcutSyncMaterial;'),
-    ('!ICRShortcutSyncEnabled(snapshot.settings)',
-     '!snapshot->settings->shortcutSyncMaterial'),
-    ('ICRMasterEnabled(settings)', '(settings && settings->enabled)'),
-    ('ICRRecordingProfileEnabled(settings)', '(settings && settings->enabled && settings->recording)'),
-    ('ICRMaterialID(settings)', 'selection(settings)'),
-    ('[uuid isEqualToString:ICRMaterialID(snapshot.settings)]',
-     '(uuid && uuid == selection(snapshot->settings))'),
+    ('NSString *uuid = [settings[@"recordingSelectedID"] isKindOfClass:NSString.class] ?\n            settings[@"recordingSelectedID"] : nil;', 'NSString *uuid = selection(settings);'),
+    ('[settings[@"enabled"] boolValue]', '(settings && settings->enabled)'),
+    ('[settings[@"recordingEnabled"] boolValue]', '(settings && settings->recording)'),
+    ('[settings[@"recordingShortcutSyncMaterial"] boolValue]', '(settings && settings->shortcutSyncMaterial)'),
     ('ICRVisitShortcut(YES);', '++shortcutRestores;'),
     ('ICRVisitShortcutRelated(NO);', '++shortcutRetries; if (visibleShortcut) ++sceneInstalls;'),
     ('ICRAttemptPillHooks();', '((void)0);'),
@@ -81,6 +82,12 @@ for old, new in (
     if old not in logic:
         raise SystemExit('Recording test shim needs review: ' + old)
     logic = logic.replace(old, new)
+logic = logic.replace('NSString *uuid = settings[@"recordingSelectedID"];', 'NSString *uuid = selection(settings);')
+logic = logic.replace('![snapshot.settings[@"recordingShortcutSyncMaterial"] boolValue]', '!snapshot->settings->shortcutSyncMaterial')
+logic = logic.replace('[ICRCurrent.settings[@"recordingShortcutSyncMaterial"] boolValue]', '(ICRCurrent && ICRCurrent->settings && ICRCurrent->settings->shortcutSyncMaterial)')
+logic = re.sub(r'NSString \*uuid = \[settings\[@"recordingSelectedID"\] isKindOfClass:NSString\.class\] \?\s*settings\[@"recordingSelectedID"\] : nil;',
+               'NSString *uuid = selection(settings);', logic)
+logic = logic.replace('[uuid isEqualToString:snapshot.settings[@"recordingSelectedID"]]', '(uuid && uuid == selection(snapshot->settings))')
 
 host = r'''
 #include <cassert>
